@@ -32,16 +32,12 @@ it('reports a receipt Convex will not acknowledge as a 409 rejection, not an out
   }));
   expect(response.status).toBe(409);
   expect(await response.json()).toEqual({ error: 'Roster receipt was not acknowledged' });
-});
-
-it('reports a receipt Convex rejects as invalid with 400', async () => {
-  convex.mockResolvedValue(Response.json({ error: 'Invalid roster receipt' }, { status: 400 }));
-  const response = await ack();
-  expect(response.status).toBe(400);
-  expect(await response.json()).toEqual({ error: 'Invalid roster receipt' });
+  expect(console.error).not.toHaveBeenCalled();
 });
 
 it.each([
+  // convex/http.ts also answers unexpected mutation failures with this 400.
+  ['a Convex 400, which may be a failed mutation', () => convex.mockResolvedValue(Response.json({ error: 'Invalid roster receipt' }, { status: 400 }))],
   ['a Convex server error', () => convex.mockResolvedValue(Response.json({ error: 'Server error' }, { status: 500 }))],
   ['a rejected ingest credential', () => convex.mockResolvedValue(Response.json({ error: 'Unauthorized' }, { status: 401 }))],
   ['a network failure', () => convex.mockRejectedValue(new TypeError('fetch failed'))],
@@ -50,6 +46,7 @@ it.each([
   const response = await ack();
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ error: 'Roster acknowledgement unavailable' });
+  expect(console.error).toHaveBeenCalledWith('Roster acknowledgement failed:', expect.anything());
 });
 
 it('returns the applied time for an acknowledged receipt', async () => {

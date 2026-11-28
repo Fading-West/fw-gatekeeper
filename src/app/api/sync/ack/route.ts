@@ -18,13 +18,11 @@ export async function POST(req: NextRequest) {
       ? NextResponse.json({ acknowledged: true, applied_at: result.appliedAt })
       : NextResponse.json({ error: 'Roster receipt was not acknowledged' }, { status: 409 });
   } catch (error) {
-    // Convex answers a receipt that is not pending for this kiosk with 409 and
-    // an unparseable receipt with 400. Both are final; only outages are 503.
+    // Convex answers a completed mutation that declined the receipt (not
+    // pending for this kiosk) with 409. Its 400 also covers unexpected
+    // mutation failures, so that stays a logged 503 like any other outage.
     if (error instanceof SecuredIngestError && error.status === 409) {
       return NextResponse.json({ error: 'Roster receipt was not acknowledged' }, { status: 409 });
-    }
-    if (error instanceof SecuredIngestError && error.status === 400) {
-      return NextResponse.json({ error: 'Invalid roster receipt' }, { status: 400 });
     }
     console.error('Roster acknowledgement failed:', error);
     return NextResponse.json({ error: 'Roster acknowledgement unavailable' }, { status: 503 });
