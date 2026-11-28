@@ -628,8 +628,9 @@ export default function Dashboard() {
   const systemHealthStaleCopy = getSignalFreshnessCopy(signalFreshness, 'system-health', 'System health cached');
   // Stats failed with no earlier successful load today, so the zeroed defaults are not real counts.
   const statsUnavailable = isSignalStale(signalFreshness, 'stats') && !signalFreshness.stats?.lastSuccessAt;
-  // The roster never loaded today, so an empty worker list does not prove enrollment is healthy.
-  const rosterUnavailable = isSignalStale(signalFreshness, 'workers') && !signalFreshness.workers?.lastSuccessAt;
+  // No roster refresh has succeeded yet (failed, or aborted by the catch-all), so an
+  // empty worker list does not prove enrollment is healthy.
+  const rosterUnavailable = !signalFreshness.workers?.lastSuccessAt;
   const sentinelChangedCount = sentinelItems.filter((item) => item.changedSinceSeen).length;
   const sentinelCriticalCount = sentinelItems.filter((item) => item.priority === 'critical').length;
   const canOpenAdminOps = dashboardRole === 'admin';

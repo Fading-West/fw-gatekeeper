@@ -9,7 +9,7 @@ let tree: ReactTestRenderer | undefined;
 let issues: string[];
 let briefingMode: 'error' | 'fallback';
 let kioskStatus: 'online' | 'stale' | 'offline';
-let workersMode: 'ok' | 'error';
+let workersMode: 'ok' | 'error' | 'malformed';
 let refresh: () => void;
 
 beforeEach(() => {
@@ -25,6 +25,7 @@ beforeEach(() => {
   });
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url.startsWith('/api/workers') && workersMode === 'error') return Response.json({ error: 'Roster unavailable' }, { status: 503 });
+    if (url.startsWith('/api/workers') && workersMode === 'malformed') return Response.json([null]);
     if (url.startsWith('/api/workers')) return Response.json([
       { id: 'worker', name: 'Synthetic worker', department: 'Mill', encoding_status: 'valid' },
     ]);
@@ -114,6 +115,15 @@ it.each(['error', 'fallback'] as const)('does not declare shift readiness when t
   await mount();
   expect(readinessPanel()).toContain('Needs attention before shift');
   expect(readinessPanel()).toContain('Worker roster is unavailable, so face enrollment cannot be confirmed.');
+  expect(readinessPanel()).not.toContain('Ready for shift');
+  expect(readinessPanel()).not.toContain('Ready shift trust');
+});
+
+it('does not declare shift readiness when a malformed roster aborts the first refresh', async () => {
+  // Enrichment throws after stats and health were applied; only the catch-all stats failure is recorded.
+  workersMode = 'malformed';
+  await mount();
+  expect(readinessPanel()).toContain('Needs attention before shift');
   expect(readinessPanel()).not.toContain('Ready for shift');
   expect(readinessPanel()).not.toContain('Ready shift trust');
 });
