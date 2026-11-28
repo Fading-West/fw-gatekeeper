@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { hasDeviceKeyFormat, unauthorizedApiResponse } from '@/lib/auth';
 import { authenticateKiosk } from '@/lib/kiosk-device-auth';
-import { acknowledgeRosterReceipt } from '@/lib/convex-ingest';
+import { acknowledgeRosterReceipt, SecuredIngestError } from '@/lib/convex-ingest';
 
 export async function POST(req: NextRequest) {
   if (!hasDeviceKeyFormat(req)) return unauthorizedApiResponse();
@@ -18,6 +18,14 @@ export async function POST(req: NextRequest) {
       ? NextResponse.json({ acknowledged: true, applied_at: result.appliedAt })
       : NextResponse.json({ error: 'Roster receipt was not acknowledged' }, { status: 409 });
   } catch (error) {
+    // Convex answers a receipt that is not pending for this kiosk with 409 and
+    // an unparseable receipt with 400. Both are final; only outages are 503.
+    if (error instanceof SecuredIngestError && error.status === 409) {
+      return NextResponse.json({ error: 'Roster receipt was not acknowledged' }, { status: 409 });
+    }
+    if (error instanceof SecuredIngestError && error.status === 400) {
+      return NextResponse.json({ error: 'Invalid roster receipt' }, { status: 400 });
+    }
     console.error('Roster acknowledgement failed:', error);
     return NextResponse.json({ error: 'Roster acknowledgement unavailable' }, { status: 503 });
   }
