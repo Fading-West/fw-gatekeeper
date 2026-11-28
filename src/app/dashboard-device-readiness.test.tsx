@@ -9,12 +9,14 @@ let tree: ReactTestRenderer | undefined;
 let issues: string[];
 let briefingMode: 'error' | 'fallback';
 let kioskStatus: 'online' | 'stale' | 'offline';
+let workersMode: 'ok' | 'error';
 let refresh: () => void;
 
 beforeEach(() => {
   issues = [];
   briefingMode = 'error';
   kioskStatus = 'online';
+  workersMode = 'ok';
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('document', {
     hidden: false,
@@ -22,6 +24,7 @@ beforeEach(() => {
     removeEventListener: vi.fn(),
   });
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.startsWith('/api/workers') && workersMode === 'error') return Response.json({ error: 'Roster unavailable' }, { status: 503 });
     if (url.startsWith('/api/workers')) return Response.json([
       { id: 'worker', name: 'Synthetic worker', department: 'Mill', encoding_status: 'valid' },
     ]);
@@ -101,6 +104,33 @@ it('recovers to ready after a refresh confirms that the device issue cleared', a
   await mount();
   expect(readinessPanel()).toContain('Needs attention before shift');
   issues = [];
+  await act(async () => { refresh(); });
+  expect(readinessPanel()).toContain('Ready for shift');
+});
+
+it.each(['error', 'fallback'] as const)('does not declare shift readiness when the roster never loaded and briefing returns %s', async mode => {
+  briefingMode = mode;
+  workersMode = 'error';
+  await mount();
+  expect(readinessPanel()).toContain('Needs attention before shift');
+  expect(readinessPanel()).toContain('Worker roster is unavailable, so face enrollment cannot be confirmed.');
+  expect(readinessPanel()).not.toContain('Ready for shift');
+  expect(readinessPanel()).not.toContain('Ready shift trust');
+});
+
+it('keeps the last confirmed roster readiness when only a later roster refresh fails', async () => {
+  await mount();
+  expect(readinessPanel()).toContain('Ready for shift');
+  workersMode = 'error';
+  await act(async () => { refresh(); });
+  expect(readinessPanel()).toContain('Ready for shift');
+});
+
+it('returns to ready once a refresh loads the roster', async () => {
+  workersMode = 'error';
+  await mount();
+  expect(readinessPanel()).toContain('Needs attention before shift');
+  workersMode = 'ok';
   await act(async () => { refresh(); });
   expect(readinessPanel()).toContain('Ready for shift');
 });

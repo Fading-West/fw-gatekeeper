@@ -628,6 +628,8 @@ export default function Dashboard() {
   const systemHealthStaleCopy = getSignalFreshnessCopy(signalFreshness, 'system-health', 'System health cached');
   // Stats failed with no earlier successful load today, so the zeroed defaults are not real counts.
   const statsUnavailable = isSignalStale(signalFreshness, 'stats') && !signalFreshness.stats?.lastSuccessAt;
+  // The roster never loaded today, so an empty worker list does not prove enrollment is healthy.
+  const rosterUnavailable = isSignalStale(signalFreshness, 'workers') && !signalFreshness.workers?.lastSuccessAt;
   const sentinelChangedCount = sentinelItems.filter((item) => item.changedSinceSeen).length;
   const sentinelCriticalCount = sentinelItems.filter((item) => item.priority === 'critical').length;
   const canOpenAdminOps = dashboardRole === 'admin';
@@ -661,7 +663,8 @@ export default function Dashboard() {
     offlineKioskCount === 0 &&
     staleKioskCount === 0 &&
     !hasKioskDeviceIssues &&
-    !hasWorkerEnrollmentIssues
+    !hasWorkerEnrollmentIssues &&
+    !rosterUnavailable
   );
   const readinessStatus: OpsReadinessStatus = !systemHealth || systemHealth.kiosks.total === 0 || stats.totalWorkers === 0 || offlineKioskCount > 0 || !faceServiceHealthy
     ? 'critical'
@@ -676,7 +679,9 @@ export default function Dashboard() {
     },
     attention: {
       label: 'Needs attention before shift',
-      description: 'Core services are reachable, but at least one readiness check needs review.',
+      description: rosterUnavailable
+        ? 'Worker roster is unavailable, so face enrollment cannot be confirmed.'
+        : 'Core services are reachable, but at least one readiness check needs review.',
       tone: 'border-amber-400/25 bg-amber-400/10 text-amber-200',
     },
     critical: {
