@@ -57,6 +57,7 @@ export interface ProactiveSystemHealth {
       never_synced?: number;
       [key: string]: number | undefined;
     };
+    rows?: Array<{ id?: string; name?: string; device_issues?: string[] } | null>;
   };
   warnings?: string[];
 }
@@ -312,16 +313,36 @@ function isCriticalSystemWarning(warning: string) {
   );
 }
 
-// /api/system-health counts queued or review-pending records and stale or
-// offline kiosks. Leave those counts (and their plurals) out of a warning's
-// identity so an update to an ongoing issue reads as changed, not new. The
-// full text stays in the Sentinel signature; kiosk names keep their digits.
-const SYSTEM_HEALTH_RECORD_COUNT_PATTERN = /\b\d+ (recognition|attendance) records?( needs?)?(?![\w-])/g;
-const SYSTEM_HEALTH_FLEET_COUNT_PATTERN = /^\d+ kiosks? /;
-function getSystemHealthWarningIdentity(warning: string) {
-  return warning
-    .replace(SYSTEM_HEALTH_FLEET_COUNT_PATTERN, '# kiosk ')
-    .replace(SYSTEM_HEALTH_RECORD_COUNT_PATTERN, (_match, kind: string, verb?: string) => `# ${kind} record${verb ? ' need' : ''}`);
+// Route-generated health text embeds counts (queued, quarantined or
+// review-pending records; stale or offline kiosks). Leave counts and their
+// plurals out of identity so an update to an ongoing issue reads as changed,
+// not new; the full text stays in the Sentinel signature.
+function normalizeGeneratedHealthText(text: string) {
+  return text.replace(/\d+/g, '#').replace(/\b(\w+?)s\b/g, '$1');
+}
+
+// /api/system-health emits `Kiosk <name>: <issue>` for each row's device issues,
+// in row order, before service and fleet warnings. Match those against the rows
+// so admin-entered kiosk names are never normalized: identity is the kiosk id
+// plus the normalized issue. Other warnings are entirely route-generated.
+function getSystemHealthWarningIdentities(systemHealth: ProactiveSystemHealth | null) {
+  const deviceWarnings = (systemHealth?.kiosks?.rows || []).flatMap((row, rowIndex) => {
+    if (!row || !Array.isArray(row.device_issues)) return [];
+    return row.device_issues.map((issue) => ({
+      text: `Kiosk ${row.name}: ${issue}`,
+      identity: `kiosk:${row.id ?? `row-${rowIndex}`}:${normalizeGeneratedHealthText(issue)}`,
+      used: false,
+    }));
+  });
+  return (systemHealth?.warnings || []).map((warning) => {
+    const device = deviceWarnings.find((candidate) => !candidate.used && candidate.text === warning);
+    if (device) {
+      device.used = true;
+      return device.identity;
+    }
+    // Unmatched device-shaped text may carry a kiosk name; keep it verbatim.
+    return warning.startsWith('Kiosk ') ? `text:${warning}` : `fleet:${normalizeGeneratedHealthText(warning)}`;
+  });
 }
 
 function isFaceServiceWarning(warning: string) {
@@ -963,13 +984,14 @@ export function buildProactiveActions(input: BuildProactiveActionsInput = {}): P
     });
   }
 
-  // Key each warning by its text, not its list position: device warnings precede
-  // service and fleet warnings, so positions shift as kiosk issues come and go,
-  // and Sentinel seen state is keyed by action key. Encoding keeps the dashboard's
-  // `|` key-list delimiter out; `#n` separates identical warnings.
+  // Key each warning by its identity, not its list position: device warnings
+  // precede service and fleet warnings, so positions shift as kiosk issues come
+  // and go, and Sentinel seen state is keyed by action key. Encoding keeps the
+  // dashboard's `|` key-list delimiter out; `#n` separates identical warnings.
+  const warningIdentities = getSystemHealthWarningIdentities(systemHealth);
   const warningOccurrences = new Map<string, number>();
-  for (const warning of systemHealth?.warnings || []) {
-    const identity = getSystemHealthWarningIdentity(warning);
+  for (const [index, warning] of (systemHealth?.warnings || []).entries()) {
+    const identity = warningIdentities[index];
     const occurrence = (warningOccurrences.get(identity) || 0) + 1;
     warningOccurrences.set(identity, occurrence);
     const critical = isCriticalSystemWarning(warning);
