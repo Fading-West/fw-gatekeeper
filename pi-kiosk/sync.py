@@ -35,6 +35,11 @@ def check_server() -> bool:
 
 
 def _build_idempotency_key(log: dict, server_id: str) -> str:
+    if log.get("source_event_id"):
+        # Capture identity survives retries, clock corrections and local ID reuse.
+        raw_key = f"attendance_event|{log['source_event_id']}"
+        return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+    # Preserve the exact pre-upgrade key for potentially already accepted rows.
     timestamp = str(log.get("timestamp") or "")
     action = str(log.get("event_type") or log.get("action") or "")
     kiosk_id = str(log.get("kiosk_id") or config.KIOSK_ID or "")
