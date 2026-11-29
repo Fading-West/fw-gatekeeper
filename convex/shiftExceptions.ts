@@ -369,8 +369,10 @@ function buildSuggestedResolution(exception: Omit<ShiftException, "suggested_res
 }
 
 // Bind reviews to relevant evidence. Arrival checks read the date's clock-ins;
-// missing exits cannot be affected by next-day scans past the pairing horizon.
+// missing exits cannot be affected by next-day scans past the pairing horizon;
+// schedule coverage depends only on the worker's schedule and candidates.
 // source_fingerprint keeps the full pairing window for correction stale checks.
+const SCHEDULE_COVERAGE_TYPES = new Set(["ambiguous_schedule", "unassigned_schedule", "unsupported_schedule"]);
 const reviewFingerprints = new WeakMap<ShiftException, string>();
 export function getReviewFingerprint(exception: ShiftException): string {
   return reviewFingerprints.get(exception) ?? exception.source_fingerprint;
@@ -848,6 +850,18 @@ export async function buildShiftExceptions(ctx: any, date: string) {
         });
         attendanceFingerprints.set(sourceKey, source_fingerprint);
       }
+    }
+    if (SCHEDULE_COVERAGE_TYPES.has(exception.type)) {
+      // Coverage describes schedule configuration, not scans: a clock-out or
+      // next-day scan must not reopen its review. Schedule and candidate changes do.
+      const reviewFingerprint = buildExceptionSourceFingerprint({
+        date: exception.date, type: exception.type, workerId: exception.worker_id,
+        schedule: schedulesByWorker.get(exception.worker_id || "") ?? null,
+        scheduleAssignment: assignmentsByWorker.get(exception.worker_id || ""),
+      });
+      const reviewed = withReview({ ...exception, source_fingerprint }, reviewsByKey.get(exception.key), reviewFingerprint);
+      reviewFingerprints.set(reviewed, reviewFingerprint);
+      return reviewed;
     }
     if (exception.type !== "late_arrival" && exception.type !== "missing_arrival" && exception.type !== "missing_clock_out") {
       return withReview({ ...exception, source_fingerprint }, reviewsByKey.get(exception.key));
