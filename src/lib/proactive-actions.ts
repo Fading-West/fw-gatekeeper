@@ -321,6 +321,15 @@ function normalizeGeneratedHealthText(text: string) {
   return text.replace(/\d+/g, '#').replace(/\b(\w+?)s\b/g, '$1');
 }
 
+// Unknown kiosk degradation reasons arrive free-form as `degraded (<reason>)`
+// and may carry fault codes, so keep them verbatim. Only the kiosk's
+// `upload_quarantine: N attendance, M recognition` clause is a count.
+function normalizeDeviceIssue(issue: string) {
+  const reason = /^degraded \(([\s\S]*)\)$/.exec(issue)?.[1];
+  if (reason === undefined) return normalizeGeneratedHealthText(issue);
+  return reason.startsWith('upload_quarantine:') ? `degraded (${reason.replace(/\d+/g, '#')})` : issue;
+}
+
 // /api/system-health emits `Kiosk <name>: <issue>` for each row's device issues,
 // in row order, before service and fleet warnings. Match those against the rows
 // so admin-entered kiosk names are never normalized: identity is the kiosk id
@@ -330,7 +339,7 @@ function getSystemHealthWarningIdentities(systemHealth: ProactiveSystemHealth | 
     if (!row || !Array.isArray(row.device_issues)) return [];
     return row.device_issues.map((issue) => ({
       text: `Kiosk ${row.name}: ${issue}`,
-      identity: `kiosk:${row.id ?? `row-${rowIndex}`}:${normalizeGeneratedHealthText(issue)}`,
+      identity: `kiosk:${row.id ?? `row-${rowIndex}`}:${normalizeDeviceIssue(issue)}`,
       used: false,
     }));
   });

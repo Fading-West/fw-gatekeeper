@@ -266,6 +266,14 @@ const laneTwoAfterLaneOneClears = routeSentinel(routeHealth(namedKiosks.filter((
   seenSnapshot: getLiveShiftSentinelSnapshot(namedItems), hasSeenBaseline: true,
 });
 assert.ok(laneTwoAfterLaneOneClears.every((item) => item.status === 'seen'), 'Clearing one kiosk warning should leave the other acknowledged kiosk warnings seen.');
+// Unknown degradation reasons are free-form kiosk text; their digits are identity.
+const faultCodes = gate(['degraded (sensor_error_101)', 'degraded (sensor_error_102)']);
+const faultItems = routeSentinel(routeHealth(faultCodes));
+assert.ok(faultItems.every((item) => !item.key.includes('#')), 'Distinct free-form degradation reasons should not rely on duplicate suffixes.');
+const faultAfterFirstClears = routeSentinel(routeHealth(gate(['degraded (sensor_error_102)'])), {
+  seenSnapshot: getLiveShiftSentinelSnapshot(faultItems), hasSeenBaseline: true,
+});
+assert.equal(faultAfterFirstClears[0].status, 'seen', 'Clearing one free-form degradation reason should leave an unchanged sibling seen.');
 
 const closeoutProofSentinel = findAction(buildLiveShiftSentinelItems(buildProactiveActions({
   date: '2026-06-26',
