@@ -951,11 +951,18 @@ export function buildProactiveActions(input: BuildProactiveActionsInput = {}): P
     });
   }
 
-  for (const [index, warning] of (systemHealth?.warnings || []).entries()) {
+  // Key each warning by its text, not its list position: device warnings precede
+  // service and fleet warnings, so positions shift as kiosk issues come and go,
+  // and Sentinel seen state is keyed by action key. Encoding keeps the dashboard's
+  // `|` key-list delimiter out; `#n` separates identical warnings.
+  const warningOccurrences = new Map<string, number>();
+  for (const warning of systemHealth?.warnings || []) {
+    const occurrence = (warningOccurrences.get(warning) || 0) + 1;
+    warningOccurrences.set(warning, occurrence);
     const critical = isCriticalSystemWarning(warning);
     const source = isFaceServiceWarning(warning) ? 'service' : 'kiosk';
     actions.push({
-      key: `system-health-${index}`,
+      key: `system-health-${encodeURIComponent(warning)}${occurrence > 1 ? `#${occurrence}` : ''}`,
       priority: critical ? CRITICAL_PRIORITY : WARNING_PRIORITY,
       severity: critical ? 'critical' : 'warning',
       label: source === 'service' ? 'Face service warning' : 'Kiosk sync warning',
