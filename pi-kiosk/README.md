@@ -180,6 +180,8 @@ The match threshold is not a flag: set `RECOGNITION_MATCH_THRESHOLD` in
 
 ## Upgrade notes: local history
 
+New attendance events receive a persisted random UUID so separate scans or manual entries in the same second upload independently. Existing pending events retain their exact legacy upload keys: a lost-response retry may already exist on the server, so upgrading never rewrites those keys.
+
 The first upgrade adds numeric timestamp columns and saved migration cursors
 during startup. Historical backfill and index creation run in a background
 thread after the UI and detection have started. Manual attendance, scanning,
