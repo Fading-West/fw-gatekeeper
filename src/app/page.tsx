@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import WorkerCard from '@/components/WorkerCard';
 import { DashboardSkeleton } from '@/components/Skeleton';
-import { formatFactoryLocalDateTime, getFactoryLocalDateString } from '@/lib/date';
+import { DEFAULT_FACTORY_TIME_ZONE, formatFactoryLocalDateTime, getFactoryLocalDateString } from '@/lib/date';
 import { buildLiveShiftSentinelItems, buildProactiveActions, getLiveShiftSentinelSnapshot } from '@/lib/proactive-actions';
 import type { LiveShiftSentinelItem, LiveShiftSentinelSnapshot, ProactiveActionFreshness, ProactiveSignalFreshness } from '@/lib/proactive-actions';
 import type { ShiftBriefingResponse, ShiftCloseoutResponse, ShiftException, ShiftExceptionsResponse, ShiftTrustBriefStatus } from '@/lib/types';
@@ -159,7 +159,12 @@ function formatFreshnessTime(value: string | null | undefined) {
   if (!value) return null;
   const timestamp = new Date(value).getTime();
   if (!Number.isFinite(timestamp)) return null;
-  return new Date(value).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  return new Date(value).toLocaleTimeString('en-US', { timeZone: DEFAULT_FACTORY_TIME_ZONE, hour: '2-digit', minute: '2-digit' });
+}
+
+// Instants on this page read in factory time, matching every other portal page.
+function formatRefreshTime(value: Date) {
+  return value.toLocaleTimeString('en-US', { timeZone: DEFAULT_FACTORY_TIME_ZONE, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 function isSignalStale(freshness: SignalFreshnessMap, key: SignalFailureKey) {
@@ -505,7 +510,7 @@ export default function Dashboard() {
         }
         return next;
       });
-      setLastUpdated(attemptedAt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      setLastUpdated(formatRefreshTime(attemptedAt));
     } catch (err) {
       if (!isCurrent()) return;
       console.error('Failed to fetch dashboard data', err);
@@ -526,7 +531,7 @@ export default function Dashboard() {
           message: signalErrorMessage('Dashboard refresh', err),
         },
       }));
-      setLastUpdated(new Date(failedAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      setLastUpdated(formatRefreshTime(new Date(failedAt)));
     } finally {
       if (isCurrent()) {
         setLoading(false);
