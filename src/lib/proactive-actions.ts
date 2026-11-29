@@ -312,6 +312,18 @@ function isCriticalSystemWarning(warning: string) {
   );
 }
 
+// /api/system-health counts queued or review-pending records and stale or
+// offline kiosks. Leave those counts (and their plurals) out of a warning's
+// identity so an update to an ongoing issue reads as changed, not new. The
+// full text stays in the Sentinel signature; kiosk names keep their digits.
+const SYSTEM_HEALTH_RECORD_COUNT_PATTERN = /\b\d+ (recognition|attendance) records?( needs?)?(?![\w-])/g;
+const SYSTEM_HEALTH_FLEET_COUNT_PATTERN = /^\d+ kiosks? /;
+function getSystemHealthWarningIdentity(warning: string) {
+  return warning
+    .replace(SYSTEM_HEALTH_FLEET_COUNT_PATTERN, '# kiosk ')
+    .replace(SYSTEM_HEALTH_RECORD_COUNT_PATTERN, (_match, kind: string, verb?: string) => `# ${kind} record${verb ? ' need' : ''}`);
+}
+
 function isFaceServiceWarning(warning: string) {
   return String(warning).toLowerCase().includes('face service');
 }
@@ -957,12 +969,13 @@ export function buildProactiveActions(input: BuildProactiveActionsInput = {}): P
   // `|` key-list delimiter out; `#n` separates identical warnings.
   const warningOccurrences = new Map<string, number>();
   for (const warning of systemHealth?.warnings || []) {
-    const occurrence = (warningOccurrences.get(warning) || 0) + 1;
-    warningOccurrences.set(warning, occurrence);
+    const identity = getSystemHealthWarningIdentity(warning);
+    const occurrence = (warningOccurrences.get(identity) || 0) + 1;
+    warningOccurrences.set(identity, occurrence);
     const critical = isCriticalSystemWarning(warning);
     const source = isFaceServiceWarning(warning) ? 'service' : 'kiosk';
     actions.push({
-      key: `system-health-${encodeURIComponent(warning)}${occurrence > 1 ? `#${occurrence}` : ''}`,
+      key: `system-health-${encodeURIComponent(identity)}${occurrence > 1 ? `#${occurrence}` : ''}`,
       priority: critical ? CRITICAL_PRIORITY : WARNING_PRIORITY,
       severity: critical ? 'critical' : 'warning',
       label: source === 'service' ? 'Face service warning' : 'Kiosk sync warning',

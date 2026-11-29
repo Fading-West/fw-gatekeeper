@@ -94,7 +94,9 @@ interface SystemHealth {
 type SignalFailureKey = 'stats' | 'workers' | 'attendance' | 'system-health' | 'shift-briefing' | 'shift-exceptions' | 'shift-closeout';
 type SignalFreshnessMap = Partial<Record<SignalFailureKey, ProactiveSignalFreshness>>;
 
-const SENTINEL_SEEN_STORAGE_KEY = 'fw-gatekeeper:live-shift-sentinel:v1:seen';
+// v2: health-warning keys no longer encode list position. Dropping v1 seen
+// state avoids reporting already-acknowledged warnings as new after upgrade.
+const SENTINEL_SEEN_STORAGE_KEY = 'fw-gatekeeper:live-shift-sentinel:v2:seen';
 
 interface SignalFailure {
   key: SignalFailureKey;

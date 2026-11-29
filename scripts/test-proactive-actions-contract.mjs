@@ -221,6 +221,26 @@ assert.equal(new Set(repeatedWarnings.map((item) => item.key)).size, 2, 'Identic
 assert.ok(repeatedWarnings.every((item) => !item.key.includes('|')), 'Health warning keys must not contain the dashboard key-list delimiter.');
 const delimiterWarning = 'Kiosk Front|Back: Camera unavailable';
 assert.ok(!healthSentinel([delimiterWarning])[0].key.includes('|'), 'Kiosk names containing the key-list delimiter must not leak it into Sentinel keys.');
+// Counted warnings keep their identity when only the count changes, so the
+// update reads as changed after both per-card and bulk acknowledgement.
+for (const [before, after] of [
+  ['1 kiosk are offline or have never synced.', '2 kiosks are offline or have never synced.'],
+  ['1 kiosk have not synced in 15+ minutes.', '3 kiosks have not synced in 15+ minutes.'],
+  ['Kiosk Gate 2: 1 attendance record not yet uploaded (incomplete attendance evidence)', 'Kiosk Gate 2: 4 attendance records not yet uploaded (incomplete attendance evidence)'],
+  ['Kiosk Gate 2: Latest report had no valid queue count; last valid report was 1 attendance record not yet uploaded', 'Kiosk Gate 2: Latest report had no valid queue count; last valid report was 2 attendance records not yet uploaded'],
+  ['Kiosk Gate 2: 1 recognition record needs supervisor review', 'Kiosk Gate 2: 5 recognition records need supervisor review'],
+]) {
+  const [seenItem] = healthSentinel([before]);
+  for (const hasSeenBaseline of [false, true]) {
+    const [updated] = healthSentinel([after], { seenSnapshot: getLiveShiftSentinelSnapshot([seenItem]), hasSeenBaseline });
+    assert.equal(updated.key, seenItem.key, `A count update should keep the health warning identity: ${after}`);
+    assert.equal(updated.status, 'changed', `A count update to an acknowledged health warning should read as changed: ${after}`);
+  }
+}
+// Digits in kiosk names are identity, not counts.
+const numberedKiosks = healthSentinel(['Kiosk Gate 1: Camera unavailable', 'Kiosk Gate 2: Camera unavailable', 'Kiosk Line 2 kiosk: Camera unavailable']);
+assert.equal(new Set(numberedKiosks.map((item) => item.key)).size, 3, 'Kiosks whose names differ only by a number should keep distinct keys.');
+assert.ok(numberedKiosks.every((item) => !item.key.includes('#')), 'Kiosks whose names differ only by a number should not need duplicate suffixes.');
 
 const closeoutProofSentinel = findAction(buildLiveShiftSentinelItems(buildProactiveActions({
   date: '2026-06-26',
@@ -1021,7 +1041,7 @@ assert.doesNotMatch(dashboardSource, /Next best action/, 'Dashboard must ship on
 assert.doesNotMatch(dashboardSource, /commandGroups/, 'Dashboard must not re-render ranked actions as parallel command groups.');
 assert.match(dashboardSource, /aria-label=\{`\$\{item\.label\} Sentinel evidence`\}/, 'Sentinel evidence chips should be labelled for assistive technology.');
 assert.match(dashboardSource, /item\.proofLink && \([\s\S]*href=\{item\.proofLink\.href\}[\s\S]*\{item\.proofLink\.label\}/, 'Sentinel cards should render the secondary proof link when exact source proof exists.');
-assert.match(dashboardSource, /fw-gatekeeper:live-shift-sentinel:v1:seen/, 'Dashboard Sentinel seen state should stay scoped to client session storage.');
+assert.match(dashboardSource, /fw-gatekeeper:live-shift-sentinel:v2:seen/, 'Dashboard Sentinel seen state should stay scoped to client session storage; v2 drops position-keyed health warnings.');
 assert.match(dashboardSource, /Live Shift Sentinel/, 'Dashboard command inbox should render the Live Shift Sentinel surface.');
 assert.match(dashboardSource, /Urgent live changes and current risk/, 'Dashboard Sentinel should name urgent live changes and current risk explicitly.');
 assert.match(dashboardSource, /Mark Sentinel seen/, 'Dashboard Sentinel should support lightweight in-app acknowledgement without server persistence.');
