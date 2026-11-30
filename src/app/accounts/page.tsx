@@ -11,6 +11,7 @@ type CreatedAccount = {
   email: string;
   password: string;
   role: PortalRole;
+  active: boolean;
 };
 
 function getPasswordPolicyError(password: string) {
@@ -85,6 +86,11 @@ export default function AccountsPage() {
     () => sortedMembers.find((member) => member.email.toLowerCase() === normalizedEmail),
     [normalizedEmail, sortedMembers]
   );
+  // Sign-in is refused for disabled members. Follow the live member list so a
+  // later Reactivate makes the shown credentials shareable again.
+  const createdAccountActive = createdAccount
+    ? sortedMembers.find((member) => member.email.toLowerCase() === createdAccount.email.toLowerCase())?.active ?? createdAccount.active
+    : false;
 
   async function handleCreateAccount() {
     if (!normalizedEmail) {
@@ -111,7 +117,7 @@ export default function AccountsPage() {
       const result = existingMember
         ? await resetPortalAccountPassword({ email: normalizedEmail, password, role: existingMember.role })
         : await createPortalAccount({ email: normalizedEmail, password, role });
-      setCreatedAccount({ email: result.email, password, role: result.role });
+      setCreatedAccount({ email: result.email, password, role: result.role, active: result.active });
       setEmail('');
       setPassword(generatePassword());
       setRole('enrollment');
@@ -258,10 +264,17 @@ export default function AccountsPage() {
       </div>
 
       {createdAccount && (
-        <div className="glass-card p-5 mb-8 border-l-4 border-emerald-400/70 animate-slide-up">
+        <div className={`glass-card p-5 mb-8 border-l-4 animate-slide-up ${createdAccountActive ? 'border-emerald-400/70' : 'border-amber-400/70'}`}>
           <div className="flex items-start justify-between gap-4 flex-wrap">
             <div>
-              <h2 className="font-display font-semibold text-emerald-300 mb-2">Account ready</h2>
+              <h2 className={`font-display font-semibold mb-2 ${createdAccountActive ? 'text-emerald-300' : 'text-amber-300'}`}>
+                {createdAccountActive ? 'Account ready' : 'Password reset · account disabled'}
+              </h2>
+              {!createdAccountActive && (
+                <p className="text-sm text-amber-200 leading-6 mb-2">
+                  Sign-in is refused while this account is disabled. Reactivate this account under Portal users before sharing these credentials.
+                </p>
+              )}
               <div className="text-sm text-slate-300 space-y-1 font-mono">
                 <p>Email: {createdAccount.email}</p>
                 <p>Temporary password: {createdAccount.password}</p>
@@ -269,9 +282,11 @@ export default function AccountsPage() {
                 <p>Role: {createdAccount.role}</p>
               </div>
             </div>
-            <button type="button" onClick={copyCredentials} className="btn-secondary">
-              Copy Credentials
-            </button>
+            {createdAccountActive && (
+              <button type="button" onClick={copyCredentials} className="btn-secondary">
+                Copy Credentials
+              </button>
+            )}
           </div>
         </div>
       )}
