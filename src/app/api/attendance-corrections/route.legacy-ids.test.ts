@@ -24,6 +24,12 @@ const legacyVoid = { date: '2026-09-03', worker_id: 'jd7worker', action: 'void_e
 
 let classify: (args: { workerId: string; originalAttendanceId?: string }) => Promise<unknown>;
 let listError: unknown;
+// Day-wide attendanceCorrections.list rows; a worker-filtered list rejects a
+// non-Convex worker ID, so only the day-wide read can reach legacy-key rows.
+let dayRows: unknown;
+let dayError: unknown;
+const legacyCorrection = { id: 'c-legacy', worker_id: 'legacy-17', action: 'add_clock_in', reversal_id: 'r-legacy', reversal_reason: 'Entered twice' };
+const otherCorrection = { id: 'c-other', worker_id: 'jd7worker', action: 'add_clock_out', reversal_id: null };
 
 function post(body: object) {
   return new NextRequest('https://example.test/api/attendance-corrections', { method: 'POST', body: JSON.stringify(body) });
@@ -40,9 +46,12 @@ beforeEach(() => {
     originalAttendanceId: originalAttendanceId === undefined || originalAttendanceId === 'jd7attendance',
   });
   listError = redacted();
+  dayRows = [otherCorrection];
+  dayError = null;
   vi.mocked(convex.query).mockImplementation(async (ref: any, args?: any) => {
     if (getFunctionName(ref) === 'attendanceCorrectionIds:classify') return classify(args);
-    throw listError;
+    if (args?.workerId === undefined && !dayError) return dayRows;
+    throw dayError ?? listError;
   });
 });
 
@@ -71,6 +80,24 @@ it('returns no corrections for a legacy worker filter instead of failing the Act
   expect(await response.json()).toEqual({ date: '2026-09-01', corrections: [] });
 });
 
+it('keeps corrections stored under a legacy worker key, with their reversal history', async () => {
+  dayRows = [legacyCorrection, otherCorrection];
+  const response = await GET(listRequest());
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ date: '2026-09-01', corrections: [legacyCorrection] });
+  expect(convex.query).toHaveBeenCalledWith(expect.anything(), { date: '2026-09-01' });
+});
+
+it.each([
+  ['the day-wide read fails', () => { dayError = redacted(); }],
+  ['the day-wide read returns an unexpected shape', () => { dayRows = { corrections: [] }; }],
+])('keeps a generic 500 for a legacy worker filter when %s', async (_label, arrange) => {
+  arrange();
+  const response = await GET(listRequest());
+  expect(response.status).toBe(500);
+  expect(await response.json()).toEqual({ error: 'Failed to fetch attendance corrections' });
+});
+
 it('keeps an unexplained failure for valid IDs as a generic 500', async () => {
   vi.mocked(convex.mutation).mockRejectedValue(redacted());
   const response = await POST(post({ ...legacyVoid, original_attendance_id: 'jd7attendance' }));
@@ -81,6 +108,7 @@ it('keeps an unexplained failure for valid IDs as a generic 500', async () => {
 it.each([
   ['classification is unavailable', () => { classify = async () => { throw redacted(); }; }],
   ['classification returns an unexpected shape', () => { classify = async () => null; }],
+  ['classification returns a partial answer', () => { classify = async () => ({ workerId: false }); }],
 ])('keeps a generic 500 when %s', async (_label, arrange) => {
   arrange();
   vi.mocked(convex.mutation).mockRejectedValue(redacted());
@@ -94,6 +122,7 @@ it.each([
 
 it('does not reclassify a handler ConvexError or a list read without a worker filter', async () => {
   vi.mocked(convex.mutation).mockRejectedValue(new ConvexError('Unauthorized'));
+  dayError = redacted();
   const created = await POST(post(legacyAdd));
   expect(created.status).toBe(500);
   const listed = await GET(new NextRequest('https://example.test/api/attendance-corrections?date=2026-09-01'));

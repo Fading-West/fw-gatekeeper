@@ -30,8 +30,9 @@ async function invalidCorrectionIds(error: unknown, workerId: string, originalAt
   if (error instanceof ConvexError) return null;
   try {
     const valid = await convex.query((api as any).attendanceCorrectionIds.classify, { workerId, originalAttendanceId });
-    if (valid?.workerId === false) return 'workerId';
-    if (valid?.originalAttendanceId === false) return 'originalAttendanceId';
+    if (typeof valid?.workerId !== 'boolean' || typeof valid?.originalAttendanceId !== 'boolean') return null;
+    if (!valid.workerId) return 'workerId';
+    if (!valid.originalAttendanceId) return 'originalAttendanceId';
   } catch {
     // Classification is best effort; the original failure is reported below.
   }
@@ -68,9 +69,18 @@ export async function GET(req: NextRequest) {
         warning: 'Attendance correction storage is waiting for the Convex functions to deploy.',
       });
     }
-    // A worker ID that is not a Convex worker ID cannot have corrections.
+    // list cannot filter by a worker ID that is not a Convex ID, but older
+    // corrections may still be stored under that exact key. Read the date and
+    // keep that key's rows so their audit history (and reversals) stays visible.
     if (workerId && await invalidCorrectionIds(error, workerId) === 'workerId') {
-      return NextResponse.json({ date, corrections: [] });
+      try {
+        const dayCorrections = await convex.query((api as any).attendanceCorrections.list, { date });
+        if (Array.isArray(dayCorrections)) {
+          return NextResponse.json({ date, corrections: dayCorrections.filter(row => row?.worker_id === workerId) });
+        }
+      } catch (dayError) {
+        logApiError('Attendance corrections GET error:', dayError);
+      }
     }
     logApiError('Attendance corrections GET error:', error);
     return NextResponse.json({ error: 'Failed to fetch attendance corrections' }, { status: 500 });
