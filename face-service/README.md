@@ -120,7 +120,7 @@ rebuild the image to restore it. Python bytecode writes are disabled. Runtime ca
 can use the writable `/home/face-service` home (`XDG_CACHE_HOME` points to its `.cache`
 directory), and temporary files can use `/tmp`.
 
-Regenerate both server and Pi locks with uv 0.12.13, from the repository root:
+Regenerate both server and Pi locks with uv 0.13.4, from the repository root:
 
 ```bash
 bash scripts/lock-python-dependencies.sh
@@ -132,7 +132,7 @@ Review the generated diff, install into a fresh Python 3.11 environment with
 `pip install --require-hashes --only-binary=:all: -r requirements.lock`, run the
 face-service tests, and load the pinned ONNX model before rollout.
 
-CI installs uv 0.12.13 from the SHA-256-verified wheel pinned in
+CI installs uv 0.13.4 from the SHA-256-verified wheel pinned in
 `scripts/requirements-uv.txt` to recompile the face-service lock with the same options as
 `scripts/lock-python-dependencies.sh` and rejects any diff. Dependency-update PRs
 must commit the regenerated lock alongside `requirements.txt`.
@@ -141,7 +141,7 @@ To update the uv compiler pin:
 
 1. Read `https://pypi.org/pypi/uv/<version>/json` for the chosen version and select
    the `urls` entry for its Python 3, Linux x86_64 manylinux wheel. The current
-   artifact is `uv-0.12.13-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl`.
+   artifact is `uv-0.13.4-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl`.
    Download that entry's `url`, run `sha256sum` on the wheel, and confirm it matches
    the entry's `digests.sha256` before copying the hash.
 2. Update the version, hash, and artifact comment in `scripts/requirements-uv.txt`,
