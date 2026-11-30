@@ -269,7 +269,7 @@ export const appGuides: AppGuide[] = [
       'Enter the person’s work email and choose the lowest sufficient role.',
       'Generate an initial password and create the account.',
       'Share credentials directly with the user, not in a public channel.',
-      'Use an existing account’s email to reset its password or update its role when access changes.',
+      'Enter an existing account’s email to reset its password; change its access with the Role control or Disable under Portal users.',
     ],
     tips: ['Viewer is read-only; Enrollment can capture faces; Admin can change system data.', 'Use named accounts instead of shared credentials.'],
     related: [{ href: '/guide', label: 'Compare role workflows' }],
