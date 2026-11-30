@@ -7,6 +7,7 @@ type Member = { id: string; userId: string; email: string; role: 'admin' | 'enro
 const state = vi.hoisted(() => ({
   members: [] as Member[],
   reset: vi.fn(),
+  setActive: vi.fn(),
 }));
 
 vi.mock('@/components/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
@@ -15,7 +16,7 @@ vi.mock('convex/react', () => ({
     ? { role: 'admin', email: 'admin@example.test' }
     : state.members,
   useAction: (ref: unknown) => getFunctionName(ref as never) === 'portalMembers:resetPortalAccountPassword' ? state.reset : vi.fn(),
-  useMutation: () => vi.fn(),
+  useMutation: (ref: unknown) => getFunctionName(ref as never) === 'portalMembers:setActive' ? state.setActive : vi.fn(),
 }));
 
 import AccountsPage from './page';
@@ -54,7 +55,14 @@ async function resetPassword(serverActive: boolean) {
 
 beforeEach(() => {
   vi.stubGlobal('window', { confirm: vi.fn(() => true) });
+  state.setActive.mockReset();
+  state.setActive.mockResolvedValue(null);
 });
+
+const reactivateHere = async () => {
+  await act(async () => button('Reactivate')!.props.onClick());
+  expect(state.setActive).toHaveBeenCalledWith({ userId: 'user-1', active: true });
+};
 
 afterEach(async () => {
   if (tree) await act(async () => tree!.unmount());
@@ -70,9 +78,40 @@ it('does not present a disabled account as ready after its password reset', asyn
   // The reset's own write arrives; still disabled.
   await showList([member(false, '2026-11-30T10:05:00.000Z')]);
   expectDisabled();
-  // Reactivating from the member list makes the same credentials usable.
+  // Reactivate on this page commits after the reset: the same credentials work.
+  await reactivateHere();
   await showList([member(true, '2026-11-30T10:06:00.000Z')]);
   expectReady();
+});
+
+it('stays disabled until the member list also shows this page\'s reactivation', async () => {
+  state.members = [member(false)];
+  await resetPassword(false);
+  await reactivateHere();
+  // The list has not caught up with the reactivation yet.
+  expectDisabled();
+  await showList([member(true, '2026-11-30T10:06:00.000Z')]);
+  expectReady();
+});
+
+it('keeps a disabled result when this page\'s reactivation fails', async () => {
+  state.members = [member(false)];
+  await resetPassword(false);
+  state.setActive.mockRejectedValue(new Error('Insufficient permissions'));
+  await act(async () => button('Reactivate')!.props.onClick());
+  expectDisabled();
+});
+
+it('never treats an active row seen after a disabled result as a reactivation', async () => {
+  // Disabled when the page loaded; another admin reactivates and a third
+  // disables again while the reset is pending. The reset reports disabled
+  // before the list receives that last disable.
+  state.members = [member(false)];
+  await resetPassword(false);
+  await showList([member(true, '2026-11-30T10:06:00.000Z')]);
+  expectDisabled();
+  await showList([member(false, '2026-11-30T10:07:00.000Z')]);
+  expectDisabled();
 });
 
 it('keeps a disabled reset result over a member list that has not caught up', async () => {
