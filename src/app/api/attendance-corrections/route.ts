@@ -22,14 +22,20 @@ function getDate(req: NextRequest) {
 
 // Attendance stores workerId as a plain string, so legacy rows can carry IDs
 // that are not Convex IDs. The corrections functions validate v.id(...)
-// arguments and Convex rejects such a value before the handler runs, as a
-// plain Error. Match only that leading validator envelope for one argument.
-function isInvalidIdArgument(error: unknown, path: string, table: string) {
-  if (!(error instanceof Error) || error instanceof ConvexError) return false;
-  const body = error.message.replace(/^\[Request ID: [a-zA-Z0-9_-]{1,128}\] Server Error\r?\n/, '');
-  return body.startsWith('ArgumentValidationError: ') &&
-    new RegExp(`\\nPath: \\.${path}\\r?\\n`).test(body) &&
-    body.includes(`\nValidator: v.id("${table}")`);
+// arguments; Convex rejects such a value before the handler runs, and
+// production redacts that rejection to "Server Error". After an unclassified
+// failure, ask Convex whether the IDs could be valid at all: an ID that is
+// not a Convex ID means nothing could have been saved. Any doubt keeps 500.
+async function invalidCorrectionIds(error: unknown, workerId: string, originalAttendanceId?: string) {
+  if (error instanceof ConvexError) return null;
+  try {
+    const valid = await convex.query((api as any).attendanceCorrectionIds.classify, { workerId, originalAttendanceId });
+    if (valid?.workerId === false) return 'workerId';
+    if (valid?.originalAttendanceId === false) return 'originalAttendanceId';
+  } catch {
+    // Classification is best effort; the original failure is reported below.
+  }
+  return null;
 }
 
 function isMissingConvexFunction(error: unknown) {
@@ -46,8 +52,8 @@ export async function GET(req: NextRequest) {
   if (!date) {
     return NextResponse.json({ error: 'date must use YYYY-MM-DD format' }, { status: 400 });
   }
+  const workerId = req.nextUrl.searchParams.get('worker_id') || undefined;
   try {
-    const workerId = req.nextUrl.searchParams.get('worker_id') || undefined;
     const corrections = await convex.query((api as any).attendanceCorrections.list, { date, workerId });
     return NextResponse.json({
       date,
@@ -63,7 +69,7 @@ export async function GET(req: NextRequest) {
       });
     }
     // A worker ID that is not a Convex worker ID cannot have corrections.
-    if (isInvalidIdArgument(error, 'workerId', 'workers')) {
+    if (workerId && await invalidCorrectionIds(error, workerId) === 'workerId') {
       return NextResponse.json({ date, corrections: [] });
     }
     logApiError('Attendance corrections GET error:', error);
@@ -76,6 +82,7 @@ export async function POST(req: NextRequest) {
     return unauthorizedApiResponse();
   }
 
+  let ids: { workerId: string; originalAttendanceId?: string } | null = null;
   try {
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== 'object' || Array.isArray(body)) return NextResponse.json({ error: 'A JSON object is required' }, { status: 400 });
@@ -109,6 +116,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'corrected_timestamp required for added events' }, { status: 400 });
     }
 
+    ids = { workerId, originalAttendanceId };
     const result = await convex.mutation((api as any).attendanceCorrections.create, {
       requestId,
       date,
@@ -143,10 +151,11 @@ export async function POST(req: NextRequest) {
       'This attendance event already has an active void; reverse that correction before voiding it again': 409,
     });
     if (knownError) return knownError;
-    if (isInvalidIdArgument(error, 'workerId', 'workers')) {
+    const invalid = ids ? await invalidCorrectionIds(error, ids.workerId, ids.originalAttendanceId) : null;
+    if (invalid === 'workerId') {
       return NextResponse.json({ error: 'Worker not found.' }, { status: 400 });
     }
-    if (isInvalidIdArgument(error, 'originalAttendanceId', 'attendance')) {
+    if (invalid === 'originalAttendanceId') {
       return NextResponse.json({ error: 'Original attendance event not found.' }, { status: 400 });
     }
     logApiError('Attendance corrections POST error:', error);
