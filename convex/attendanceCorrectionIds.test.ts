@@ -44,7 +44,7 @@ it('reports a stored receipt and stored history under a legacy worker key', asyn
 });
 
 it('answers from the indexes on a correction-heavy date', async () => {
-  const { t, actor, workerId } = await setup('viewer');
+  const { t, actor, workerId } = await setup('enrollment');
   for (let batch = 0; batch < 1400; batch += 200) await t.run(async ctx => {
     for (let i = batch; i < batch + 200; i++) await ctx.db.insert('attendanceCorrections', {
       requestId: `busy-${i}`, date, workerId, action: 'add_clock_in', reason: 'Busy day',
@@ -54,6 +54,24 @@ it('answers from the indexes on a correction-heavy date', async () => {
   await expect(actor.query(api.attendanceCorrectionIds.classify, { workerId: 'legacy-17', requestId: 'busy-1399', date }))
     .resolves.toEqual({ workerId: false, originalAttendanceId: true, receiptExists: true, storedForDate: false });
 }, 60_000);
+
+it('keeps receipt lookups away from viewers', async () => {
+  const viewer = await setup('viewer');
+  await viewer.t.run(ctx => ctx.db.insert('attendanceCorrections', {
+    requestId: 'saved-request', date, workerId: viewer.workerId, action: 'add_clock_in', reason: 'Saved',
+    correctedTimestamp: `${date}T06:00:00`, createdAt: date, updatedAt: date,
+  }));
+  await expect(viewer.actor.query(api.attendanceCorrectionIds.classify, { workerId: 'legacy-17', requestId: 'saved-request' }))
+    .rejects.toThrow('Insufficient permissions');
+  // The worker-filter check used by the Activity Log stays available to viewers.
+  await expect(viewer.actor.query(api.attendanceCorrectionIds.classify, { workerId: 'legacy-17', date }))
+    .resolves.toEqual({ workerId: false, originalAttendanceId: true, receiptExists: false, storedForDate: false });
+  for (const role of ['admin', 'enrollment'] as const) {
+    const writer = await setup(role);
+    await expect(writer.actor.query(api.attendanceCorrectionIds.classify, { workerId: 'legacy-17', requestId: 'unknown' }))
+      .resolves.toMatchObject({ receiptExists: false });
+  }
+});
 
 it('requires an active portal session', async () => {
   const { t, workerId } = await setup('viewer');

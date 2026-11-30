@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { query } from "./_generated/server";
 import { assertPortalRole } from "./access";
 
@@ -27,8 +27,13 @@ export const classify = query({
     storedForDate: v.boolean(),
   }),
   handler: async (ctx, args) => {
-    await assertPortalRole(ctx, ["admin", "enrollment", "viewer"]);
+    const member = await assertPortalRole(ctx, ["admin", "enrollment", "viewer"]);
     const { requestId, date } = args;
+    // Receipt lookups serve correction writes only; viewers cannot write and
+    // must not learn which request IDs were saved.
+    if (requestId !== undefined && member.role === "viewer") {
+      throw new ConvexError("Insufficient permissions");
+    }
     const receipt = requestId === undefined ? null : await ctx.db.query("attendanceCorrections")
       .withIndex("by_requestId", (q) => q.eq("requestId", requestId)).first();
     const stored = date === undefined ? null : await ctx.db.query("attendanceCorrections")
