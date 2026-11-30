@@ -12,6 +12,9 @@ type CreatedAccount = {
   password: string;
   role: PortalRole;
   active: boolean;
+  // Member row version seen when the request was sent; a newer row is a
+  // later change such as Reactivate.
+  memberVersion: string | null;
 };
 
 function getPasswordPolicyError(password: string) {
@@ -86,11 +89,16 @@ export default function AccountsPage() {
     () => sortedMembers.find((member) => member.email.toLowerCase() === normalizedEmail),
     [normalizedEmail, sortedMembers]
   );
-  // Sign-in is refused for disabled members. Follow the live member list so a
-  // later Reactivate makes the shown credentials shareable again.
-  const createdAccountActive = createdAccount
-    ? sortedMembers.find((member) => member.email.toLowerCase() === createdAccount.email.toLowerCase())?.active ?? createdAccount.active
-    : false;
+  // Sign-in is refused for disabled members. The action result can be newer
+  // than the live member list, so a disabled result holds until the list
+  // shows the member active in a newer row (a later Reactivate). A list row
+  // showing the member disabled always wins.
+  const createdMember = createdAccount
+    ? sortedMembers.find((member) => member.email.toLowerCase() === createdAccount.email.toLowerCase())
+    : undefined;
+  const createdAccountActive = !createdAccount ? false : !createdMember ? createdAccount.active
+    : createdMember.active && (createdAccount.active ||
+      (createdMember.updatedAt ?? createdMember.createdAt) > (createdAccount.memberVersion ?? ''));
 
   async function handleCreateAccount() {
     if (!normalizedEmail) {
@@ -117,7 +125,10 @@ export default function AccountsPage() {
       const result = existingMember
         ? await resetPortalAccountPassword({ email: normalizedEmail, password, role: existingMember.role })
         : await createPortalAccount({ email: normalizedEmail, password, role });
-      setCreatedAccount({ email: result.email, password, role: result.role, active: result.active });
+      setCreatedAccount({
+        email: result.email, password, role: result.role, active: result.active,
+        memberVersion: existingMember ? existingMember.updatedAt ?? existingMember.createdAt : null,
+      });
       setEmail('');
       setPassword(generatePassword());
       setRole('enrollment');
