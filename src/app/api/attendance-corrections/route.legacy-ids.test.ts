@@ -22,7 +22,8 @@ const development = (path: string, value: string, table: string) => new Error(
 const legacyAdd = { date: '2026-09-03', worker_id: 'malformed-legacy-id', action: 'add_clock_out', corrected_timestamp: '2026-09-03T14:30:00', reason: 'Forgot to clock out', request_id: 'legacy-add-1' };
 const legacyVoid = { date: '2026-09-03', worker_id: 'jd7worker', action: 'void_event', original_attendance_id: 'legacy-attendance-1', reason: 'Wrong person', request_id: 'legacy-void-1' };
 
-let classify: (args: { workerId: string; originalAttendanceId?: string }) => Promise<unknown>;
+let classify: (args: { workerId: string; originalAttendanceId?: string; requestId?: string; date?: string }) => Promise<unknown>;
+let storedReceipts: string[];
 let listError: unknown;
 // Day-wide attendanceCorrections.list rows; a worker-filtered list rejects a
 // non-Convex worker ID, so only the day-wide read can reach legacy-key rows.
@@ -41,9 +42,12 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   vi.mocked(hasValidPortalSession).mockResolvedValue(true);
   // Stand-in for attendanceCorrectionIds.classify: only these fixtures are Convex IDs.
-  classify = async ({ workerId, originalAttendanceId }) => ({
+  storedReceipts = [];
+  classify = async ({ workerId, originalAttendanceId, requestId, date }) => ({
     workerId: workerId === 'jd7worker',
     originalAttendanceId: originalAttendanceId === undefined || originalAttendanceId === 'jd7attendance',
+    receiptExists: requestId !== undefined && storedReceipts.includes(requestId),
+    storedForDate: date !== undefined && Array.isArray(dayRows) && dayRows.some((row: any) => row.worker_id === workerId),
   });
   listError = redacted();
   dayRows = [otherCorrection];
@@ -64,7 +68,7 @@ it.each([
   // The correction dialog only releases a request on 4xx; a 5xx freezes it.
   expect(response.status).toBe(400);
   expect(await response.json()).toEqual({ error: 'Worker not found.' });
-  expect(convex.query).toHaveBeenCalledWith(expect.anything(), { workerId: 'malformed-legacy-id', originalAttendanceId: undefined });
+  expect(convex.query).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ workerId: 'malformed-legacy-id', requestId: 'legacy-add-1' }));
 });
 
 it('rejects a void of a legacy attendance ID as a definitive 400', async () => {
@@ -75,9 +79,26 @@ it('rejects a void of a legacy attendance ID as a definitive 400', async () => {
 });
 
 it('returns no corrections for a legacy worker filter instead of failing the Activity Log', async () => {
+  dayError = redacted();
   const response = await GET(listRequest());
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ date: '2026-09-01', corrections: [] });
+  // Nothing is stored under the key, so no day-wide read is needed.
+  expect(convex.query).not.toHaveBeenCalledWith(expect.anything(), { date: '2026-09-01' });
+});
+
+it.each([
+  ['add', legacyAdd],
+  ['void', legacyVoid],
+])('keeps a legacy-ID %s whose request already has a stored receipt as a generic 500', async (_label, body) => {
+  // A correction saved before worker references were validated: the replay
+  // is rejected by the validator, but the original request was saved.
+  storedReceipts = [body.request_id];
+  vi.mocked(convex.mutation).mockRejectedValue(redacted());
+  const response = await POST(post(body));
+  expect(response.status).toBe(500);
+  expect(await response.json()).toEqual({ error: 'Failed to create attendance correction' });
+  expect(convex.query).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ requestId: body.request_id }));
 });
 
 it('keeps corrections stored under a legacy worker key, with their reversal history', async () => {
@@ -90,8 +111,13 @@ it('keeps corrections stored under a legacy worker key, with their reversal hist
 
 it.each([
   ['the day-wide read fails', () => { dayError = redacted(); }],
-  ['the day-wide read returns an unexpected shape', () => { dayRows = { corrections: [] }; }],
-])('keeps a generic 500 for a legacy worker filter when %s', async (_label, arrange) => {
+  ['the day-wide read returns an unexpected shape', () => {
+    const rows = { corrections: [] };
+    classify = async () => ({ workerId: false, originalAttendanceId: true, receiptExists: false, storedForDate: true });
+    dayRows = rows;
+  }],
+])('keeps a generic 500 for a legacy worker filter with stored rows when %s', async (_label, arrange) => {
+  dayRows = [legacyCorrection];
   arrange();
   const response = await GET(listRequest());
   expect(response.status).toBe(500);
@@ -108,7 +134,7 @@ it('keeps an unexplained failure for valid IDs as a generic 500', async () => {
 it.each([
   ['classification is unavailable', () => { classify = async () => { throw redacted(); }; }],
   ['classification returns an unexpected shape', () => { classify = async () => null; }],
-  ['classification returns a partial answer', () => { classify = async () => ({ workerId: false }); }],
+  ['classification returns a partial answer', () => { classify = async () => ({ workerId: false, originalAttendanceId: true }); }],
 ])('keeps a generic 500 when %s', async (_label, arrange) => {
   arrange();
   vi.mocked(convex.mutation).mockRejectedValue(redacted());
