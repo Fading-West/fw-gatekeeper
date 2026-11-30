@@ -96,6 +96,9 @@ export default function AccountsPage() {
   const createdAccountActive = Boolean(createdAccount?.active) && (createdMember?.active ?? true);
 
   async function handleCreateAccount() {
+    // A reset and a member update answer out of order; run one at a time so
+    // the panel's disabled/active state follows the last committed change.
+    if (submitting || updatingUserId !== null) return;
     if (!normalizedEmail) {
       toast('Email is required', 'error');
       return;
@@ -141,6 +144,7 @@ export default function AccountsPage() {
   }
 
   async function updateMember(userId: typeof sortedMembers[number]['userId'], change: { role: PortalRole } | { active: boolean }) {
+    if (submitting || updatingUserId !== null) return;
     setUpdatingUserId(userId);
     try {
       if ('role' in change) await updateRole({ userId, role: change.role });
@@ -256,7 +260,7 @@ export default function AccountsPage() {
             <button
               type="button"
               onClick={handleCreateAccount}
-              disabled={submitting}
+              disabled={submitting || updatingUserId !== null}
               className="btn-primary disabled:opacity-60 disabled:cursor-not-allowed"
             >
               {submitting ? (existingMember ? 'Resetting…' : 'Creating…') : existingMember ? 'Reset Password' : 'Create Account'}
@@ -320,7 +324,7 @@ export default function AccountsPage() {
                   <select
                     aria-label={`Role for ${member.email}`}
                     value={member.role}
-                    disabled={updatingUserId !== null}
+                    disabled={updatingUserId !== null || submitting}
                     onChange={(event) => void updateMember(member.userId, { role: event.target.value as PortalRole })}
                     className="rounded border border-navy-600 bg-navy-900 px-2 py-1 text-slate-100"
                   >
@@ -335,7 +339,7 @@ export default function AccountsPage() {
               </span>
               <button
                 type="button"
-                disabled={updatingUserId !== null}
+                disabled={updatingUserId !== null || submitting}
                 onClick={() => {
                   if (member.active && !window.confirm(`Disable ${member.email}? All active sessions will be revoked.`)) return;
                   void updateMember(member.userId, { active: !member.active });

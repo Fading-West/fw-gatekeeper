@@ -140,3 +140,30 @@ it('still presents an active account reset as ready to share', async () => {
   expectReady();
   expect(text()).toContain('Temporary password:');
 });
+
+it('runs a reset and a member update one at a time so their answers cannot cross', async () => {
+  state.members = [member(false)];
+  let finishReset: (value: unknown) => void = () => {};
+  state.reset.mockImplementation(() => new Promise((resolve) => { finishReset = resolve; }));
+  await act(async () => { tree = create(<AccountsPage />); });
+  await act(async () => tree!.root.findByProps({ type: 'email' }).props.onChange({ target: { value: 'pat@example.test' } }));
+  await act(async () => { void button('Reset Password')!.props.onClick(); });
+  // While the reset is pending, Reactivate is unavailable and inert.
+  expect(button('Reactivate')!.props.disabled).toBe(true);
+  await act(async () => button('Reactivate')!.props.onClick());
+  expect(state.setActive).not.toHaveBeenCalled();
+  await act(async () => finishReset({ email: 'pat@example.test', role: 'viewer', active: false }));
+  expectDisabled();
+
+  // While a reactivation is pending, a new reset cannot start.
+  let finishReactivate: (value: unknown) => void = () => {};
+  state.setActive.mockImplementation(() => new Promise((resolve) => { finishReactivate = resolve; }));
+  await act(async () => { void button('Reactivate')!.props.onClick(); });
+  await act(async () => tree!.root.findByProps({ type: 'email' }).props.onChange({ target: { value: 'pat@example.test' } }));
+  expect(button('Reset Password')!.props.disabled).toBe(true);
+  await act(async () => button('Reset Password')!.props.onClick());
+  expect(state.reset).toHaveBeenCalledTimes(1);
+  await act(async () => finishReactivate(null));
+  await showList([member(true, '2026-11-30T10:06:00.000Z')]);
+  expectReady();
+});
