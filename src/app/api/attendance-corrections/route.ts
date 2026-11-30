@@ -20,6 +20,18 @@ function getDate(req: NextRequest) {
   return isValidLocalDateString(date) ? date : null;
 }
 
+// Attendance stores workerId as a plain string, so legacy rows can carry IDs
+// that are not Convex IDs. The corrections functions validate v.id(...)
+// arguments and Convex rejects such a value before the handler runs, as a
+// plain Error. Match only that leading validator envelope for one argument.
+function isInvalidIdArgument(error: unknown, path: string, table: string) {
+  if (!(error instanceof Error) || error instanceof ConvexError) return false;
+  const body = error.message.replace(/^\[Request ID: [a-zA-Z0-9_-]{1,128}\] Server Error\r?\n/, '');
+  return body.startsWith('ArgumentValidationError: ') &&
+    new RegExp(`\\nPath: \\.${path}\\r?\\n`).test(body) &&
+    body.includes(`\nValidator: v.id("${table}")`);
+}
+
 function isMissingConvexFunction(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   return message.includes('FunctionPathNotFound') || message.includes('Could not find public function');
@@ -49,6 +61,10 @@ export async function GET(req: NextRequest) {
         backend_unavailable: true,
         warning: 'Attendance correction storage is waiting for the Convex functions to deploy.',
       });
+    }
+    // A worker ID that is not a Convex worker ID cannot have corrections.
+    if (isInvalidIdArgument(error, 'workerId', 'workers')) {
+      return NextResponse.json({ date, corrections: [] });
     }
     logApiError('Attendance corrections GET error:', error);
     return NextResponse.json({ error: 'Failed to fetch attendance corrections' }, { status: 500 });
@@ -127,6 +143,12 @@ export async function POST(req: NextRequest) {
       'This attendance event already has an active void; reverse that correction before voiding it again': 409,
     });
     if (knownError) return knownError;
+    if (isInvalidIdArgument(error, 'workerId', 'workers')) {
+      return NextResponse.json({ error: 'Worker not found.' }, { status: 400 });
+    }
+    if (isInvalidIdArgument(error, 'originalAttendanceId', 'attendance')) {
+      return NextResponse.json({ error: 'Original attendance event not found.' }, { status: 400 });
+    }
     logApiError('Attendance corrections POST error:', error);
     return NextResponse.json(
       { error: 'Failed to create attendance correction' },
