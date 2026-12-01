@@ -83,3 +83,30 @@ it('still honors a late-arrival review saved before first-clock-in binding', asy
   });
   expect(await late()).toMatchObject({ status: 'reviewed', review_note: 'Saved before binding' });
 });
+
+it('keeps a legacy late-arrival review reviewed when a further clock-in follows', async () => {
+  const { t, admin, ids, late, punch } = await setup();
+  await punch('clock_in', `${date}T11:30:00`);
+  const source = await late();
+  const legacyFingerprint = await t.run(async ctx => {
+    const effective = (await listEffectiveAttendanceByFactoryDates(ctx, date, date)).get(date)!;
+    const clockIns = effective.filter((row: { eventType: string }) => row.eventType === 'clock_in');
+    const schedule = (await ctx.db.query('schedules').collect())[0];
+    return buildExceptionSourceFingerprint({ date, type: 'late_arrival', workerId: String(ids.workerId), attendanceEvents: clockIns, schedule });
+  });
+  await t.run(async ctx => {
+    const review = (await ctx.db.query('exceptionReviews').collect()).find(row => row.exceptionKey === source.key)!;
+    await ctx.db.patch(review._id, { sourceFingerprint: legacyFingerprint, note: 'Saved before binding' });
+  });
+
+  // No re-review in between: a later clock-in only extends the legacy evidence.
+  vi.setSystemTime(new Date(`${date}T19:00:00Z`));
+  await punch('clock_in', `${date}T13:30:00`);
+  expect(await late()).toMatchObject({ status: 'reviewed', review_note: 'Saved before binding' });
+  const closeout = await admin.query(api.shiftCloseouts.get, { date });
+  expect(closeout.blockers.map((blocker: { id: string }) => blocker.id)).not.toContain('critical_exceptions');
+
+  // An earlier clock-in changes the first clock-in, so the legacy review no longer applies.
+  await punch('clock_in', `${date}T07:30:00`);
+  expect(await late()).toMatchObject({ status: 'open', review_note: null, first_seen: `${date}T07:30:00` });
+});

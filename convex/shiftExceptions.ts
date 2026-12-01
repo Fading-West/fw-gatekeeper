@@ -375,17 +375,17 @@ function buildSuggestedResolution(exception: Omit<ShiftException, "suggested_res
 // source_fingerprint keeps the full pairing window for correction stale checks.
 const SCHEDULE_COVERAGE_TYPES = new Set(["ambiguous_schedule", "unassigned_schedule", "unsupported_schedule"]);
 const reviewFingerprints = new WeakMap<ShiftException, string>();
-const legacyReviewFingerprints = new WeakMap<ShiftException, string>();
+const legacyReviewMatchers = new WeakMap<ShiftException, (fingerprint: string) => boolean>();
 export function getReviewFingerprint(exception: ShiftException): string {
   return reviewFingerprints.get(exception) ?? exception.source_fingerprint;
 }
 
-function withReview(exception: ShiftException, review: any, reviewFingerprint = exception.source_fingerprint, legacyReviewFingerprint?: string): ShiftException {
+function withReview(exception: ShiftException, review: any, reviewFingerprint = exception.source_fingerprint, legacyReviewMatches?: (fingerprint: string) => boolean): ShiftException {
   // Stable keys and timestamps cannot attribute legacy reviews to this evidence.
   // A full-window match (reviews stored before arrival binding) also proves it,
-  // as does an earlier, broader binding that still matches current evidence.
+  // as does an earlier, broader binding whose evidence is still present.
   if (review?.sourceFingerprint !== reviewFingerprint && review?.sourceFingerprint !== exception.source_fingerprint &&
-    (!legacyReviewFingerprint || review?.sourceFingerprint !== legacyReviewFingerprint)) review = null;
+    !(typeof review?.sourceFingerprint === "string" && legacyReviewMatches?.(review.sourceFingerprint))) review = null;
   return {
     ...exception,
     status: getReviewStatus(review),
@@ -887,11 +887,16 @@ export async function buildShiftExceptions(ctx: any, date: string) {
       schedule: schedulesByWorker.get(exception.worker_id || "") ?? null,
     });
     const reviewFingerprint = fingerprintFor(reviewEvents);
-    // Late-arrival reviews saved before first-clock-in binding hold every clock-in.
-    const legacyReviewFingerprint = exception.type === "late_arrival" && dayClockIns.length > 1 ? fingerprintFor(dayClockIns) : undefined;
-    const reviewed = withReview({ ...exception, source_fingerprint }, reviewsByKey.get(exception.key), reviewFingerprint, legacyReviewFingerprint);
+    // Late-arrival reviews saved before first-clock-in binding hold every clock-in
+    // present when reviewed. Later clock-ins append to that set, so the review
+    // still proves the unchanged first clock-in while it matches a chronological
+    // prefix of the date's clock-ins. Hashed only for an unmatched stored review.
+    const legacyReviewMatches = exception.type === "late_arrival" && dayClockIns.length > 1
+      ? (fingerprint: string) => dayClockIns.some((_, index) => index > 0 && fingerprintFor(dayClockIns.slice(0, index + 1)) === fingerprint)
+      : undefined;
+    const reviewed = withReview({ ...exception, source_fingerprint }, reviewsByKey.get(exception.key), reviewFingerprint, legacyReviewMatches);
     reviewFingerprints.set(reviewed, reviewFingerprint);
-    if (legacyReviewFingerprint) legacyReviewFingerprints.set(reviewed, legacyReviewFingerprint);
+    if (legacyReviewMatches) legacyReviewMatchers.set(reviewed, legacyReviewMatches);
     return reviewed;
   });
   const timestampKey = createRecognitionTimestampSortKey();
@@ -979,7 +984,7 @@ export const review = mutation({
       // Recognition Lab note wins over an older exceptions note); an empty or whitespace-only note clears it.
       note: args.note === undefined
         ? await currentReviewNote(ctx, args, existing?.sourceFingerprint === reviewFingerprint || existing?.sourceFingerprint === source.source_fingerprint ||
-          (existing?.sourceFingerprint !== undefined && existing.sourceFingerprint === legacyReviewFingerprints.get(source)) ? existing : null)
+          (typeof existing?.sourceFingerprint === "string" && legacyReviewMatchers.get(source)?.(existing.sourceFingerprint)) ? existing : null)
         : normalizeText(args.note),
       reviewedAt: args.status === "open" ? undefined : now,
       updatedAt: now,
