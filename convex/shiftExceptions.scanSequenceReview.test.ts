@@ -106,3 +106,50 @@ it('reopens a reviewed stray clock-out when a clock-in lands in the same millise
   const current = await find(strayOut);
   expect(current).toMatchObject({ status: 'open', review_note: null, suggested_resolution: { action: 'review_only' } });
 });
+
+it('keeps a review saved under the full pairing window through a later exit', async () => {
+  const { t, admin, ids, find, punch } = await setup([['clock_out', '06:30'], ['clock_in', '06:55']]);
+  const strayOut = ids.attendanceIds[0];
+  const source = (await find(strayOut))!;
+  // Before this binding, a scan-sequence review stored the full-window source fingerprint.
+  await t.run(ctx => ctx.db.insert('exceptionReviews', {
+    exceptionKey: source.key, sourceFingerprint: source.source_fingerprint, date, type: 'scan_sequence',
+    status: 'reviewed', note: 'Saved before binding', reviewedAt: `${date}T14:00:00.000Z`, updatedAt: `${date}T14:00:00.000Z`,
+  }));
+  expect(await find(strayOut)).toMatchObject({ status: 'reviewed', review_note: 'Saved before binding' });
+
+  vi.setSystemTime(new Date(`${date}T21:00:00Z`));
+  await punch('clock_out', `${date}T15:00:00`);
+  expect(await find(strayOut)).toMatchObject({ status: 'reviewed', review_note: 'Saved before binding' });
+  const closeout = await admin.query(api.shiftCloseouts.get, { date });
+  expect(closeout.blockers.map((blocker: { id: string }) => blocker.id)).not.toContain('critical_exceptions');
+
+  // An omitted note keeps the legacy-bound note.
+  const current = (await find(strayOut))!;
+  await admin.mutation(api.shiftExceptions.review, {
+    exceptionKey: current.key, date, type: 'scan_sequence', sourceFingerprint: current.source_fingerprint, status: 'reviewed',
+  });
+  expect(await find(strayOut)).toMatchObject({ status: 'reviewed', review_note: 'Saved before binding' });
+});
+
+it('reopens a full-window legacy review when earlier evidence changes', async () => {
+  const { t, find, ids, punch } = await setup([['clock_out', '06:30'], ['clock_in', '06:55']]);
+  const strayOut = ids.attendanceIds[0];
+  const source = (await find(strayOut))!;
+  await t.run(ctx => ctx.db.insert('exceptionReviews', {
+    exceptionKey: source.key, sourceFingerprint: source.source_fingerprint, date, type: 'scan_sequence',
+    status: 'reviewed', note: 'Saved before binding', reviewedAt: `${date}T14:00:00.000Z`, updatedAt: `${date}T14:00:00.000Z`,
+  }));
+  await punch('clock_out', `${date}T06:00:00`);
+  expect(await find(strayOut)).toMatchObject({ status: 'open', review_note: null });
+});
+
+it('keeps a repeated clock-in review whose same-millisecond exit already decides pairing', async () => {
+  const { find, ids, review, punch } = await setup([['clock_in', '07:00'], ['clock_in', '07:05']]);
+  await punch('clock_out', `${date}T07:05:00.000200`);
+  const repeatedIn = ids.attendanceIds[1];
+  expect(await find(repeatedIn)).toMatchObject({ suggested_resolution: { action: 'review_only' } });
+  await review(repeatedIn, 'Double scan at the gate');
+  await punch('clock_out', `${date}T15:00:00`);
+  expect(await find(repeatedIn)).toMatchObject({ status: 'reviewed', review_note: 'Double scan at the gate' });
+});
