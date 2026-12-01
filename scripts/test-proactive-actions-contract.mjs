@@ -125,12 +125,16 @@ const mixedRiskPayload = {
 };
 
 const rankedActions = buildProactiveActions(mixedRiskPayload);
+// System-health action keys derive from warning identity; look them up by warning text.
+const healthKey = (actions, warning) => actions.find((action) => action.description === warning).key;
+const mainEntryHealthKey = healthKey(rankedActions, 'Main Entry kiosk is offline');
+const faceLatencyHealthKey = healthKey(rankedActions, 'Face service latency is elevated');
 
 assert.deepEqual(actionKeys(rankedActions), [
-  'system-health-0',
+  mainEntryHealthKey,
   'invalid-face',
   'shift-exceptions',
-  'system-health-1',
+  faceLatencyHealthKey,
   'missing-face',
   'schedule-warning',
   'signal-failure-stats',
@@ -142,9 +146,9 @@ const sentinelItems = buildLiveShiftSentinelItems(rankedActions);
 assert.deepEqual(
   plain(sentinelItems.map((item) => ({ key: item.key, kind: item.kind, status: item.status }))),
   [
-    { key: 'system-health-0', kind: 'kiosk-trust', status: 'current' },
+    { key: mainEntryHealthKey, kind: 'kiosk-trust', status: 'current' },
     { key: 'shift-exceptions', kind: 'critical-exception', status: 'current' },
-    { key: 'system-health-1', kind: 'kiosk-trust', status: 'current' },
+    { key: faceLatencyHealthKey, kind: 'kiosk-trust', status: 'current' },
     { key: 'signal-failure-stats', kind: 'signal-unavailable', status: 'current' },
     { key: 'shift-closeout-pending', kind: 'closeout-blocked', status: 'current' },
   ],
@@ -153,7 +157,7 @@ assert.deepEqual(
 assert.deepEqual(
   plain(sentinelItems[0]),
   {
-    key: 'system-health-0',
+    key: mainEntryHealthKey,
     signature: sentinelItems[0].signature,
     status: 'current',
     kind: 'kiosk-trust',
@@ -176,9 +180,9 @@ assert.deepEqual(
   'Sentinel items should carry role-safe handoff copy, evidence chips, and exact current-risk status without creating new source semantics.',
 );
 const sentinelSnapshot = getLiveShiftSentinelSnapshot(sentinelItems);
-assert.equal(sentinelSnapshot['system-health-0'], sentinelItems[0].signature, 'Sentinel snapshots should persist stable item signatures for client-local seen tracking.');
+assert.equal(sentinelSnapshot[mainEntryHealthKey], sentinelItems[0].signature, 'Sentinel snapshots should persist stable item signatures for client-local seen tracking.');
 assert.equal(
-  findAction(buildLiveShiftSentinelItems(rankedActions, { seenSnapshot: sentinelSnapshot, hasSeenBaseline: true }), 'system-health-0').status,
+  findAction(buildLiveShiftSentinelItems(rankedActions, { seenSnapshot: sentinelSnapshot, hasSeenBaseline: true }), mainEntryHealthKey).status,
   'seen',
   'Sentinel seen tracking should acknowledge the exact deterministic signature without hiding the item.',
 );
@@ -188,21 +192,88 @@ assert.equal(
   'Sentinel should mark changed items when the source evidence signature differs from the last seen value.',
 );
 assert.equal(
-  findAction(buildLiveShiftSentinelItems(rankedActions, { seenSnapshot: { 'system-health-0': sentinelItems[0].signature }, hasSeenBaseline: true }), 'shift-exceptions').status,
+  findAction(buildLiveShiftSentinelItems(rankedActions, { seenSnapshot: { [mainEntryHealthKey]: sentinelItems[0].signature }, hasSeenBaseline: true }), 'shift-exceptions').status,
   'new',
   'Sentinel should mark newly appearing urgent items after a seen baseline exists.',
 );
-const perCardSeenSnapshot = { 'system-health-0': sentinelItems[0].signature };
+const perCardSeenSnapshot = { [mainEntryHealthKey]: sentinelItems[0].signature };
 const perCardSeenItems = buildLiveShiftSentinelItems(rankedActions, { seenSnapshot: perCardSeenSnapshot, hasSeenBaseline: false });
-assert.equal(findAction(perCardSeenItems, 'system-health-0').status, 'seen', 'Per-card Sentinel acknowledgement should mark only that exact card seen.');
+assert.equal(findAction(perCardSeenItems, mainEntryHealthKey).status, 'seen', 'Per-card Sentinel acknowledgement should mark only that exact card seen.');
 assert.equal(findAction(perCardSeenItems, 'shift-exceptions').status, 'current', 'Per-card Sentinel acknowledgement should not create a global baseline that makes already-visible sibling cards look new.');
 const changedSingleSeenItems = buildLiveShiftSentinelItems(
-  rankedActions.map((action) => action.key === 'system-health-0'
+  rankedActions.map((action) => action.key === mainEntryHealthKey
     ? { ...action, evidence: { ...action.evidence, warning: 'Main Exit kiosk is offline' } }
     : action),
   { seenSnapshot: perCardSeenSnapshot, hasSeenBaseline: false },
 );
-assert.equal(findAction(changedSingleSeenItems, 'system-health-0').status, 'changed', 'A per-card seen item should still become changed when its own deterministic signature changes.');
+assert.equal(findAction(changedSingleSeenItems, mainEntryHealthKey).status, 'changed', 'A per-card seen item should still become changed when its own deterministic signature changes.');
+
+// /api/system-health lists per-kiosk device warnings before face-service and
+// fleet-count warnings, so a warning's position shifts as kiosk issues come and go.
+const faceDegradedWarning = 'Face service is degraded. Enrollment or recognition may be unreliable.';
+const cameraWarning = 'Kiosk Front: Camera unavailable';
+const healthSentinel = (warnings, options) => buildLiveShiftSentinelItems(buildProactiveActions({ systemHealth: { warnings } }), options);
+const healthItem = (items, warning) => items.find((item) => item.description === warning);
+const faceOnlySeen = getLiveShiftSentinelSnapshot(healthSentinel([faceDegradedWarning]));
+const kioskIssueAppeared = healthSentinel([cameraWarning, faceDegradedWarning], { seenSnapshot: faceOnlySeen, hasSeenBaseline: true });
+assert.equal(healthItem(kioskIssueAppeared, faceDegradedWarning).status, 'seen', 'An unchanged, already-seen health warning should stay seen when a kiosk warning is listed before it.');
+assert.equal(healthItem(kioskIssueAppeared, cameraWarning).status, 'new', 'A newly listed kiosk warning should be new, not a changed version of a warning seen at its position.');
+const kioskIssueCleared = healthSentinel([faceDegradedWarning], { seenSnapshot: getLiveShiftSentinelSnapshot(kioskIssueAppeared), hasSeenBaseline: true });
+assert.equal(healthItem(kioskIssueCleared, faceDegradedWarning).status, 'seen', 'An unchanged, already-seen health warning should stay seen when an earlier kiosk warning clears.');
+const repeatedWarnings = healthSentinel([cameraWarning, cameraWarning]);
+assert.equal(new Set(repeatedWarnings.map((item) => item.key)).size, 2, 'Identical health warnings should keep distinct Sentinel keys.');
+assert.ok(repeatedWarnings.every((item) => !item.key.includes('|')), 'Health warning keys must not contain the dashboard key-list delimiter.');
+const delimiterWarning = 'Kiosk Front|Back: Camera unavailable';
+assert.ok(!healthSentinel([delimiterWarning])[0].key.includes('|'), 'Kiosk names containing the key-list delimiter must not leak it into Sentinel keys.');
+// Counted warnings keep their identity when only the count changes, so the
+// update reads as changed after both per-card and bulk acknowledgement.
+// Shaped like /api/system-health: each row's device issues become
+// `Kiosk <name>: <issue>` warnings, in row order, before fleet warnings.
+const routeHealth = (rows, fleetWarnings = []) => ({
+  kiosks: { rows },
+  warnings: [...rows.flatMap((row) => row.device_issues.map((issue) => `Kiosk ${row.name}: ${issue}`)), ...fleetWarnings],
+});
+const routeSentinel = (health, options) => buildLiveShiftSentinelItems(buildProactiveActions({ systemHealth: health }), options);
+const gate = (issues) => [{ id: 'kiosk-gate-2', name: 'Gate 2', device_issues: issues }];
+for (const [before, after] of [
+  [routeHealth([], ['1 kiosk are offline or have never synced.']), routeHealth([], ['2 kiosks are offline or have never synced.'])],
+  [routeHealth([], ['1 kiosk have not synced in 15+ minutes.']), routeHealth([], ['3 kiosks have not synced in 15+ minutes.'])],
+  [routeHealth(gate(['1 attendance record not yet uploaded (incomplete attendance evidence)'])), routeHealth(gate(['4 attendance records not yet uploaded (incomplete attendance evidence)']))],
+  [routeHealth(gate(['Latest report had no valid queue count; last valid report was 1 attendance record not yet uploaded'])), routeHealth(gate(['Latest report had no valid queue count; last valid report was 2 attendance records not yet uploaded']))],
+  [routeHealth(gate(['1 recognition record needs supervisor review'])), routeHealth(gate(['5 recognition records need supervisor review']))],
+  [routeHealth(gate(['degraded (upload_quarantine: 1 attendance, 0 recognition)'])), routeHealth(gate(['degraded (upload_quarantine: 2 attendance, 0 recognition)']))],
+]) {
+  const [seenItem] = routeSentinel(before);
+  for (const hasSeenBaseline of [false, true]) {
+    const [updated] = routeSentinel(after, { seenSnapshot: getLiveShiftSentinelSnapshot([seenItem]), hasSeenBaseline });
+    assert.equal(updated.key, seenItem.key, `A count update should keep the health warning identity: ${after.warnings[0]}`);
+    assert.equal(updated.status, 'changed', `A count update to an acknowledged health warning should read as changed: ${after.warnings[0]}`);
+  }
+}
+// Admin-entered kiosk names are identity, never normalized as counts.
+const camera = 'camera failure — the kiosk cannot scan';
+const namedKiosks = [
+  { id: 'k1', name: 'Gate 1', device_issues: [camera] },
+  { id: 'k2', name: 'Gate 2', device_issues: [camera] },
+  { id: 'k3', name: 'Lane 1 attendance record', device_issues: [camera] },
+  { id: 'k4', name: 'Lane 2 attendance records', device_issues: [camera] },
+  { id: 'k5', name: 'Gate 2', device_issues: [camera] },
+];
+const namedItems = routeSentinel(routeHealth(namedKiosks));
+assert.equal(new Set(namedItems.map((item) => item.key)).size, namedKiosks.length, 'Each kiosk should keep a distinct health warning key, including duplicate names.');
+assert.ok(namedItems.every((item) => !item.key.includes('#')), 'Distinct kiosks should not rely on duplicate suffixes.');
+const laneTwoAfterLaneOneClears = routeSentinel(routeHealth(namedKiosks.filter((row) => row.id !== 'k3')), {
+  seenSnapshot: getLiveShiftSentinelSnapshot(namedItems), hasSeenBaseline: true,
+});
+assert.ok(laneTwoAfterLaneOneClears.every((item) => item.status === 'seen'), 'Clearing one kiosk warning should leave the other acknowledged kiosk warnings seen.');
+// Unknown degradation reasons are free-form kiosk text; their digits are identity.
+const faultCodes = gate(['degraded (sensor_error_101)', 'degraded (sensor_error_102)']);
+const faultItems = routeSentinel(routeHealth(faultCodes));
+assert.ok(faultItems.every((item) => !item.key.includes('#')), 'Distinct free-form degradation reasons should not rely on duplicate suffixes.');
+const faultAfterFirstClears = routeSentinel(routeHealth(gate(['degraded (sensor_error_102)'])), {
+  seenSnapshot: getLiveShiftSentinelSnapshot(faultItems), hasSeenBaseline: true,
+});
+assert.equal(faultAfterFirstClears[0].status, 'seen', 'Clearing one free-form degradation reason should leave an unchanged sibling seen.');
 
 const closeoutProofSentinel = findAction(buildLiveShiftSentinelItems(buildProactiveActions({
   date: '2026-06-26',
@@ -260,7 +331,7 @@ const adminSentinelAfterRoleResolution = buildLiveShiftSentinelItems(buildProact
   hasSeenBaseline: true,
 });
 assert.equal(
-  findAction(adminSentinelAfterRoleResolution, 'system-health-0').status,
+  findAction(adminSentinelAfterRoleResolution, mainEntryHealthKey).status,
   'seen',
   'Sentinel signatures should ignore role-derived CTA and href changes when the source evidence has not changed.',
 );
@@ -364,7 +435,7 @@ const trustPlan = buildProactiveShiftTrustPlan(rankedActions);
 assert.deepEqual(
   plain(trustPlan),
   {
-    actionKey: 'system-health-0',
+    actionKey: mainEntryHealthKey,
     label: 'Do this first: Kiosk sync warning',
     description: 'Main Entry kiosk is offline.',
     impactLabel: 'Unblocks: Shift readiness + Closeout trust',
@@ -411,21 +482,22 @@ assert.deepEqual(
   'Signal failure evidence chips should name the unavailable dashboard source.',
 );
 assert.deepEqual(
-  plain(getProactiveActionEvidenceChips(findAction(rankedActions, 'system-health-1'))),
+  plain(getProactiveActionEvidenceChips(findAction(rankedActions, faceLatencyHealthKey))),
   ['Face service warning'],
   'Face-service warning evidence chips should name the service source without borrowing kiosk fleet counts.',
 );
-assert.equal(findAction(rankedActions, 'system-health-1').href, '/enroll', 'Face-service warning actions should send operators to enrollment readiness instead of kiosk management.');
-assert.equal(findAction(rankedActions, 'system-health-1').cta, 'Review face service', 'Face-service warning actions should name the face-service review handoff.');
+assert.equal(findAction(rankedActions, faceLatencyHealthKey).href, '/enroll', 'Face-service warning actions should send operators to enrollment readiness instead of kiosk management.');
+assert.equal(findAction(rankedActions, faceLatencyHealthKey).cta, 'Review face service', 'Face-service warning actions should name the face-service review handoff.');
 const lowercaseFaceServiceActions = buildProactiveActions({
   systemHealth: {
     warnings: ['face service model is unavailable'],
   },
 });
-assert.equal(findAction(lowercaseFaceServiceActions, 'system-health-0').source, 'service', 'Face-service warning classification should be case-insensitive.');
-assert.equal(findAction(lowercaseFaceServiceActions, 'system-health-0').href, '/enroll', 'Lowercase face-service warnings should keep the enrollment readiness handoff.');
+const lowercaseFaceHealthKey = healthKey(lowercaseFaceServiceActions, 'face service model is unavailable');
+assert.equal(findAction(lowercaseFaceServiceActions, lowercaseFaceHealthKey).source, 'service', 'Face-service warning classification should be case-insensitive.');
+assert.equal(findAction(lowercaseFaceServiceActions, lowercaseFaceHealthKey).href, '/enroll', 'Lowercase face-service warnings should keep the enrollment readiness handoff.');
 assert.deepEqual(
-  plain(getProactiveActionEvidenceChips(findAction(lowercaseFaceServiceActions, 'system-health-0'))),
+  plain(getProactiveActionEvidenceChips(findAction(lowercaseFaceServiceActions, lowercaseFaceHealthKey))),
   ['Face service warning'],
   'Lowercase face-service warnings should still get face-service-specific evidence.',
 );
@@ -805,13 +877,13 @@ const staleFreshnessActions = buildProactiveActions({
 });
 
 assert.deepEqual(actionKeys(staleFreshnessActions), actionKeys(rankedActions), 'Freshness metadata must not change proactive action ranking.');
-assertCurrentSignalFailure(findAction(staleFreshnessActions, 'system-health-0'), ['system-health', 'kiosk'], 'System health signal failed now');
+assertCurrentSignalFailure(findAction(staleFreshnessActions, mainEntryHealthKey), ['system-health', 'kiosk'], 'System health signal failed now');
 assertCurrentSignalFailure(findAction(staleFreshnessActions, 'shift-exceptions'), ['shift-exceptions', 'exceptions'], 'Shift exceptions signal failed now');
 assertCurrentSignalFailure(findAction(staleFreshnessActions, 'shift-closeout-pending'), ['shift-closeout', 'closeout'], 'Shift closeout signal failed now');
 assertCurrentSignalFailure(findAction(staleFreshnessActions, 'invalid-face'), ['workers', 'enrollment'], 'Worker roster signal failed now');
 assertCurrentSignalFailure(findAction(staleFreshnessActions, 'not-arrived'), ['attendance'], 'Attendance signal failed now');
 assertCurrentSignalFailure(findAction(staleFreshnessActions, 'schedule-warning'), ['stats', 'schedule'], 'Stats signal failed now');
-assert.equal(getProactiveActionFreshnessLabel(findAction(staleFreshnessActions, 'system-health-0').freshness), 'Cached health evidence', 'Shared freshness labels should name cached health evidence for action cards.');
+assert.equal(getProactiveActionFreshnessLabel(findAction(staleFreshnessActions, mainEntryHealthKey).freshness), 'Cached health evidence', 'Shared freshness labels should name cached health evidence for action cards.');
 assert.equal(getProactiveActionFreshnessLabel(findAction(staleFreshnessActions, 'invalid-face').freshness), 'Cached roster evidence', 'Shared freshness labels should name cached roster evidence for action cards.');
 assert.equal(getProactiveActionFreshnessLabel(findAction(staleFreshnessActions, 'not-arrived').freshness), 'Cached attendance evidence', 'Shared freshness labels should name cached attendance evidence for action cards.');
 assert.equal(
@@ -879,7 +951,7 @@ const adminActions = buildProactiveActions({ ...mixedRiskPayload, currentRole: '
 assert.deepEqual(actionKeys(adminActions), actionKeys(rankedActions), 'Admin role must not change proactive action ranking.');
 assert.equal(findAction(adminActions, 'shift-closeout-pending').cta, 'Review closeout', 'Admins should review closeout until the shift can complete.');
 assert.deepEqual(
-  plain(findAction(adminActions, 'system-health-0').actionability),
+  plain(findAction(adminActions, mainEntryHealthKey).actionability),
   { access: 'operate', canOperate: true, role: 'admin' },
   'Admin actionability should allow operations across proactive sources.',
 );
@@ -901,11 +973,11 @@ assert.deepEqual(
 assert.equal(findAction(enrollmentActions, 'invalid-face').cta, 'Enroll face', 'Enrollment users should be sent to the enrollment workflow.');
 assert.equal(findAction(enrollmentActions, 'invalid-face').href, '/enroll?worker_id=w2', 'Enrollment users should not be sent to the admin-heavy workers page or a generic enrollment flow when exact worker evidence exists.');
 assert.equal(findAction(enrollmentActions, 'missing-face').href, '/enroll?worker_id=w3', 'Enrollment users should land on the exact missing-face worker enrollment flow.');
-assert.equal(findAction(enrollmentActions, 'system-health-0').cta, 'Inspect readiness', 'Enrollment users should inspect admin-only kiosk readiness instead of being sent to operate it.');
-assert.equal(findAction(enrollmentActions, 'system-health-0').href, '/briefing?date=2026-06-26', 'Enrollment users should keep dated briefing context when kiosk readiness is review-only.');
+assert.equal(findAction(enrollmentActions, mainEntryHealthKey).cta, 'Inspect readiness', 'Enrollment users should inspect admin-only kiosk readiness instead of being sent to operate it.');
+assert.equal(findAction(enrollmentActions, mainEntryHealthKey).href, '/briefing?date=2026-06-26', 'Enrollment users should keep dated briefing context when kiosk readiness is review-only.');
 assert.equal(findAction(enrollmentActions, 'schedule-warning').href, '/briefing?date=2026-06-26', 'Enrollment users should keep dated briefing context when schedule actions are review-only.');
 assert.deepEqual(
-  plain(findAction(enrollmentActions, 'system-health-0').actionability),
+  plain(findAction(enrollmentActions, mainEntryHealthKey).actionability),
   { access: 'review', canOperate: false, role: 'enrollment' },
   'Enrollment actionability should mark kiosk actions as review-only.',
 );
@@ -950,8 +1022,8 @@ assert.deepEqual(
   ['1 worker', 'Worker identified'],
   'Shared evidence chips should avoid exact-worker-ready copy when the visible enrollment action is review-only.',
 );
-assert.equal(findAction(viewerActions, 'system-health-0').cta, 'Inspect readiness', 'Viewers should inspect kiosk readiness instead of operating it.');
-assert.equal(findAction(viewerActions, 'system-health-0').href, '/briefing?date=2026-06-26', 'Viewers should keep dated briefing context for kiosk readiness.');
+assert.equal(findAction(viewerActions, mainEntryHealthKey).cta, 'Inspect readiness', 'Viewers should inspect kiosk readiness instead of operating it.');
+assert.equal(findAction(viewerActions, mainEntryHealthKey).href, '/briefing?date=2026-06-26', 'Viewers should keep dated briefing context for kiosk readiness.');
 assert.equal(findAction(viewerActions, 'schedule-warning').href, '/briefing?date=2026-06-26', 'Viewers should keep dated briefing context for schedule warnings.');
 assert.equal(findAction(viewerActions, 'not-arrived').cta, 'Review missing', 'Viewers should get read-safe missing-worker copy.');
 assert.equal(findAction(viewerActions, 'not-arrived').href, '/briefing?date=2026-06-26&status=missing', 'Viewer attendance actions should keep the dated missing-worker briefing filter.');
@@ -972,12 +1044,12 @@ assert.deepEqual(
   'Viewer shift trust plan should use review-safe outcome copy instead of unlock/clear language.',
 );
 assert.deepEqual(
-  plain(getProactiveActionOutcomeChips(findAction(adminActions, 'system-health-0'))),
+  plain(getProactiveActionOutcomeChips(findAction(adminActions, mainEntryHealthKey))),
   ['Clears shift readiness', 'Clears closeout trust'],
   'Operating users should see the outcomes an action clears.',
 );
 assert.deepEqual(
-  plain(getProactiveActionOutcomeChips(findAction(viewerActions, 'system-health-0'))),
+  plain(getProactiveActionOutcomeChips(findAction(viewerActions, mainEntryHealthKey))),
   ['Review shift readiness', 'Review closeout trust'],
   'Review-only users should not see copy implying they can clear readiness or closeout trust.',
 );
@@ -1003,7 +1075,7 @@ assert.doesNotMatch(dashboardSource, /Next best action/, 'Dashboard must ship on
 assert.doesNotMatch(dashboardSource, /commandGroups/, 'Dashboard must not re-render ranked actions as parallel command groups.');
 assert.match(dashboardSource, /aria-label=\{`\$\{item\.label\} Sentinel evidence`\}/, 'Sentinel evidence chips should be labelled for assistive technology.');
 assert.match(dashboardSource, /item\.proofLink && \([\s\S]*href=\{item\.proofLink\.href\}[\s\S]*\{item\.proofLink\.label\}/, 'Sentinel cards should render the secondary proof link when exact source proof exists.');
-assert.match(dashboardSource, /fw-gatekeeper:live-shift-sentinel:v1:seen/, 'Dashboard Sentinel seen state should stay scoped to client session storage.');
+assert.match(dashboardSource, /fw-gatekeeper:live-shift-sentinel:v2:seen/, 'Dashboard Sentinel seen state should stay scoped to client session storage; v2 drops position-keyed health warnings.');
 assert.match(dashboardSource, /Live Shift Sentinel/, 'Dashboard command inbox should render the Live Shift Sentinel surface.');
 assert.match(dashboardSource, /Urgent live changes and current risk/, 'Dashboard Sentinel should name urgent live changes and current risk explicitly.');
 assert.match(dashboardSource, /Mark Sentinel seen/, 'Dashboard Sentinel should support lightweight in-app acknowledgement without server persistence.');
