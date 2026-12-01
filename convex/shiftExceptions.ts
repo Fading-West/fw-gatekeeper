@@ -370,12 +370,15 @@ function buildSuggestedResolution(exception: Omit<ShiftException, "suggested_res
 
 // Bind reviews to relevant evidence. Arrival checks read the date's clock-ins;
 // missing exits cannot be affected by next-day scans past the pairing horizon;
-// schedule coverage depends only on the worker's schedule and candidates.
+// schedule coverage depends only on the worker's schedule and candidates;
+// a scan-sequence issue depends on punches up to it (and, for a clock-in, the
+// first later clock-out).
 // source_fingerprint keeps the full pairing window for correction stale checks.
 const SCHEDULE_COVERAGE_TYPES = new Set(["ambiguous_schedule", "unassigned_schedule", "unsupported_schedule"]);
 const reviewFingerprints = new WeakMap<ShiftException, string>();
+const lazyReviewFingerprints = new WeakMap<ShiftException, () => string>();
 export function getReviewFingerprint(exception: ShiftException): string {
-  return reviewFingerprints.get(exception) ?? exception.source_fingerprint;
+  return reviewFingerprints.get(exception) ?? lazyReviewFingerprints.get(exception)?.() ?? exception.source_fingerprint;
 }
 
 function withReview(exception: ShiftException, review: any, reviewFingerprint = exception.source_fingerprint): ShiftException {
@@ -477,6 +480,7 @@ export async function buildShiftExceptions(ctx: any, date: string) {
   const recognitionFingerprints = new Map<string, string>();
   const eventsByWorker = new Map<string, any[]>();
   const pairingEventsByWorker = new Map<string, any[]>();
+  const scanSequenceReviewEvents = new Map<string, () => any[]>();
   const exceptions: ShiftException[] = [];
   const shiftClock = createShiftClock();
 
@@ -677,6 +681,19 @@ export async function buildShiftExceptions(ctx: any, date: string) {
       // can share a timestamp and type. Timestamp-only legacy reviews cannot be
       // safely attributed after later scans/corrections, so they are not reused.
       const key = `${date}:scan_sequence:${workerId}:${event._id}`;
+      // Only punches up to this one decide whether and how it is flagged; for a
+      // clock-in, so does the first later clock-out (a plausible exit makes the
+      // fix review-only). Later unrelated punches must not reopen its review.
+      // Collected only when a review needs it: a large repeated-scan day has one
+      // exception per scan, and each scan would otherwise rescan the window.
+      const windowEvents = pairingEventsByWorker.get(workerId) || [];
+      scanSequenceReviewEvents.set(key, () => {
+        const laterClockOut = event.eventType === "clock_in"
+          ? windowEvents.filter(other => other.eventType === "clock_out" && clock.compare(other, event) > 0)
+            .reduce((first: any, other: any) => !first || clock.compare(other, first) < 0 ? other : first, null)
+          : null;
+        return [...windowEvents.filter(other => clock.compare(other, event) <= 0), ...(laterClockOut ? [laterClockOut] : [])];
+      });
       exceptions.push(createException({
         key,
         date,
@@ -861,6 +878,20 @@ export async function buildShiftExceptions(ctx: any, date: string) {
       });
       const reviewed = withReview({ ...exception, source_fingerprint }, reviewsByKey.get(exception.key), reviewFingerprint);
       reviewFingerprints.set(reviewed, reviewFingerprint);
+      return reviewed;
+    }
+    const scanSequenceEvents = scanSequenceReviewEvents.get(exception.key);
+    if (exception.type === "scan_sequence" && scanSequenceEvents) {
+      let reviewFingerprint: string | undefined;
+      const getScanSequenceReviewFingerprint = () => reviewFingerprint ??= buildExceptionSourceFingerprint({
+        date: exception.date, type: exception.type, workerId: exception.worker_id,
+        attendanceEvents: scanSequenceEvents(),
+        schedule: schedulesByWorker.get(exception.worker_id || "") ?? null,
+      });
+      const review: any = reviewsByKey.get(exception.key);
+      const reviewed = withReview({ ...exception, source_fingerprint }, review,
+        review && review.sourceFingerprint !== source_fingerprint ? getScanSequenceReviewFingerprint() : undefined);
+      lazyReviewFingerprints.set(reviewed, getScanSequenceReviewFingerprint);
       return reviewed;
     }
     if (exception.type !== "late_arrival" && exception.type !== "missing_arrival" && exception.type !== "missing_clock_out") {
