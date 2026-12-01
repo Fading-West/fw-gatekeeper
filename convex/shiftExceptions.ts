@@ -370,18 +370,24 @@ function buildSuggestedResolution(exception: Omit<ShiftException, "suggested_res
 
 // Bind reviews to relevant evidence. Arrival checks read the date's clock-ins;
 // missing exits cannot be affected by next-day scans past the pairing horizon;
-// schedule coverage depends only on the worker's schedule and candidates.
+// schedule coverage depends only on the worker's schedule and candidates;
+// a scan-sequence issue depends on punches up to it (and, for a clock-in, the
+// first later clock-out).
 // source_fingerprint keeps the full pairing window for correction stale checks.
 const SCHEDULE_COVERAGE_TYPES = new Set(["ambiguous_schedule", "unassigned_schedule", "unsupported_schedule"]);
 const reviewFingerprints = new WeakMap<ShiftException, string>();
+const legacyReviewMatchers = new WeakMap<ShiftException, (fingerprint: string) => boolean>();
+const lazyReviewFingerprints = new WeakMap<ShiftException, () => string>();
 export function getReviewFingerprint(exception: ShiftException): string {
-  return reviewFingerprints.get(exception) ?? exception.source_fingerprint;
+  return reviewFingerprints.get(exception) ?? lazyReviewFingerprints.get(exception)?.() ?? exception.source_fingerprint;
 }
 
-function withReview(exception: ShiftException, review: any, reviewFingerprint = exception.source_fingerprint): ShiftException {
+function withReview(exception: ShiftException, review: any, reviewFingerprint = exception.source_fingerprint, legacyReviewMatches?: (fingerprint: string) => boolean): ShiftException {
   // Stable keys and timestamps cannot attribute legacy reviews to this evidence.
-  // A full-window match (reviews stored before arrival binding) also proves it.
-  if (review?.sourceFingerprint !== reviewFingerprint && review?.sourceFingerprint !== exception.source_fingerprint) review = null;
+  // A full-window match (reviews stored before arrival binding) also proves it,
+  // as does an earlier, broader binding whose evidence is still present.
+  if (review?.sourceFingerprint !== reviewFingerprint && review?.sourceFingerprint !== exception.source_fingerprint &&
+    !(typeof review?.sourceFingerprint === "string" && legacyReviewMatches?.(review.sourceFingerprint))) review = null;
   return {
     ...exception,
     status: getReviewStatus(review),
@@ -477,6 +483,7 @@ export async function buildShiftExceptions(ctx: any, date: string) {
   const recognitionFingerprints = new Map<string, string>();
   const eventsByWorker = new Map<string, any[]>();
   const pairingEventsByWorker = new Map<string, any[]>();
+  const scanSequenceReviewEvents = new Map<string, () => any[]>();
   const exceptions: ShiftException[] = [];
   const shiftClock = createShiftClock();
 
@@ -677,6 +684,28 @@ export async function buildShiftExceptions(ctx: any, date: string) {
       // can share a timestamp and type. Timestamp-only legacy reviews cannot be
       // safely attributed after later scans/corrections, so they are not reused.
       const key = `${date}:scan_sequence:${workerId}:${event._id}`;
+      // Only punches up to this one decide whether and how it is flagged, plus,
+      // for a clock-in, the first later clock-out when it could pair (a plausible
+      // exit makes the fix review-only). Pairing compares whole milliseconds, so
+      // punches in the same millisecond count as earlier. Later unrelated punches
+      // must not reopen its review. Collected only when a review needs it: a large
+      // repeated-scan day has one exception per scan.
+      const windowEvents = pairingEventsByWorker.get(workerId) || [];
+      scanSequenceReviewEvents.set(key, () => {
+        const instant = clock.instantMs(event);
+        const upToEvent = (other: any) => clock.compare(other, event) <= 0 || clock.instantMs(other) <= instant;
+        // An exit in the entry's own millisecond is its first candidate exit and
+        // already decides pairing; later exits then cannot change it.
+        const exitDecided = windowEvents.some(other => other.eventType === "clock_out" && upToEvent(other) && clock.instantMs(other) >= instant);
+        const laterClockOut = event.eventType === "clock_in" && !exitDecided
+          ? windowEvents.filter(other => other.eventType === "clock_out" && !upToEvent(other))
+            .reduce((first: any, other: any) => !first || clock.compare(other, first) < 0 ? other : first, null)
+          : null;
+        return [
+          ...windowEvents.filter(upToEvent),
+          ...(laterClockOut && clock.isPlausibleShift(event, laterClockOut) ? [laterClockOut] : []),
+        ];
+      });
       exceptions.push(createException({
         key,
         date,
@@ -863,6 +892,39 @@ export async function buildShiftExceptions(ctx: any, date: string) {
       reviewFingerprints.set(reviewed, reviewFingerprint);
       return reviewed;
     }
+    const scanSequenceEvents = scanSequenceReviewEvents.get(exception.key);
+    if (exception.type === "scan_sequence" && scanSequenceEvents) {
+      let reviewFingerprint: string | undefined;
+      const getScanSequenceReviewFingerprint = () => reviewFingerprint ??= buildExceptionSourceFingerprint({
+        date: exception.date, type: exception.type, workerId: exception.worker_id,
+        attendanceEvents: scanSequenceEvents(),
+        schedule: schedulesByWorker.get(exception.worker_id || "") ?? null,
+      });
+      // Reviews saved before this binding hold the full pairing window as it was
+      // then. Later punches append to that window, so the review still proves the
+      // bound evidence while it matches a chronological prefix that contains it.
+      // Hashed only for a stored review that matches nothing else.
+      const legacyReviewMatches = (fingerprint: string) => {
+        const window = [...(pairingEventsByWorker.get(exception.worker_id || "") ?? [])].sort(shiftClock.compare);
+        const bound = new Set(scanSequenceEvents());
+        let length = window.reduce((last, candidate, index) => bound.has(candidate) ? index + 1 : last, 0);
+        for (; length < window.length; length += 1) {
+          if (buildExceptionSourceFingerprint({
+            date: exception.date, type: exception.type, workerId: exception.worker_id,
+            attendanceEvents: window.slice(0, length),
+            schedule: schedulesByWorker.get(exception.worker_id || "") ?? null,
+            scheduleAssignment: assignmentsByWorker.get(exception.worker_id || ""),
+          }) === fingerprint) return true;
+        }
+        return false;
+      };
+      const review: any = reviewsByKey.get(exception.key);
+      const reviewed = withReview({ ...exception, source_fingerprint }, review,
+        review && review.sourceFingerprint !== source_fingerprint ? getScanSequenceReviewFingerprint() : undefined, legacyReviewMatches);
+      lazyReviewFingerprints.set(reviewed, getScanSequenceReviewFingerprint);
+      legacyReviewMatchers.set(reviewed, legacyReviewMatches);
+      return reviewed;
+    }
     if (exception.type !== "late_arrival" && exception.type !== "missing_arrival" && exception.type !== "missing_clock_out") {
       return withReview({ ...exception, source_fingerprint }, reviewsByKey.get(exception.key));
     }
@@ -967,7 +1029,8 @@ export const review = mutation({
       // An omitted note keeps the note currently shown (for recognition reviews, a newer
       // Recognition Lab note wins over an older exceptions note); an empty or whitespace-only note clears it.
       note: args.note === undefined
-        ? await currentReviewNote(ctx, args, existing?.sourceFingerprint === reviewFingerprint || existing?.sourceFingerprint === source.source_fingerprint ? existing : null)
+        ? await currentReviewNote(ctx, args, existing?.sourceFingerprint === reviewFingerprint || existing?.sourceFingerprint === source.source_fingerprint ||
+          (typeof existing?.sourceFingerprint === "string" && legacyReviewMatchers.get(source)?.(existing.sourceFingerprint)) ? existing : null)
         : normalizeText(args.note),
       reviewedAt: args.status === "open" ? undefined : now,
       updatedAt: now,
