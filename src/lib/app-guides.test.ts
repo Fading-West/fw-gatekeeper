@@ -55,7 +55,13 @@ describe('role-aware application guides', () => {
 
     expect(scheduleSteps).not.toMatch(/effective date/i);
     expect(accountSteps).not.toMatch(/deactivate/i);
-    expect(accountSteps).toMatch(/reset its password|update its role/i);
+    expect(accountSteps).toMatch(/reset its password/i);
+    // The email form keeps an existing account's role; access changes use the
+    // per-account Role and Disable/Reactivate controls under Portal users.
+    expect(accountSteps).not.toMatch(/update its role/i);
+    expect(accountSteps).toContain('Role control');
+    expect(accountSteps).toContain('Disable');
+    expect(accountSteps).toContain('Portal users');
     expect(recognitionSteps).not.toMatch(/second-best|choose the .*worker/i);
     expect(recognitionSteps).toMatch(/decision/i);
     expect(recognitionSteps).toMatch(/confidence/i);
