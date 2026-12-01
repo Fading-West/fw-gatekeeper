@@ -85,3 +85,24 @@ it('reopens a reviewed repeated clock-in when its first later clock-out changes'
   await punch('clock_out', `${date}T15:00:00`);
   expect(await find(repeatedIn)).toMatchObject({ status: 'open', review_note: null });
 });
+
+it('keeps a reviewed repeated clock-in reviewed when its next clock-out is too late to pair', async () => {
+  const { find, ids, review, punch } = await setup([['clock_in', '07:00'], ['clock_in', '07:05']]);
+  const repeatedIn = ids.attendanceIds[1];
+  await review(repeatedIn, 'Double scan at the gate');
+  // About 32 hours later: beyond the 16-hour shift limit, so it cannot pair.
+  vi.setSystemTime(new Date(`${nextDate}T21:00:00Z`));
+  await punch('clock_out', `${nextDate}T15:00:00`);
+  expect(await find(repeatedIn)).toMatchObject({ status: 'reviewed', review_note: 'Double scan at the gate' });
+});
+
+it('reopens a reviewed stray clock-out when a clock-in lands in the same millisecond', async () => {
+  const { find, ids, review, punch } = await setup([['clock_out', '06:30'], ['clock_in', '06:55']]);
+  const strayOut = ids.attendanceIds[0];
+  await review(strayOut, 'Stray exit scan, verified');
+  expect(await find(strayOut)).toMatchObject({ suggested_resolution: { action: 'void_event' } });
+  // Sorted after the exit, but pairing treats the same millisecond as simultaneous.
+  await punch('clock_in', `${date}T06:30:00.000200`);
+  const current = await find(strayOut);
+  expect(current).toMatchObject({ status: 'open', review_note: null, suggested_resolution: { action: 'review_only' } });
+});

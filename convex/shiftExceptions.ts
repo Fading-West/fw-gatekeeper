@@ -681,18 +681,24 @@ export async function buildShiftExceptions(ctx: any, date: string) {
       // can share a timestamp and type. Timestamp-only legacy reviews cannot be
       // safely attributed after later scans/corrections, so they are not reused.
       const key = `${date}:scan_sequence:${workerId}:${event._id}`;
-      // Only punches up to this one decide whether and how it is flagged; for a
-      // clock-in, so does the first later clock-out (a plausible exit makes the
-      // fix review-only). Later unrelated punches must not reopen its review.
-      // Collected only when a review needs it: a large repeated-scan day has one
-      // exception per scan, and each scan would otherwise rescan the window.
+      // Only punches up to this one decide whether and how it is flagged, plus,
+      // for a clock-in, the first later clock-out when it could pair (a plausible
+      // exit makes the fix review-only). Pairing compares whole milliseconds, so
+      // punches in the same millisecond count as earlier. Later unrelated punches
+      // must not reopen its review. Collected only when a review needs it: a large
+      // repeated-scan day has one exception per scan.
       const windowEvents = pairingEventsByWorker.get(workerId) || [];
       scanSequenceReviewEvents.set(key, () => {
+        const instant = clock.instantMs(event);
+        const upToEvent = (other: any) => clock.compare(other, event) <= 0 || clock.instantMs(other) <= instant;
         const laterClockOut = event.eventType === "clock_in"
-          ? windowEvents.filter(other => other.eventType === "clock_out" && clock.compare(other, event) > 0)
+          ? windowEvents.filter(other => other.eventType === "clock_out" && !upToEvent(other))
             .reduce((first: any, other: any) => !first || clock.compare(other, first) < 0 ? other : first, null)
           : null;
-        return [...windowEvents.filter(other => clock.compare(other, event) <= 0), ...(laterClockOut ? [laterClockOut] : [])];
+        return [
+          ...windowEvents.filter(upToEvent),
+          ...(laterClockOut && clock.isPlausibleShift(event, laterClockOut) ? [laterClockOut] : []),
+        ];
       });
       exceptions.push(createException({
         key,
