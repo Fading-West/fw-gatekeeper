@@ -85,6 +85,13 @@ describe('role-aware application guides', () => {
     expect(kioskSteps).toContain('Registered kiosks');
     expect(kioskSteps).toContain('Render');
     expect(kioskSteps).toContain('Pi environment');
+    // Issuing a device credential disables the shared Render key for that kiosk,
+    // so the guide must not send admins to match the Pi's key against Render.
+    expect(kioskSteps).not.toMatch(/KIOSK_API_KEY externally in Render and the Pi environment/);
+    expect(kioskSteps).toContain('Device credential active');
+    expect(kioskSteps).toContain('not the shared key in Render');
+    expect(kioskSteps).toContain('Shared key migration');
+    expect(kioskSteps).toContain('Issue / rotate credential');
   });
 });
 

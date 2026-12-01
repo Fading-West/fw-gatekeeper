@@ -252,7 +252,8 @@ export const appGuides: AppGuide[] = [
     steps: [
       'Check the online, stale, offline, and never-synced totals.',
       'Find the affected device under Registered kiosks and compare the card’s last sync and attendance upload times.',
-      'Match the card’s kiosk ID to the Pi, then verify the portal URL and KIOSK_API_KEY externally in Render and the Pi environment.',
+      'Match the card’s kiosk ID to the Pi and verify the portal URL in the Pi environment.',
+      'Check the card’s credential badge. Device credential active: the Pi’s KIOSK_API_KEY must be the credential issued for that kiosk, not the shared key in Render. Shared key migration: it uses the shared Render key. Credential revoked, or a lost credential: use Issue / rotate credential and install the new one on the Pi.',
       'Refresh after the device syncs and verify it returns online.',
     ],
     tips: ['Never paste the kiosk API key into notes or screenshots.', 'A newly enrolled worker appears after the kiosk’s next successful sync.'],
