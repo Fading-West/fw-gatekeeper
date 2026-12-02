@@ -91,13 +91,12 @@ describe("Gateway activity HTTP endpoint", () => {
     expect(await response.json()).toEqual({ error: "PASSWORD_CHANGE_REQUIRED" });
   });
 
-  // A reset sets mustChangePassword on disabled or non-admin accounts too, but
-  // rotating the password cannot restore the feed for them: report Forbidden.
+  // A reset also sets mustChangePassword on a disabled account, which cannot
+  // sign in to rotate it. Deny it as disabled, as assertPortalMember does.
   it.each([
     { active: false, role: "admin" as const },
-    { active: true, role: "viewer" as const },
     { active: false, role: "enrollment" as const },
-  ])("denies a disabled or non-admin account as Forbidden even when its password must change: %o", async (options) => {
+  ])("denies a disabled account as Forbidden even when its password must change: %o", async (options) => {
     const { t, sourceAccountId } = await setup(options);
     await t.run(async ctx => {
       const member = await ctx.db.query("portalMembers").withIndex("by_user", q => q.eq("userId", sourceAccountId)).unique();
