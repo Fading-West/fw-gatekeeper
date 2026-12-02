@@ -113,6 +113,19 @@ it('reports purging a missing worker as a client error in production', async () 
   expect(await response.json()).toEqual({ error: 'Worker not found' });
 });
 
+// The route accepts an ID by its trimmed value, so it must forward that value:
+// Convex rejects the padded string before the mutation runs.
+it('purges a worker whose accepted ID arrived with surrounding whitespace', async () => {
+  const { t, workerId } = await setup();
+  await t.run(ctx => ctx.db.patch(workerId, { faceEncoding: Array(512).fill(0.1) }));
+  const response = await post(purge, 'workers/purge-biometrics', { id: ` ${workerId}\n`, reason: 'Retention request' });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ ok: true });
+  const worker = await t.run(ctx => ctx.db.get(workerId));
+  expect(worker).toMatchObject({ active: false, biometricsPurgedAt: expect.any(String) });
+  expect(worker?.faceEncoding).toBeUndefined();
+});
+
 it('reports duplicate identities and a deactivated worker on the Workers edit route in production', async () => {
   const { t, workerId } = await setup();
   const otherId = await t.run(ctx => ctx.db.insert('workers', { name: 'Other Worker', employeeId: 'E-3', department: 'Assembly', active: true, enrolledAt: date }));
