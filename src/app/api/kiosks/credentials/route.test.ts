@@ -5,9 +5,13 @@ import convex from '@/lib/convex';
 import { hasValidPortalSession } from '@/lib/portal-auth';
 import { DELETE, POST } from './route';
 
-vi.mock('@/lib/convex', () => ({ default: { mutation: vi.fn() } }));
+vi.mock('@/lib/convex', () => ({ default: { mutation: vi.fn(), query: vi.fn() } }));
 vi.mock('@/lib/portal-auth', () => ({ hasValidPortalSession: vi.fn() }));
-beforeEach(() => { vi.clearAllMocks(); vi.mocked(hasValidPortalSession).mockResolvedValue(true); });
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(hasValidPortalSession).mockResolvedValue(true);
+  vi.mocked(convex.query).mockResolvedValue([{ id: 'kiosk-id' }] as any);
+});
 const request = (method: 'POST' | 'DELETE', body: Record<string, unknown> = { id: 'kiosk-id' }) => new NextRequest('http://localhost/api/kiosks/credentials', {
   method, body: JSON.stringify(body),
 });
@@ -39,26 +43,24 @@ it('requires admin before issuing or revoking', async () => {
   expect(convex.mutation).not.toHaveBeenCalled();
 });
 
-// Convex rejects a value that is not a kiosks ID before the mutation runs, so
-// nothing changed: answer 4xx, which the Kiosks page treats as a definite
-// rejection, instead of a 500 that it must report as an unknown outcome.
-it.each([
-  'ArgumentValidationError: Value does not match validator.\nPath: .id\nValue: "not-a-kiosk-id"\nValidator: v.id("kiosks")',
-  'ArgumentValidationError: Found ID "k57abc" from table `workers`, which does not match the table name in validator `v.id("kiosks")`.',
-])('rejects a malformed kiosk ID with 400 on issue and revoke: %s', async (detail) => {
-  vi.spyOn(console, 'error').mockImplementation(() => {});
-  vi.mocked(convex.mutation).mockRejectedValue(new Error(`[Request ID: aabbccdd11223344] Server Error\n${detail}`));
-  const issued = await POST(request('POST', { id: 'not-a-kiosk-id' }));
-  expect(issued.status).toBe(400);
-  expect(await issued.json()).toEqual({ error: 'Invalid kiosk id.' });
-  const revoked = await DELETE(request('DELETE', { id: 'not-a-kiosk-id', confirmStopSync: true }));
-  expect(revoked.status).toBe(400);
-  expect(await revoked.json()).toEqual({ error: 'Invalid kiosk id.' });
+// Convex rejects a value that is not a kiosks ID before the mutation runs, and
+// production redacts that rejection to a bare "Server Error". Answer a definite
+// 404, which the Kiosks page treats as a rejection, before any write.
+it.each(['not-a-kiosk-id', 'k57abc0000000000000000000000000'])('rejects an ID outside the active fleet with 404 on issue and revoke: %s', async (id) => {
+  vi.mocked(convex.mutation).mockRejectedValue(new Error('[Request ID: aabbccdd11223344] Server Error'));
+  const issued = await POST(request('POST', { id }));
+  expect(issued.status).toBe(404);
+  expect(await issued.json()).toEqual({ error: 'Active kiosk not found' });
+  const revoked = await DELETE(request('DELETE', { id, confirmStopSync: true }));
+  expect(revoked.status).toBe(404);
+  expect(await revoked.json()).toEqual({ error: 'Active kiosk not found' });
+  expect(convex.mutation).not.toHaveBeenCalled();
 });
 
-it('keeps unexpected Convex failures as 500 outcomes', async () => {
+it('keeps unexpected Convex failures for an active kiosk as 500 outcomes', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.mocked(convex.mutation).mockRejectedValue(new Error('[Request ID: aabbccdd11223344] Server Error'));
   expect((await POST(request('POST'))).status).toBe(500);
   expect((await DELETE(request('DELETE', { id: 'kiosk-id', confirmStopSync: true }))).status).toBe(500);
+  expect(convex.mutation).toHaveBeenCalledTimes(2);
 });

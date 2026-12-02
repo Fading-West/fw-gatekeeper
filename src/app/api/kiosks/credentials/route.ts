@@ -21,12 +21,17 @@ function credentialError(error: unknown) {
   if (error instanceof ConvexError && error.data?.code === 'KIOSK_NOT_FOUND') {
     return NextResponse.json({ error: error.data.message }, { status: 404 });
   }
-  // Convex validates the kiosks ID before the mutation runs; the other
-  // arguments are generated here. Report the rejected input as a definite 400.
-  if (error instanceof Error && !(error instanceof ConvexError) && error.message.includes('ArgumentValidationError')) {
-    return NextResponse.json({ error: 'Invalid kiosk id.' }, { status: 400 });
-  }
   return null;
+}
+
+// Convex rejects a value that is not a kiosks ID before the mutation runs, and
+// production redacts that to a bare "Server Error", which the Kiosks page must
+// treat as an unknown outcome. Both mutations require an active kiosk, so check
+// the ID against the active fleet first and answer a definite 404 otherwise.
+async function unknownKiosk(id: string) {
+  const kiosks = await convex.query(api.kiosks.list, {});
+  return kiosks.some(kiosk => kiosk.id === id)
+    ? null : NextResponse.json({ error: 'Active kiosk not found' }, { status: 404 });
 }
 
 export async function POST(req: NextRequest) {
@@ -36,6 +41,8 @@ export async function POST(req: NextRequest) {
   const credential = `gkdev_${randomBytes(32).toString('base64url')}`;
   const credentialHash = createHash('sha256').update(credential).digest('hex');
   try {
+    const unknown = await unknownKiosk(id);
+    if (unknown) return unknown;
     const result = await convex.mutation(api.kiosks.rotateCredential, { id: id as Id<'kiosks'>, credentialHash });
     systemHealthCache.invalidate();
     return NextResponse.json({ kiosk_id: result.kioskId, credential });
@@ -54,6 +61,8 @@ export async function DELETE(req: NextRequest) {
   if (!id) return NextResponse.json({ error: 'id required' }, { status: 400 });
   if (body.confirmStopSync !== true) return NextResponse.json({ error: 'Confirm that this kiosk will stop syncing before revoking access' }, { status: 400 });
   try {
+    const unknown = await unknownKiosk(id);
+    if (unknown) return unknown;
     await convex.mutation(api.kiosks.revokeCredential, { id: id as Id<'kiosks'>, confirmStopSync: true });
     systemHealthCache.invalidate();
     return NextResponse.json({ ok: true });
