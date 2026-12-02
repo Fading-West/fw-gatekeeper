@@ -21,6 +21,11 @@ function credentialError(error: unknown) {
   if (error instanceof ConvexError && error.data?.code === 'KIOSK_NOT_FOUND') {
     return NextResponse.json({ error: error.data.message }, { status: 404 });
   }
+  // Convex validates the kiosks ID before the mutation runs; the other
+  // arguments are generated here. Report the rejected input as a definite 400.
+  if (error instanceof Error && !(error instanceof ConvexError) && error.message.includes('ArgumentValidationError')) {
+    return NextResponse.json({ error: 'Invalid kiosk id.' }, { status: 400 });
+  }
   return null;
 }
 
