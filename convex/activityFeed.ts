@@ -99,11 +99,13 @@ export const read = internalQuery({
     if (!sourceAccount || !sourceMember) {
       return { authorized: false as const, reason: "mapping_missing" as const };
     }
-    if (sourceMember.mustChangePassword === true) {
-      return { authorized: false as const, reason: "PASSWORD_CHANGE_REQUIRED" as const };
-    }
+    // Report a required password change only when rotating it would restore
+    // access: a reset also flags disabled and non-admin accounts.
     if (!sourceMember.active || sourceMember.role !== "admin") {
       return { authorized: false as const, reason: "permission_denied" as const };
+    }
+    if (sourceMember.mustChangePassword === true) {
+      return { authorized: false as const, reason: "PASSWORD_CHANGE_REQUIRED" as const };
     }
 
     const queriedAtMs = Date.parse(args.queriedAt);
