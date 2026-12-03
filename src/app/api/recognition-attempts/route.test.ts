@@ -2,9 +2,11 @@
 import { convexTest } from 'convex-test';
 import { NextRequest } from 'next/server';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { getFunctionName } from 'convex/server';
 import { api } from '../../../../convex/_generated/api';
 import schema from '../../../../convex/schema';
 import convex from '@/lib/convex';
+import { hasValidPortalSession } from '@/lib/portal-auth';
 import { GET } from './route';
 
 vi.mock('@/lib/convex', () => ({ default: { query: vi.fn() } }));
@@ -15,6 +17,7 @@ const base = { kioskId: 'entry', timestamp: '2026-09-14T10:00:00', faceDetected:
   decision: 'accepted', threshold: 0.3, bestScore: 0.8, reviewed: true,
   reviewedLabel: 'confirmed', createdAt: '2026-09-14T10:00:00' };
 beforeEach(async () => {
+  vi.clearAllMocks();
   test = convexTest(schema, modules);
   const user = await test.run(async ctx => {
     const userId = await ctx.db.insert('users', { email: 'viewer@example.test' });
@@ -62,6 +65,31 @@ it('retrieves exact older attempts despite incompatible list filters', async () 
   const response = await get(`attempt_id=${id}&decision=near_miss&confidence_band=low&review_status=ignored`);
   expect(response.attempts.map((row: { id: string }) => row.id)).toEqual([id]);
   expect(response.summary.total).toBe(1);
+});
+
+it('can open exact evidence when the day scan fails', async () => {
+  const id = await test.run(ctx => ctx.db.insert('recognitionAttempts', { ...base, timestamp: '2026-09-14T08:00:00' }));
+  const query = vi.mocked(convex.query).getMockImplementation()!;
+  vi.mocked(convex.query).mockImplementation((name, args) => {
+    if (getFunctionName(name) === 'recognitionAttempts:listByDate') throw new Error('Day scan unavailable');
+    return query(name, args);
+  });
+  const response = await get(`attempt_id=${id}`);
+  expect(response.attempts.map((row: { id: string }) => row.id)).toEqual([id]);
+  expect(response.summary.total).toBe(1);
+  expect(vi.mocked(convex.query)).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the exact read scoped to its factory date and authorized portal readers', async () => {
+  const id = await test.run(ctx => ctx.db.insert('recognitionAttempts', { ...base, timestamp: '2026-09-15T08:00:00' }));
+  expect((await get(`attempt_id=${id}`)).attempts).toEqual([]);
+
+  vi.mocked(hasValidPortalSession).mockResolvedValueOnce(false);
+  vi.mocked(convex.query).mockClear();
+  const denied = await GET(new NextRequest(`https://example.test/api/recognition-attempts?date=2026-09-15&attempt_id=${id}`));
+  expect(denied.status).toBe(401);
+  expect(convex.query).not.toHaveBeenCalled();
+  await expect(test.query(api.recognitionAttempts.getById, { id, date: '2026-09-15' })).rejects.toThrow('Unauthorized');
 });
 it.each(['confirmed', 'corrected', 'ignored'])('excludes %s near misses from review backlog', async reviewedLabel => {
   await test.run(async ctx => {

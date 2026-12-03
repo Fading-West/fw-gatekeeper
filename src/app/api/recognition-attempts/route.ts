@@ -11,6 +11,7 @@ import {
   RecognitionReviewStatus,
 } from '@/lib/types';
 import { isValidLocalDateString, resolveRequestDate } from '@/lib/date';
+import type { Id } from '../../../../convex/_generated/dataModel';
 import { api } from '../../../../convex/_generated/api';
 
 const LOW_MARGIN_THRESHOLD = 0.08;
@@ -158,20 +159,23 @@ export async function GET(req: NextRequest) {
     if (!isValidLocalDateString(date)) {
       return NextResponse.json({ error: 'date must use YYYY-MM-DD format' }, { status: 400 });
     }
+    if (attemptId) {
+      const attempt = await convex.query(api.recognitionAttempts.getById, { id: attemptId as Id<'recognitionAttempts'>, date });
+      return NextResponse.json(normalizeResponse({ attempts: attempt ? [attempt] : [], summary_limited_fields: [] }));
+    }
+    const decision = optionalString(searchParams.get('decision'));
+    const confidenceBand = optionalString(searchParams.get('confidence_band'));
     const result = await convex.query((api as any).recognitionAttempts.listByDate, {
       date,
       kioskId: optionalString(searchParams.get('kiosk_id')),
       // Invalid legacy review labels are also unresolved, even with reviewed=true.
-      reviewed: attemptId || reviewStatus === 'unreviewed' ? undefined : reviewStatus && reviewStatus !== 'all' ? true : undefined,
-      limit: attemptId ? 1000 : Number(searchParams.get('limit') || 100),
-      decision: attemptId ? undefined : optionalString(searchParams.get('decision')),
-      confidenceBand: attemptId ? undefined : optionalString(searchParams.get('confidence_band')),
-      reviewStatus: attemptId ? undefined : reviewStatus,
-      scanCursor: attemptId ? undefined : optionalString(searchParams.get('scan_cursor')),
+      reviewed: reviewStatus === 'unreviewed' ? undefined : reviewStatus && reviewStatus !== 'all' ? true : undefined,
+      limit: Number(searchParams.get('limit') || 100),
+      decision,
+      confidenceBand,
+      reviewStatus,
+      scanCursor: optionalString(searchParams.get('scan_cursor')),
     });
-    const targetAttempt = attemptId
-      ? await convex.query((api as any).recognitionAttempts.getById, { id: attemptId, date })
-      : null;
 
     const rawAttempts = Array.isArray(result) ? result : result?.attempts || result?.rows || [];
     // During a staggered rollout the old backend returns only a capped array.
@@ -179,52 +183,30 @@ export async function GET(req: NextRequest) {
     const requestedLimit = Number(searchParams.get('limit') || 100);
     const displayLimit = !requestedLimit || !Number.isFinite(requestedLimit) ? 250 : Math.max(1, Math.min(1000, Math.floor(requestedLimit)));
     const legacyLimited = Array.isArray(result) && rawAttempts.length >= displayLimit;
-    let response = normalizeResponse(targetAttempt ? { attempts: [targetAttempt, ...rawAttempts] } : result);
-    if (attemptId) {
-      const deduped = new Map(response.attempts.map((attempt) => [attempt.id, attempt]));
-      response = { ...response, attempts: Array.from(deduped.values()) };
-    }
-    const decision = optionalString(searchParams.get('decision'));
-    const confidenceBand = optionalString(searchParams.get('confidence_band'));
-    response = {
-      ...response,
-      attempts: response.attempts.filter((attempt) => {
-        const decisionMatches =
-          attemptId ||
-          !decision ||
-          decision === 'all' ||
-          attempt.decision === decision ||
-          (decision === 'accepted' && attempt.decision.startsWith('accepted')) ||
-          (decision === 'rejected' && attempt.decision.startsWith('rejected'));
-        const reviewMatches =
-          attemptId ||
-          !reviewStatus ||
-          reviewStatus === 'all' ||
-          attempt.review_status === reviewStatus;
-        const attemptMatches = !attemptId || attempt.id === attemptId;
-        const confidenceMatches =
-          attemptId ||
-          !confidenceBand ||
-          confidenceBand === 'all' ||
-          attempt.confidence_band === confidenceBand;
-        return attemptMatches && decisionMatches && reviewMatches && confidenceMatches;
-      }),
-      summary: response.summary,
-    };
+    const response = normalizeResponse(result);
+    response.attempts = response.attempts.filter((attempt) => {
+      const decisionMatches =
+        !decision ||
+        decision === 'all' ||
+        attempt.decision === decision ||
+        (decision === 'accepted' && attempt.decision.startsWith('accepted')) ||
+        (decision === 'rejected' && attempt.decision.startsWith('rejected'));
+      const reviewMatches =
+        !reviewStatus ||
+        reviewStatus === 'all' ||
+        attempt.review_status === reviewStatus;
+      const confidenceMatches =
+        !confidenceBand ||
+        confidenceBand === 'all' ||
+        attempt.confidence_band === confidenceBand;
+      return decisionMatches && reviewMatches && confidenceMatches;
+    });
     if (Array.isArray(result)) {
       response.summary = summarize(response.attempts);
       response.truncated = legacyLimited;
       response.summary_limited = legacyLimited;
       if (legacyLimited) response.summary.median_score = null;
     }
-    if (attemptId) {
-      response.summary = summarize(response.attempts);
-      response.truncated = false;
-      response.summary_limited = false;
-      response.summary_limited_fields = [];
-      response.next_scan_cursor = null;
-    }
-
     return NextResponse.json(response);
   } catch (error) {
     if (isMissingConvexFunction(error)) {
