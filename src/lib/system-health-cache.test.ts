@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SystemHealthCache, SYSTEM_HEALTH_CACHE_MAX_ENTRIES, SYSTEM_HEALTH_CACHE_TTL_MS } from './system-health-cache';
 
-beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0); });
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date', 'performance'] }); vi.setSystemTime(0); });
 afterEach(() => vi.useRealTimers());
 
 it('caps distinct dates and evicts the least recently used entry', () => {
@@ -25,6 +25,23 @@ it('expires entries even when reads keep them recently used', () => {
   vi.advanceTimersByTime(1);
   expect(cache.get('old')).toBeUndefined();
   expect(cache.get('new')).toBe('new');
+});
+
+it('expires cached health after the same elapsed time when the clock moves backwards', () => {
+  const cache = new SystemHealthCache();
+  cache.set('today', 'before clock correction', cache.generation);
+  vi.advanceTimersByTime(SYSTEM_HEALTH_CACHE_TTL_MS - 1);
+  vi.setSystemTime(new Date(-60_000));
+  expect(cache.get('today')).toBe('before clock correction');
+  vi.advanceTimersByTime(1);
+  expect(cache.get('today')).toBeUndefined();
+});
+
+it('keeps the remaining cache lifetime when the clock moves forward', () => {
+  const cache = new SystemHealthCache();
+  cache.set('today', 'current', cache.generation);
+  vi.setSystemTime(new Date(60_000));
+  expect(cache.get('today')).toBe('current');
 });
 
 it('does not let an in-flight query restore data invalidated by a mutation', () => {
