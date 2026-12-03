@@ -70,7 +70,7 @@ it('retrieves exact older attempts despite incompatible list filters', async () 
 it('can open exact evidence when the day scan fails', async () => {
   const id = await test.run(ctx => ctx.db.insert('recognitionAttempts', { ...base, timestamp: '2026-09-14T08:00:00' }));
   const query = vi.mocked(convex.query).getMockImplementation()!;
-  vi.mocked(convex.query).mockImplementation((name, args) => {
+  vi.mocked(convex.query).mockImplementation((name, args = {}) => {
     if (getFunctionName(name) === 'recognitionAttempts:listByDate') throw new Error('Day scan unavailable');
     return query(name, args);
   });
