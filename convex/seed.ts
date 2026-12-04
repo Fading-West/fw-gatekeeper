@@ -1,3 +1,5 @@
+import { getFactoryLocalDateKey } from "./localDate";
+import { createRecognitionTimestampSortKey } from "./recognitionTimestamp";
 import { writeRosterWorker } from "./rosterSequence";
 import { internalMutation } from "./_generated/server";
 import { v } from "convex/values";
@@ -15,7 +17,10 @@ export const run = internalMutation({
     if (existing) return { seeded: false, reason: "already has data" };
 
     const now = new Date();
-    const today = now.toISOString().split("T")[0];
+    const today = getFactoryLocalDateKey(now.toISOString());
+    const timestampKey = createRecognitionTimestampSortKey();
+    // The example hours are factory wall times. Store the corresponding UTC instants.
+    const sampleTimestamp = (time: string) => `${timestampKey(`${today}T${time}:00`).slice(0, 19)}.000Z`;
 
     const workerIds: string[] = [];
     const workers = [
@@ -69,7 +74,7 @@ export const run = internalMutation({
         workerId: workerIds[i],
         eventType: "clock_in",
         kioskId: entryKioskId,
-        timestamp: `${today}T${clockInTimes[i]}:00.000Z`,
+        timestamp: sampleTimestamp(clockInTimes[i]),
         synced: true,
       });
     }
@@ -78,7 +83,7 @@ export const run = internalMutation({
       workerId: workerIds[2],
       eventType: "clock_out",
       kioskId: exitKioskId,
-      timestamp: `${today}T12:30:00.000Z`,
+      timestamp: sampleTimestamp("12:30"),
       synced: true,
     });
 
