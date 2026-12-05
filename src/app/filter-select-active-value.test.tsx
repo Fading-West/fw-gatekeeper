@@ -63,5 +63,22 @@ it('Workers keeps the department filter selectable after switching to a roster w
   await act(async () => { tree = create(<WorkersPage />); });
   await act(async () => tree!.root.findByProps({ id: 'worker-department' }).props.onChange({ target: { value: 'Mill' } }));
   await act(async () => tree!.root.findAllByType('input').find((input) => input.props.type === 'checkbox')!.props.onChange({ target: { checked: true } }));
-  expect(selectFor('All departments')).toEqual({ value: 'Mill', options: ['all', 'Mill', 'Paint'] });
+  expect(selectFor('All departments')).toEqual({ value: 'Mill', options: ['', 'Mill', 'Paint'] });
+});
+
+it('Workers can filter a department named all independently of All departments', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(url === '/api/kiosks' ? [] : [
+    { id: 'worker-1', name: 'Fixture Worker One', department: 'all', active: 1 },
+    { id: 'worker-2', name: 'Fixture Worker Two', department: 'Assembly', active: 1 },
+  ])));
+  await act(async () => { tree = create(<WorkersPage />); });
+  const select = tree!.root.findByProps({ id: 'worker-department' });
+  const options = select.findAllByType('option');
+  const everyDepartment = options.find(option => text(option) === 'All departments')!;
+  const namedDepartment = options.find(option => text(option) === 'all')!;
+  expect(everyDepartment.props.value).not.toBe(namedDepartment.props.value);
+  await act(async () => select.props.onChange({ target: { value: namedDepartment.props.value } }));
+  expect(text(tree!.root)).toContain('Showing 1 of 2 registered workers');
+  await act(async () => select.props.onChange({ target: { value: everyDepartment.props.value } }));
+  expect(text(tree!.root)).toContain('Showing 2 of 2 registered workers');
 });
