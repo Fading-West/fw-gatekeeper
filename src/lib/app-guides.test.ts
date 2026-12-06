@@ -72,12 +72,15 @@ describe('role-aware application guides', () => {
   it('does not send review-only roles to a Schedules department control they do not have', () => {
     // Only admins get the schedule form and its Department select. Everyone
     // else sees the read-only list, where each schedule shows a department
-    // badge; one without a badge is the default for departments that have no
-    // schedule of their own that day (convex/scheduleAssignment.ts).
+    // badge; one without a badge is only a fallback for departments that have
+    // no schedule of their own that day, and two candidates in the same tier
+    // are ambiguous, so neither applies (convex/scheduleAssignment.ts).
     for (const role of ['enrollment', 'viewer', undefined] as const) {
       const steps = getGuideSteps(guide('/schedules'), role).join(' ');
       expect(steps).not.toMatch(/\bselect\b/i);
-      expect(steps).toContain('department badge');
+      expect(steps).not.toMatch(/\bdefault\b/i);
+      expect(steps).toContain('no department badge is the fallback');
+      expect(steps).toContain('two fallback schedules');
     }
   });
 
