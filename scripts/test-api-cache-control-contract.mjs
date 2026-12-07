@@ -7,8 +7,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-mkdirSync(join(root, '.next'), { recursive: true });
-const fixture = mkdtempSync(join(root, '.next/api-cache-contract-'));
+// Keep the fixture outside the parent app's build directory: next build
+// clears that directory and can otherwise remove a running contract's source.
+const fixture = mkdtempSync(join(root, 'tmp_api-cache-contract-'));
 const next = join(root, 'node_modules/next/dist/bin/next');
 const env = { ...process.env, NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1' };
 let server;
