@@ -220,12 +220,6 @@ async function doctor(run, opts) {
   const callerRepo = git(opts.repo ?? process.cwd(), ['rev-parse', '--show-toplevel']).trim();
   const callerSha = git(callerRepo, ['rev-parse', 'HEAD']).trim();
   a.check('caller-checkout-is-candidate', callerSha === state.candidate.sha, { callerSha, candidate: state.candidate.sha });
-  const identity = sourceIdentity(state);
-  a.check('archived-source-matches-candidate', identity.mismatches.length === 0 && identity.extras.length === 0, identity);
-  const app = path.join(run, 'app');
-  a.check('dependency-identity', sha256(fs.readFileSync(path.join(app, 'package-lock.json'))) === state.candidate.packageLockSha256
-    && sha256(fs.readFileSync(path.join(app, 'node_modules', '.package-lock.json'))) === state.candidate.installedLockSha256);
-
   // Processes: identity-checked, listening only on loopback.
   for (const [name, proc, ports] of [['backend', state.backend.proc, state.backend.ports], ['app', state.app.proc, [state.app.port]]]) {
     const alive = ownedProcessAlive(state, proc);
@@ -234,6 +228,17 @@ async function doctor(run, opts) {
     a.check(`${name}-loopback-only`, listeners.length > 0 && listeners.every((l) => l.startsWith('127.0.0.1:'))
       && ports.every((p) => listeners.includes(`127.0.0.1:${p}`)), listeners);
   }
+  // A stopped process can leave a port available for an unrelated service.
+  // Never send health probes or fixture credentials until both listeners
+  // have been tied to the processes created by this run.
+  if (a.failed.length) return reportDoctor(state, a);
+
+  const identity = sourceIdentity(state);
+  a.check('archived-source-matches-candidate', identity.mismatches.length === 0 && identity.extras.length === 0, identity);
+  const app = path.join(run, 'app');
+  a.check('dependency-identity', sha256(fs.readFileSync(path.join(app, 'package-lock.json'))) === state.candidate.packageLockSha256
+    && sha256(fs.readFileSync(path.join(app, 'node_modules', '.package-lock.json'))) === state.candidate.installedLockSha256);
+
   a.check('backend-binary-identity', sha256(fs.readFileSync(state.backend.bin)) === state.backend.binSha256);
   const instance = await fetch(`${state.backend.url}/instance_name`).then((r) => r.text(), () => null);
   a.check('backend-instance-owned', instance === state.backend.instanceName && state.backend.db.startsWith(run), { instance });
@@ -303,8 +308,12 @@ async function doctor(run, opts) {
   a.check('doctor-read-only', diff.domain.length === 0, { domain: diff.domain.map(({ table, kind }) => ({ table, kind })), background: diff.background });
   a.check('run-ownership', path.basename(run) === state.runId && state.backend.db.startsWith(`${run}/`) && procCwd(state.app.proc.pid) === app);
 
+  return reportDoctor(state, a);
+}
+
+function reportDoctor(state, a) {
   const result = { check: 'doctor', candidate: state.candidate.sha, runId: state.runId, at: new Date().toISOString(), passed: a.passed, firstFailure: a.failed[0]?.name ?? null, assertions: a.results, factoryDate: factoryDate(0) };
-  const file = writeEvidence(run, `doctor-${nowStamp()}.json`, result);
+  const file = writeEvidence(state.run, `doctor-${nowStamp()}.json`, result);
   report(result, file);
   return result.passed;
 }
