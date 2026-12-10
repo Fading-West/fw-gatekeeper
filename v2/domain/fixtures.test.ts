@@ -64,7 +64,9 @@ function checkWorkerDay(result: ReturnType<typeof computeWorkerDay>, exp: any) {
     expect(result.exceptions.map((e) => e.key).sort()).toEqual(exp.exceptions.map((e: any) => e.key).sort());
     for (const e of exp.exceptions) {
       const got = result.exceptions.find((x) => x.key === e.key)!;
-      const { key: _key, status: _status, ...rest } = e;
+      const rest = { ...e };
+      delete rest.key;
+      delete rest.status;
       expect(got, e.key).toMatchObject(times(rest));
     }
   }
