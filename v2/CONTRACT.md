@@ -286,7 +286,8 @@ workers always have `template: null`. Templates whose `modelVersion` ≠ current
 Kiosk apply (one SQLite transaction): upsert every row; `mode:"full"` also deletes local workers not
 in the set; delete templates of inactive rows; then reload the matcher; only then
 `POST /roster/ack { "receiptId": "r_8f1d…" }` → `{ "appliedSequence": 4530 }`. Server: receipt must be
-the kiosk's pending one, else **409** `RECEIPT_UNKNOWN` (kiosk restarts with `cursor:null`);
+the kiosk's pending one and the roster counter must not have moved past `receipt.sequence` (a worker
+edited during paging may have been skipped), else **409** `RECEIPT_UNKNOWN` (kiosk restarts with `cursor:null`);
 `rosterAppliedSequence = max(old, receipt.sequence)`; clears `pendingReceipt`. A purge is confirmed for
 a kiosk when `rosterAppliedSequence ≥ rosterCounter.lastPurgeSequence` (R-BIO-04).
 
@@ -313,12 +314,13 @@ and replaces its table atomically. `digest` = SHA-256 hex of the canonical JSON 
 ```json
 { "results": [
   { "key": "0f8c…", "status": "created", "punchId": "p44…", "clockTrust": "ok" },
-  { "key": "5b1e…", "status": "rejected", "code": "UNKNOWN_SUPERVISOR", "message": "Supervisor is not active." } ] }
+  { "key": "5b1e…", "status": "rejected", "code": "UNKNOWN_SUPERVISOR", "message": "Supervisor is not known." } ] }
 ```
 `status`: `created` | `duplicate` (same key, identical worker/type/occurredAt/source → returns existing
 `punchId`) | `rejected`. Row codes: `UNKNOWN_WORKER`, `UNKNOWN_SUPERVISOR`, `KEY_CONFLICT` (same key,
 different content), `IMPLAUSIBLE_TIME` (R-CLOCK-03), `INVALID_ROW`. `source` ∈ face/manual (import is
-server-only); manual requires `supervisorId`, face requires `score`. Server sets `receivedAt`,
+server-only); manual requires `supervisorId` (any existing member: a supervisor deactivated before an
+offline punch uploads does not lose it), face requires `score`. Server sets `receivedAt`,
 `factoryDate`, `clockTrust` (R-CLOCK-02), opens R-EXC-INACTIVE/R-EXC-CLOCK, and recomputes.
 Kiosk: created/duplicate → synced; rejected → quarantined with code (kept **90** days, counted in
 health, never retried automatically); missing result or non-200 → retry the whole batch later. One
@@ -343,7 +345,7 @@ bad row never blocks the queue (this replaces v1's bisection, `pi-kiosk/sync.py:
 → 200 `{ "workerId": "j97…", "templateUpdatedAt": 1765390000400, "rosterSequence": 4531 }`.
 Server verifies the PIN (PBKDF2 via `crypto.subtle`; if the Convex runtime lacks PBKDF2, an internal
 `"use node"` action with `node:crypto`; R-PIN-04; 5 failures → 429 `PIN_LOCKED` for 300 s), runs `consistencyGate`, stores `meanTemplate` with `via:"kiosk"`, `consentBy: supervisorId`.
-Same `requestKey` again → same 200 (stored on `workers.enrollRequestKey`). Errors: 403 `PIN_INVALID`,
+Same `requestKey` from the same kiosk with a correct PIN → same 200 (stored on `workers.enrollRequestKey`). Errors: 403 `PIN_INVALID`,
 409 `MODEL_VERSION_MISMATCH` / `EMPLOYEE_ID_TAKEN`, 422 `QUALITY_REJECTED` (`details` as
 `QualityRejection`) / `CONSENT_STALE`. Kiosk enrollment requires the network (no offline enroll).
 
