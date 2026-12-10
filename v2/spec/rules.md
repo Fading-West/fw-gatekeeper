@@ -426,4 +426,8 @@ v1: `pi-kiosk/kiosk_ui_auth.py:20-22`.
 **R-PIN-03** A PIN is needed for: manual punch, kiosk enrollment, viewing the kiosk's local admin page.
 
 **R-PIN-04** Kiosk enrollment also sends the PIN to the server, which checks it again (and applies
-the same lockout), because a stolen kiosk credential alone must not be able to enroll faces.
+the same lockout), so a stolen kiosk credential without a supervisor's PIN cannot enroll faces.
+Known limit: kiosks hold PIN hashes so supervisor mode works offline, and a 6-8 digit PIN can be
+guessed offline from a stolen hash. Every kiosk enrollment is audited with its kiosk and supervisor.
+If kiosk enrollment must resist a stolen kiosk, the follow-up is dashboard approval of kiosk
+enrollments (owner decision).

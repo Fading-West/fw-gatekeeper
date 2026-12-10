@@ -150,8 +150,9 @@ sleep 2
 node -e "
 const s=require('fs').readFileSync(process.argv[1],'utf8');
 // The seeded worker has no schedule, so it only appears in Today once the kiosk punch lands.
-const after=s.slice(s.indexOf(process.argv[2]));
-if(!s.includes(process.argv[2])||!/\"presence\": \"in\"/.test(after)){console.error('watch did not print the update:\n'+s.slice(-2000));process.exit(1)}
+// Keys print alphabetically, so \"presence\" can come before or after the worker id: look on both sides.
+const hits=[...s.matchAll(new RegExp(process.argv[2],'g'))].map(m=>s.slice(Math.max(0,m.index-600),m.index+600));
+if(!hits.some(w=>/\"presence\": \"in\"/.test(w))){console.error('watch did not print the update:\n'+s.slice(-2000));process.exit(1)}
 console.log('watch: live subscription printed the update');" "$WORK/watch.log" "$WORKER_ID"
 
 step "6. manual: npm run dev, sign in as admin@example.com / Change-me-1; Today shows the worker as in."
