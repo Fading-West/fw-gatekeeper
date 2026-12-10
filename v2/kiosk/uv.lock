@@ -45,7 +45,7 @@ dev = [{ name = "pytest", specifier = "==9.1.1" }]
 
 [[package]]
 name = "fwg-kiosk"
-version = "2.0.0.dev0"
+version = "2.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "fwg-face" },

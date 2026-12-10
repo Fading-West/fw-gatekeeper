@@ -1,0 +1,21 @@
+[Unit]
+Description=FW Gatekeeper kiosk
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+User=fwg-kiosk
+Group=fwg-kiosk
+SupplementaryGroups=video
+WorkingDirectory=/var/lib/fwg-kiosk
+ExecStart=/opt/fwg-kiosk/current/kiosk/.venv/bin/fwg-kiosk --config /etc/fwg-kiosk/config.toml
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/fwg-kiosk
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

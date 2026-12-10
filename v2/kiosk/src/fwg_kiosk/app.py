@@ -1,0 +1,330 @@
+"""Wires camera -> face kit -> state machine -> SQLite outbox, plus sync thread and display server."""
+
+from __future__ import annotations
+
+import base64
+import logging
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import numpy as np
+
+from . import __version__, state as S
+from .api import Api, ApiError
+from .camera import Camera, open_camera
+from .config import Config, constants
+from .face import FaceKit, issue_code, load_face
+from .pins import PinPad
+from .store import Store, wall_ms
+from .sync import Sync
+
+log = logging.getLogger("fwg_kiosk")
+
+ENROLL_ERRORS = {
+    "PIN_INVALID": "Your PIN was not accepted by the server.",
+    "PIN_LOCKED": "Too many wrong PINs. Try again in 5 minutes.",
+    "QUALITY_REJECTED": "The photos did not match each other well. Try again, looking straight at the camera.",
+    "CONSENT_STALE": "Consent expired. Tick the consent box again.",
+    "MODEL_VERSION_MISMATCH": "This kiosk needs a software update before it can enroll.",
+    "EMPLOYEE_ID_TAKEN": "That employee ID is already used by someone else.",
+    "NETWORK": "Enrollment needs the network. Try again when the kiosk is online.",
+}
+
+
+def ntp_synced() -> bool:
+    if not shutil.which("timedatectl"):
+        return False
+    try:
+        out = subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.strip() == "yes"
+
+
+class Kiosk:
+    def __init__(self, cfg: Config, *, camera: Camera | None = None, api: Api | None = None,
+                 clock=time.monotonic):
+        self.cfg, self.clock = cfg, clock
+        C = constants()
+        Path(cfg.data_dir).mkdir(parents=True, exist_ok=True)
+        self.store = Store(Path(cfg.data_dir) / "kiosk.db")
+        self.settings = self.store.meta("settings") or {
+            "direction": "auto", "livenessRequired": False, "timezone": C["factory"]["defaultTimezone"],
+            "matchThreshold": C["recognition"]["matchThreshold"], "minMargin": C["recognition"]["minMargin"],
+            "modelVersion": None, "name": "", "kioskId": None}
+        self.camera = camera or open_camera(cfg.camera, cfg.camera_size)
+        self.api = api or Api(cfg.server_url, lambda: cfg.credential)
+        self.lock = threading.RLock()  # state, matcher, templates
+        self.state = S.State()
+        self.kit: FaceKit | None = None
+        self.matcher = None
+        self.templates: dict[str, bytes] = {}
+        self.vectors: dict[str, np.ndarray] = {}
+        self.pinpad = PinPad(self.store.supervisors, clock=clock)
+        self.session: dict | None = None  # {"token", "id", "name", "pin"}: PIN kept in memory for R-PIN-04
+        self.latest = None  # last camera Frame (memory only)
+        self.last_scan_ms: int | None = None
+        self._ntp = (0.0, False)
+        self.stopping = threading.Event()
+        self.sync = Sync(self.store, self.api, health=self.health, ntp_synced=self.ntp_synced,
+                         on_roster=self.reload_roster, on_settings=self.apply_settings,
+                         interval=cfg.sync_interval_s)
+
+    # ------------------------------------------------------------------ setup
+    def load_kit(self) -> None:
+        try:
+            self.kit = load_face(self.cfg.face, self.cfg.model_dir)
+        except Exception:
+            log.exception("face models unavailable")
+            self.kit = None
+        self.reload_roster()
+
+    def apply_settings(self, settings: dict) -> None:
+        self.settings = settings
+        self.reload_roster()
+
+    def reload_roster(self) -> None:
+        with self.lock:
+            if not self.kit:
+                return
+            self.templates = self.store.templates(self.kit.pipeline.model_version)
+            self.vectors = {k: np.frombuffer(v, dtype="<f4") for k, v in self.templates.items()}
+            self.matcher = self.kit.make_matcher(self.settings["matchThreshold"], self.settings["minMargin"])
+            self.matcher.set_roster(self.vectors)
+
+    def ntp_synced(self) -> bool:
+        if self.cfg.assume_ntp_synced:
+            return True
+        checked, value = self._ntp
+        if self.clock() - checked > 60:
+            self._ntp = (self.clock(), ntp_synced())
+        return self._ntp[1]
+
+    # ------------------------------------------------------------------ health
+    def degraded(self) -> list[str]:
+        r = []
+        if not self.camera.ok:
+            r.append("camera_error")
+        if not self.kit:
+            r.append("model_error")
+        if not self.templates:
+            r.append("no_roster")
+        if self.kit and self.settings.get("modelVersion") not in (None, self.kit.pipeline.model_version):
+            r.append("model_version_mismatch")
+        if self.settings.get("livenessRequired") and not (self.kit and self.kit.liveness.available):
+            r.append("liveness_required_unavailable")
+        if not self.ntp_synced():
+            r.append("clock_unsynced")
+        if self.store.counts()["quarantinedPunches"]:
+            r.append("upload_quarantine")
+        return r
+
+    def health(self) -> dict:
+        return {"cameraOk": bool(self.camera.ok), "modelOk": self.kit is not None,
+                "livenessAvailable": bool(self.kit and self.kit.liveness.available),
+                "rosterSize": len(self.templates), **self.store.counts(), "lastScanAt": self.last_scan_ms,
+                "degraded": self.degraded(), "softwareVersion": __version__,
+                "modelVersion": self.kit.pipeline.model_version if self.kit else constants()["face"]["modelVersion"]}
+
+    def healthz(self) -> dict:
+        return {"ok": bool(self.camera.ok and self.kit), "version": __version__, "state": self.state.mode}
+
+    # ------------------------------------------------------------------ state machine
+    def dispatch(self, event) -> None:
+        with self.lock:
+            queue = [event]
+            while queue:
+                self.state, effects = S.step(self.state, queue.pop(0))
+                for fx in effects:
+                    queue.extend(self._run(fx))
+            if self.state.mode != S.SUPERVISOR:
+                self.session = None  # the PIN never outlives supervisor mode
+
+    def _run(self, fx) -> list:
+        if isinstance(fx, S.ResetMatcher):
+            if self.matcher:
+                self.matcher.set_roster(self.vectors)
+            return []
+        if isinstance(fx, S.WriteAttempt):
+            self.store.add_attempt(self._attempt(fx.decision, fx.match, fx.liveness))
+            return []
+        if isinstance(fx, S.RecordPunch):
+            m, at = fx.match, self.latest.wall_ms
+            out = self.store.record_face_punch(
+                worker_id=m.worker_id, template=self.templates.get(m.worker_id, b""),
+                direction=self.settings["direction"], occurred_at=at,
+                punch={"score": m.best, "margin": m.margin, "liveness": fx.liveness,
+                       "clockSynced": self.ntp_synced(), "modelVersion": self.kit.pipeline.model_version},
+                attempt=self._attempt("accepted", m, fx.liveness, at))
+            if out.status == "created":
+                self.sync.wake()
+            return [S.PunchDone(self.clock(), out.status, out.name, out.type,
+                                self.time_text(out.occurred_at) if out.occurred_at else "")]
+        raise TypeError(fx)
+
+    def _attempt(self, decision: str, m: S.Match, liveness: str, at: int | None = None) -> dict:
+        return {"occurredAt": at or self.latest.wall_ms, "decision": decision, "candidateWorkerId": m.worker_id,
+                "bestScore": m.best, "secondScore": m.second, "margin": m.margin,
+                "threshold": self.settings["matchThreshold"], "minMargin": self.settings["minMargin"],
+                "modelVersion": self.kit.pipeline.model_version,
+                "liveness": liveness if liveness in ("passed", "failed") else "not_checked"}
+
+    def time_text(self, ms: int) -> str:
+        t = datetime.fromtimestamp(ms / 1000, ZoneInfo(self.settings["timezone"]))
+        return f"{t.hour % 12 or 12}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}"
+
+    def step_once(self) -> None:
+        """Read one frame, analyse it if the kiosk is scanning, advance the state machine."""
+        frame = self.camera.read()
+        blocking = set(constants()["kioskHealth"]["scanBlockingReasons"])
+        self.dispatch(S.Health(self.clock(), tuple(r for r in self.degraded() if r in blocking)))
+        if frame is not None:
+            self.latest = frame
+            if self.state.mode in S.SCANNING and self.kit and self.matcher:
+                self.dispatch(self._analyse(frame))
+        self.dispatch(S.Tick(self.clock()))
+        if frame is None:
+            time.sleep(0.2)
+
+    def _analyse(self, frame):
+        a = self.kit.pipeline.analyze(frame.bgr)
+        issue = issue_code(a.issue)
+        if issue == "no_face":
+            return S.NoFace(self.clock(), frame.ts_mono, frame.generation)
+        self.last_scan_ms = frame.wall_ms
+        if issue:
+            return S.Hint(self.clock(), frame.ts_mono, frame.generation, issue)
+        with self.lock:
+            r = self.matcher.match(a.embedding, frame.ts_mono)
+        live = "not_checked"
+        if r.approved and self.settings.get("livenessRequired") and self.kit.liveness.available:
+            live = "passed" if self.kit.liveness.check(frame.bgr, a.detection).live else "failed"
+        m = S.Match(r.worker_id, float(r.best), _f(r.second), _f(r.margin), r.decision, bool(r.approved))
+        return S.FaceFrame(self.clock(), frame.ts_mono, frame.generation, m, live)
+
+    # ------------------------------------------------------------------ supervisor mode
+    def pin(self, pin: str) -> dict:
+        sup, locked = self.pinpad.check(pin)
+        if not sup:
+            if locked:
+                return {"ok": False, "message": f"PIN pad locked. Try again in {locked} seconds.",
+                        "retryAfter": locked}
+            return {"ok": False, "message": "PIN not recognized."}
+        with self.lock:
+            self.dispatch(S.PinOk(self.clock(), sup["member_id"], sup["name"]))
+            if self.state.mode != S.SUPERVISOR:
+                return {"ok": False, "message": "Busy, try again."}
+            self.session = {"token": secrets.token_urlsafe(24), "id": sup["member_id"], "name": sup["name"],
+                            "pin": pin}
+            return {"ok": True, "token": self.session["token"], "name": sup["name"]}
+
+    def supervisor(self, token: str | None) -> dict | None:
+        with self.lock:
+            s = self.session
+            if self.state.mode != S.SUPERVISOR or not s or not token \
+                    or not secrets.compare_digest(token, s["token"]):
+                return None
+            self.dispatch(S.Activity(self.clock()))
+            return s
+
+    def exit_supervisor(self) -> None:
+        with self.lock:
+            self.session = None
+            self.dispatch(S.Exit(self.clock()))
+
+    def manual_punch(self, sup: dict, worker_id: str, type: str | None) -> dict:
+        out = self.store.record_manual_punch(
+            worker_id=worker_id, supervisor_id=sup["id"], direction=self.settings["direction"],
+            type=type if type in ("in", "out") else None, occurred_at=wall_ms(),
+            clock_synced=self.ntp_synced())
+        if out.status != "created":
+            return {"ok": False, "message": "That worker is not on this kiosk's list."}
+        self.sync.wake()
+        verb = "Clocked in" if out.type == "in" else "Clocked out"
+        return {"ok": True, "message": f"{verb} {out.name} at {self.time_text(out.occurred_at)}."}
+
+    def enroll(self, sup: dict, worker: dict, consent_age_ms: int) -> dict:
+        """Kiosk enrollment (online only): capture good frames, send embeddings, server checks the PIN."""
+        E = constants()["enrollment"]
+        if not self.kit:
+            return {"ok": False, "message": "The face scanner is not working."}
+        embs, seen_ts, hint, deadline = [], 0.0, "", self.clock() + 15
+        t0 = self.clock()
+        while len(embs) < E["captureFrames"] and self.clock() < deadline:
+            frame = self.latest
+            if frame is None or frame.ts_mono <= seen_ts:
+                time.sleep(0.05)
+                continue
+            seen_ts = frame.ts_mono
+            a = self.kit.pipeline.analyze(frame.bgr)
+            issue = issue_code(a.issue)
+            if issue:
+                hint = S.HINTS.get(issue, "Look straight at the camera")
+                continue
+            embs.append(np.asarray(a.embedding, dtype="<f4"))
+            time.sleep(E["captureSpacingMs"] / 1000)
+        if len(embs) < E["captureFrames"]:
+            return {"ok": False, "message": hint or "Could not see a face. Try again."}
+        body = {"requestKey": str(uuid.uuid4()), "supervisorId": sup["id"], "supervisorPin": sup["pin"],
+                "worker": worker, "embeddings": [base64.b64encode(e.tobytes()).decode() for e in embs],
+                "modelVersion": self.kit.pipeline.model_version,
+                "consentAgeMs": int(consent_age_ms + (self.clock() - t0) * 1000)}
+        try:
+            self.api.post("/enroll", body)
+        except ApiError as e:
+            return {"ok": False, "message": ENROLL_ERRORS.get(e.code if e.status else "NETWORK",
+                                                              "Enrollment failed. Try again.")}
+        self.sync.wake()
+        return {"ok": True, "message": "Face saved. It works at this door after the next update (a few seconds)."}
+
+    # ------------------------------------------------------------------ display
+    def display(self) -> dict:
+        counts = self.store.counts()
+        st = self.sync.status
+        if not st["authorized"]:
+            line = "Kiosk not authorized"
+        elif not st["online"] and counts["queuedPunches"]:
+            line = "Offline — punches are saved and will upload"
+        elif not st["online"]:
+            line = "Offline"
+        else:
+            line = "Online"
+        recent = [{"name": p["name"], "type": p["type"], "time": self.time_text(p["occurred_at"])}
+                  for p in self.store.recent_punches()]
+        return {**S.screen(self.state), "status": line, "kiosk": self.settings.get("name", ""),
+                "recent": recent, "queued": counts["queuedPunches"], "quarantined": counts["quarantinedPunches"],
+                "clockOffsetMs": st["clockOffsetMs"], "clockStatus": st["clockStatus"]}
+
+    # ------------------------------------------------------------------ run
+    def run(self) -> None:
+        from .ui import serve
+        self.load_kit()
+        server = serve(self, self.cfg.ui_port)
+        self.sync.start()
+        last_kit_try = self.clock()
+        try:
+            while not self.stopping.is_set():
+                try:
+                    self.step_once()
+                except Exception:
+                    log.exception("frame failed")
+                    time.sleep(0.5)
+                if not self.kit and self.clock() - last_kit_try > 60:
+                    last_kit_try = self.clock()
+                    self.load_kit()
+        finally:
+            self.sync.stop()
+            server.shutdown()
+            self.camera.close()
+
+
+def _f(x) -> float | None:
+    return None if x is None else float(x)

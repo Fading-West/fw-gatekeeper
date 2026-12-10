@@ -2,7 +2,7 @@
 # Owner: builder C. Spec: CONTRACT.md sections 6 and 8.
 [project]
 name = "fwg-kiosk"
-version = "2.0.0.dev0"
+version = "2.0.0"
 description = "FW Gatekeeper v2 kiosk"
 requires-python = ">=3.11,<3.15"
 dependencies = [

@@ -1,0 +1,9 @@
+# Laptop run: `uv run fwg-kiosk --config dev-config.toml` (README "Kiosk on a laptop").
+# Without real models, set face = "fwg_kiosk.fake_face:kit" and start `uv run python tests/fake_server.py --image face.png`.
+server_url = "http://127.0.0.1:3211"
+credential_file = "data/credential"
+data_dir = "data"
+model_dir = "data/models"
+camera = "image:face.png"
+ui_port = 5555
+assume_ntp_synced = true
