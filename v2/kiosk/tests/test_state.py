@@ -172,3 +172,9 @@ def test_frames_building_the_match_streak_are_not_rejections():
     for i in range(R["unknownStreakFrames"]):
         s, fx = S.step(s, frame(building, now=10 + i * 0.1))
         assert s.mode == S.TRACKING and fx == [] and s.streak == 0
+
+
+def test_lost_face_while_building_the_match_streak_writes_no_attempt():
+    building = S.Match("w1", 0.7, 0.2, 0.5, "near_miss", False, passed=True)
+    s, fx = S.step(S.State(mode=S.TRACKING, last=building), S.NoFace(10, 10, 0))
+    assert s.mode == S.IDLE and kinds(fx) == ["ResetMatcher"]

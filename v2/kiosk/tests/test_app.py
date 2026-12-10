@@ -3,18 +3,20 @@
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 
-from conftest import Clock
+from conftest import Clock, unit
 from fake_server import TOKEN, supervisor, worker
 from fwg_kiosk import state as S
 from fwg_kiosk.app import Kiosk
@@ -193,3 +195,48 @@ def test_degraded_reasons_block_scanning_but_not_manual(tmp_path, fake, face_png
     k.apply_settings({**k.settings, "modelVersion": k.kit.pipeline.model_version})
     k.step_once()
     assert k.state.mode != S.DEGRADED
+
+
+def scanning_kiosk(tmp_path, fake, png):
+    clock = Clock()
+    k = Kiosk(make_cfg(tmp_path, fake, png), clock=clock,
+              camera=FileCamera(str(png), still=True, clock=clock, sleep=clock.sleep))
+    k.load_kit()
+    k.sync.cycle()
+    return k, clock
+
+
+def test_write_time_recheck_uses_the_template_the_match_was_made_against(tmp_path, fake, face_png):
+    seed(fake, face_png)
+    k, _ = scanning_kiosk(tmp_path, fake, face_png)
+    frame = k.latest = k.camera.read()
+    ev = k._analyse(frame)
+    assert ev.match.worker_id == "w1"
+    # re-enrolled between the match and the write: the roster reload swaps the template
+    k.store.apply_roster("delta", [worker("w1", "Ana Ruiz", unit(5), sequence=2)])
+    k.reload_roster()
+    k.state = S.State(mode=S.TRACKING, generation=frame.generation)
+    k.dispatch(replace(ev, match=replace(ev.match, approved=True)))
+    assert k.state.mode == S.IDLE and k.store.counts()["queuedPunches"] == 0
+
+
+def test_match_against_an_empty_roster_does_not_crash(tmp_path, fake, face_png):
+    k, _ = scanning_kiosk(tmp_path, fake, face_png)
+    ev = k._analyse(k.camera.read())
+    assert (ev.match.worker_id, ev.match.best) == (None, None)
+
+
+def test_failed_punch_write_shows_an_error_and_recovers(tmp_path, fake, face_png, monkeypatch):
+    seed(fake, face_png)
+    k, clock = scanning_kiosk(tmp_path, fake, face_png)
+
+    def boom(**_):
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(k.store, "record_face_punch", boom)
+    for _ in range(50):
+        k.step_once()
+        if k.state.mode == S.REJECTED:
+            break
+    assert k.state.mode == S.REJECTED and k.state.title == "Punch not saved — see a supervisor"
+    k.dispatch(S.Tick(clock() + 10))
+    assert k.state.mode == S.IDLE

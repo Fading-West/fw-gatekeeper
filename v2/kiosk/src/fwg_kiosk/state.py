@@ -22,12 +22,13 @@ UNAVAILABLE = "Scanner unavailable — see a supervisor"
 class Match:
     """One frame's matcher result (fwg_face.MatchResult, flattened)."""
     worker_id: str | None
-    best: float
+    best: float | None  # None when the roster is empty
     second: float | None
     margin: float | None
     decision: str  # accepted | near_miss | rejected_ambiguous | rejected_unknown
     approved: bool
     passed: bool = False  # this frame alone matched; still building the consecutive-frame streak
+    template: bytes = b""  # the candidate's roster template, read under the same lock as the match
 
 
 # ---------------------------------------------------------------- events
@@ -69,7 +70,7 @@ class Health:
 @dataclass(frozen=True)
 class PunchDone:
     now: float
-    status: str  # created | debounced | discarded
+    status: str  # created | debounced | discarded | failed (the write raised)
     name: str = ""
     type: str | None = None
     time_text: str = ""
@@ -159,7 +160,7 @@ def step(s: State, e) -> tuple[State, list]:
             return _idle(replace(s, generation=e.generation)), reset
         if isinstance(e, NoFace):
             out = []
-            if s.mode == TRACKING and s.last and s.last.decision != "accepted":
+            if s.mode == TRACKING and s.last and s.last.decision != "accepted" and not s.last.passed:
                 out.append(WriteAttempt(s.last.decision, s.last))  # encounter lost without a decision
             return _idle(s), out + (reset if s.mode == TRACKING else [])
         if isinstance(e, Hint):
@@ -192,6 +193,9 @@ def step(s: State, e) -> tuple[State, list]:
         if e.status == "debounced":
             return replace(s, mode=RECORDED, until=until, last=None,
                            title=f"Already recorded at {e.time_text}", detail=e.name), []
+        if e.status == "failed":
+            return (replace(_idle(s), mode=REJECTED, until=e.now + R["displayFailureSeconds"],
+                            title="Punch not saved — see a supervisor", detail=""), reset)
         return _idle(s, "Please look at the camera again"), reset
 
     if isinstance(e, Tick):
