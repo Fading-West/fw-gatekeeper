@@ -1,0 +1,55 @@
+{
+  "rules": [
+    "R-PAIR-09",
+    "R-EXC-MCO-01",
+    "R-EXC-MCO-02",
+    "R-HOURS-02"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-10T05:00:00-06:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "start": "20:00",
+      "end": "23:00"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T20:00:00-06:00"
+    },
+    {
+      "ref": "p:2",
+      "type": "in",
+      "at": "2026-12-10T01:00:00-06:00"
+    },
+    {
+      "ref": "p:3",
+      "type": "out",
+      "at": "2026-12-10T04:00:00-06:00"
+    }
+  ],
+  "expect": {
+    "shift": {
+      "intervals": [],
+      "hoursMs": null,
+      "withheld": [
+        "unclosed_in"
+      ]
+    },
+    "exceptions": [
+      {
+        "key": "2026-12-09:missing_clock_out:w1",
+        "type": "missing_clock_out",
+        "severity": "warning",
+        "suggestion": {
+          "action": "review_only",
+          "why": "competing_exit"
+        }
+      }
+    ]
+  }
+}

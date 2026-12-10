@@ -1,0 +1,45 @@
+{
+  "rules": [
+    "R-EXC-CLOCK"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T16:00:00-06:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T07:00:00-06:00",
+      "clockTrust": "suspect"
+    },
+    {
+      "ref": "p:2",
+      "type": "out",
+      "at": "2026-12-09T15:30:00-06:00"
+    }
+  ],
+  "expect": {
+    "shift": {
+      "hoursMs": 30600000
+    },
+    "exceptions": [
+      {
+        "key": "2026-12-09:clock_suspect:w1:p:1",
+        "type": "clock_suspect",
+        "severity": "warning",
+        "suggestion": {
+          "action": "review_only",
+          "why": "clock_review"
+        }
+      }
+    ]
+  }
+}

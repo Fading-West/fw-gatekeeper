@@ -1,0 +1,25 @@
+{
+  "rules": [
+    "R-EXC-MCO-01",
+    "R-EXC-SCHED"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T23:00:00-06:00",
+  "schedules": [],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T07:00:00-06:00"
+    }
+  ],
+  "expect": {
+    "exceptions": [
+      {
+        "key": "2026-12-09:unassigned_schedule:w1",
+        "type": "unassigned_schedule"
+      }
+    ]
+  }
+}

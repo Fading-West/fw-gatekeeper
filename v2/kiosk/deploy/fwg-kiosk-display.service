@@ -1,0 +1,15 @@
+[Unit]
+Description=FW Gatekeeper kiosk display (full-screen browser on the HDMI screen)
+After=graphical.target fwg-kiosk.service
+Wants=fwg-kiosk.service
+
+[Service]
+User=fwg-kiosk
+Environment=DISPLAY=:0
+ExecStartPre=/bin/sh -c 'for i in $(seq 60); do curl -fs http://127.0.0.1:5555/healthz >/dev/null && exit 0; sleep 1; done; exit 0'
+ExecStart=/usr/bin/chromium --kiosk --noerrdialogs --disable-infobars --incognito --no-first-run http://127.0.0.1:5555/
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical.target

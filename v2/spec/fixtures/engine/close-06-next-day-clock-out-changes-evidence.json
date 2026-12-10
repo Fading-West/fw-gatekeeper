@@ -1,0 +1,64 @@
+{
+  "rules": [
+    "R-CLOSE-06",
+    "R-CLOSE-07",
+    "R-CORR-07"
+  ],
+  "timezone": "America/Chicago",
+  "kind": "closeout",
+  "evidence": {
+    "inputs": [
+      {
+        "punches": [
+          {
+            "_id": "p1",
+            "workerId": "w1",
+            "type": "in",
+            "occurredAt": 1,
+            "kioskId": "k1",
+            "source": "face",
+            "idempotencyKey": "a"
+          }
+        ],
+        "corrections": [],
+        "crossDay": [
+          {
+            "workerId": "w1",
+            "inRef": "p:p1",
+            "outRef": "p:p9",
+            "outAt": 100
+          }
+        ]
+      },
+      {
+        "punches": [
+          {
+            "_id": "p1",
+            "workerId": "w1",
+            "type": "in",
+            "occurredAt": 1,
+            "kioskId": "k1",
+            "source": "face",
+            "idempotencyKey": "a"
+          }
+        ],
+        "corrections": [],
+        "crossDay": [
+          {
+            "workerId": "w1",
+            "inRef": "p:p1",
+            "outRef": "c:c7",
+            "outAt": 200
+          }
+        ]
+      }
+    ],
+    "expectSame": false,
+    "expectSecond": {
+      "version": 2,
+      "punches": 1,
+      "corrections": 0,
+      "crossDay": 1
+    }
+  }
+}

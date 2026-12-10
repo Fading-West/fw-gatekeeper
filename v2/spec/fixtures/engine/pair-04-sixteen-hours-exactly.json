@@ -1,0 +1,42 @@
+{
+  "rules": [
+    "R-PAIR-04",
+    "R-HOURS-01"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T23:00:00-06:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "start": "05:00",
+      "end": "21:00"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T05:00:00-06:00"
+    },
+    {
+      "ref": "p:2",
+      "type": "out",
+      "at": "2026-12-09T21:00:00-06:00"
+    }
+  ],
+  "expect": {
+    "shift": {
+      "intervals": [
+        {
+          "inRef": "p:1",
+          "outRef": "p:2",
+          "durationMs": 57600000
+        }
+      ],
+      "hoursMs": 57600000,
+      "withheld": []
+    },
+    "exceptions": []
+  }
+}

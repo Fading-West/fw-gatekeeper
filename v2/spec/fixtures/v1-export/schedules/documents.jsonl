@@ -1,0 +1,2 @@
+{"_id": "s_day", "_creationTime": 1790812800000, "name": "Day", "days": "[1,2,3,4,5]", "startTime": "07:00", "endTime": "15:30", "department": "Framing", "active": true, "createdAt": "2026-10-01T00:00:00Z"}
+{"_id": "s_night", "_creationTime": 1790812800000, "name": "Night", "days": "[0,6]", "startTime": "22:00", "endTime": "06:00", "active": true, "createdAt": "2026-10-01T00:00:00Z"}

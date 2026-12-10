@@ -1,0 +1,25 @@
+# fwg-face: SCRFD detect -> 5-point align -> MobileFaceNet embed -> quality gate -> matcher.
+# Owner: builder B. Consumers: kiosk (C), eval harness (B). Spec: CONTRACT.md section 7.
+[project]
+name = "fwg-face"
+version = "2.0.0.dev0"
+description = "FW Gatekeeper v2 face pipeline (shared by kiosk and eval)"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+  "numpy==2.4.4",
+  "opencv-python-headless==4.14.0.94",
+  "onnxruntime==1.31.1",
+]
+
+[project.scripts]
+fwg-face = "fwg_face.cli:main"
+
+[dependency-groups]
+dev = ["pytest==9.1.1"]
+
+[build-system]
+requires = ["uv_build>=0.13.0,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

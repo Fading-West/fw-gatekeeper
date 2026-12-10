@@ -1,0 +1,61 @@
+{
+  "rules": [
+    "R-SCHED-04",
+    "R-EXC-03"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T07:10:00-06:00"
+    }
+  ],
+  "steps": [
+    {
+      "now": "2026-12-09T08:00:00-06:00",
+      "expect": {
+        "shift": {
+          "arrival": "late",
+          "minutesLate": 10
+        },
+        "exceptions": [
+          {
+            "key": "2026-12-09:late_arrival:w1",
+            "type": "late_arrival",
+            "severity": "warning"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-12-09T08:05:00-06:00",
+      "schedules": [
+        {
+          "_id": "s1",
+          "start": "07:30",
+          "end": "15:30"
+        }
+      ],
+      "expect": {
+        "shift": {
+          "arrival": "on_time",
+          "minutesLate": null
+        },
+        "exceptions": [],
+        "statuses": {
+          "2026-12-09:late_arrival:w1": "cleared"
+        }
+      }
+    }
+  ]
+}

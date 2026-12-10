@@ -1,0 +1,122 @@
+{
+  "rules": [
+    "R-CLOSE-02"
+  ],
+  "timezone": "America/Chicago",
+  "kind": "closeout",
+  "blockers": {
+    "date": "2026-12-09",
+    "shifts": [
+      {
+        "workerId": "w1",
+        "arrival": "on_time",
+        "scheduledStart": "07:00",
+        "scheduledEnd": "15:30"
+      },
+      {
+        "workerId": "w2",
+        "arrival": "not_yet_due",
+        "scheduledStart": "14:00",
+        "scheduledEnd": "22:00"
+      }
+    ],
+    "exceptions": [
+      {
+        "_id": "x1",
+        "workerId": "w3",
+        "type": "ambiguous_schedule",
+        "severity": "critical",
+        "status": "reviewed",
+        "evidenceKey": "e"
+      },
+      {
+        "_id": "x2",
+        "workerId": "w3",
+        "type": "unassigned_schedule",
+        "severity": "warning",
+        "status": "open",
+        "evidenceKey": "e"
+      },
+      {
+        "_id": "x3",
+        "workerId": "w1",
+        "type": "late_arrival",
+        "severity": "critical",
+        "status": "open",
+        "evidenceKey": "e"
+      },
+      {
+        "_id": "x4",
+        "workerId": "w4",
+        "type": "late_arrival",
+        "severity": "critical",
+        "status": "reviewed",
+        "evidenceKey": "e"
+      },
+      {
+        "_id": "x5",
+        "workerId": "w1",
+        "type": "missing_clock_out",
+        "severity": "warning",
+        "status": "open",
+        "evidenceKey": "e"
+      },
+      {
+        "_id": "x6",
+        "workerId": null,
+        "type": "recognition_review",
+        "severity": "warning",
+        "status": "open",
+        "evidenceKey": "e"
+      },
+      {
+        "_id": "x7",
+        "workerId": "w1",
+        "type": "scan_sequence",
+        "severity": "critical",
+        "status": "cleared",
+        "evidenceKey": "e"
+      },
+      {
+        "_id": "x8",
+        "workerId": "w1",
+        "type": "clock_suspect",
+        "severity": "warning",
+        "status": "open",
+        "evidenceKey": "e"
+      }
+    ],
+    "kiosks": [
+      {
+        "_id": "k1",
+        "warnings": [
+          "offline"
+        ]
+      },
+      {
+        "_id": "k2",
+        "warnings": []
+      }
+    ],
+    "expectCounts": {
+      "schedule_coverage": 1,
+      "not_yet_due": 1,
+      "critical_exceptions": 1,
+      "missing_clock_outs": 1,
+      "kiosk_warnings": 1,
+      "recognition_reviews": 1
+    },
+    "sameDigestAs": {
+      "kiosks": [
+        {
+          "_id": "k1",
+          "warnings": [
+            "offline",
+            "clock_skew"
+          ]
+        }
+      ]
+    },
+    "expectSameDigest": false
+  }
+}

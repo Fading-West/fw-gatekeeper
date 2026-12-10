@@ -2,7 +2,7 @@ import nextCoreWebVitals from 'eslint-config-next/core-web-vitals';
 
 const config = [
   {
-    ignores: ['.next/**', 'node_modules/**', 'convex/_generated/**', 'outputs/**'],
+    ignores: ['.next/**', 'node_modules/**', 'convex/_generated/**', 'outputs/**', 'v2/**'],
   },
   ...nextCoreWebVitals,
   {

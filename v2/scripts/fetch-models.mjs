@@ -1,0 +1,36 @@
+// Download the pinned buffalo_s models into web/public/models/ and verify SHA-256.
+// Owner: builder B. Usage: npm run models:fetch [-- --dir <path>]
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const C = JSON.parse(await readFile(join(root, "spec/constants.json"), "utf8"));
+const dirArg = process.argv.indexOf("--dir");
+const outDir = dirArg > 0 ? resolve(process.argv[dirArg + 1]) : join(root, "web/public/models");
+await mkdir(outDir, { recursive: true });
+
+const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
+
+for (const model of [C.face.detector, C.face.recognizer]) {
+  const target = join(outDir, model.file);
+  try {
+    if (sha256(await readFile(target)) === model.sha256) {
+      console.log(`ok      ${model.file}`);
+      continue;
+    }
+    console.warn(`corrupt ${model.file}; re-downloading`);
+  } catch {
+    /* missing */
+  }
+  const res = await fetch(model.url);
+  if (!res.ok) throw new Error(`${model.url}: HTTP ${res.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  const digest = sha256(buf);
+  if (digest !== model.sha256) throw new Error(`MODEL_DIGEST_MISMATCH ${model.file}: ${digest}`);
+  await writeFile(`${target}.part`, buf);
+  await rename(`${target}.part`, target);
+  console.log(`fetched ${model.file} (${buf.length} bytes)`);
+}
+await rm(join(outDir, ".keep"), { force: true });

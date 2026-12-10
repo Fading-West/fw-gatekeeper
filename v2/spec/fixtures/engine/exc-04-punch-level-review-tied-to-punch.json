@@ -1,0 +1,79 @@
+{
+  "rules": [
+    "R-EXC-04",
+    "R-EXC-CLOCK"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T07:00:00-06:00",
+      "clockTrust": "suspect"
+    }
+  ],
+  "steps": [
+    {
+      "now": "2026-12-09T08:00:00-06:00",
+      "review": [
+        {
+          "key": "2026-12-09:clock_suspect:w1:p:1",
+          "status": "reviewed"
+        }
+      ],
+      "expect": {
+        "exceptions": [
+          {
+            "key": "2026-12-09:clock_suspect:w1:p:1",
+            "type": "clock_suspect",
+            "severity": "warning",
+            "suggestion": {
+              "action": "review_only",
+              "why": "clock_review"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-12-09T16:00:00-06:00",
+      "punches": [
+        {
+          "ref": "p:2",
+          "type": "out",
+          "at": "2026-12-09T15:30:00-06:00"
+        },
+        {
+          "ref": "p:3",
+          "type": "in",
+          "at": "2026-12-09T15:40:00-06:00"
+        },
+        {
+          "ref": "p:4",
+          "type": "out",
+          "at": "2026-12-09T15:50:00-06:00"
+        }
+      ],
+      "expect": {
+        "exceptions": [
+          {
+            "key": "2026-12-09:clock_suspect:w1:p:1",
+            "type": "clock_suspect"
+          }
+        ],
+        "statuses": {
+          "2026-12-09:clock_suspect:w1:p:1": "reviewed"
+        }
+      }
+    }
+  ]
+}

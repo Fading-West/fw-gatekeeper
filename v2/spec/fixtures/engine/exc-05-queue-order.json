@@ -1,0 +1,53 @@
+{
+  "rules": [
+    "R-EXC-05"
+  ],
+  "timezone": "America/Chicago",
+  "kind": "order",
+  "rows": [
+    {
+      "key": "a",
+      "status": "reviewed",
+      "severity": "critical",
+      "firstSeenAt": "2026-12-09T06:00:00-06:00"
+    },
+    {
+      "key": "b",
+      "status": "open",
+      "severity": "warning",
+      "firstSeenAt": "2026-12-09T07:00:00-06:00"
+    },
+    {
+      "key": "c",
+      "status": "open",
+      "severity": "critical",
+      "firstSeenAt": "2026-12-09T09:00:00-06:00"
+    },
+    {
+      "key": "d",
+      "status": "open",
+      "severity": "critical",
+      "firstSeenAt": "2026-12-09T08:00:00-06:00"
+    },
+    {
+      "key": "e",
+      "status": "open",
+      "severity": "info",
+      "firstSeenAt": null
+    },
+    {
+      "key": "f",
+      "status": "ignored",
+      "severity": "warning",
+      "firstSeenAt": "2026-12-09T05:00:00-06:00"
+    }
+  ],
+  "expect": [
+    "d",
+    "c",
+    "b",
+    "e",
+    "a",
+    "f"
+  ]
+}

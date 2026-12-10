@@ -1,0 +1,203 @@
+// Workers, enrollment templates and biometric purge (CONTRACT 5.4, R-BIO-*, R-ENROLL-*). Owner: builder A.
+import { v } from "convex/values";
+import type { SaveTemplateResult, ShiftView, WorkerDetail, WorkerRow } from "../domain/api";
+import { C } from "../domain/constants";
+import { resolveSchedule } from "../domain/engine";
+import { daySpan, factoryDateOf } from "../domain/time";
+import type { ShiftInterval } from "../domain/types";
+import { consistencyGate, meanTemplate } from "../face/web/math";
+import type { Doc, Id } from "./_generated/dataModel";
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { activeSchedules, recomputeWorker } from "./engine";
+import { A, ALL, AS, audit, bumpRoster, fail, getSettings, memberActor, normalizeEmployeeId, requireDate, requireMember, requireText } from "./lib";
+
+export function workerRow(w: Doc<"workers">): WorkerRow {
+  return {
+    workerId: w._id, name: w.name, employeeId: w.employeeId, department: w.department, active: w.active,
+    enrolled: w.template !== null, needsReenroll: w.template !== null && w.template.modelVersion !== C.face.modelVersion,
+    templateUpdatedAt: w.template?.updatedAt ?? null, biometricsPurgedAt: w.biometricsPurgedAt,
+  };
+}
+
+export function shiftView(s: Doc<"shifts">): ShiftView {
+  return {
+    workerId: s.workerId, factoryDate: s.factoryDate, intervals: s.intervals as ShiftInterval[], openInAt: s.openInAt, hoursMs: s.hoursMs,
+    withheld: s.withheld, overnightFrom: s.overnightFrom, arrival: s.arrival, minutesLate: s.minutesLate,
+  };
+}
+
+async function getWorker(ctx: QueryCtx, id: Id<"workers">) {
+  const w = await ctx.db.get(id);
+  if (!w) fail("NOT_FOUND", "Worker not found.");
+  return w;
+}
+
+async function assertEmployeeIdFree(ctx: QueryCtx, employeeId: string | null, self?: Id<"workers">) {
+  if (!employeeId) return;
+  const other = await ctx.db.query("workers").withIndex("by_employee_id", (q) => q.eq("employeeId", employeeId)).first();
+  if (other && other._id !== self) fail("EMPLOYEE_ID_TAKEN", "Another worker already has this employee ID.");
+}
+
+/** Worker department/active changes recompute today and later dates that already have rows. */
+export async function recomputeWorkerForward(ctx: MutationCtx, workerId: Id<"workers">) {
+  const now = Date.now();
+  const today = factoryDateOf(now, (await getSettings(ctx)).timezone);
+  const later = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).gt("factoryDate", today)).take(100);
+  await recomputeWorker(ctx, workerId, [today, ...later.map((s) => s.factoryDate)], now);
+}
+
+export async function insertWorker(ctx: MutationCtx, a: { name: string; employeeId?: string | null; department: string }, joinedAt = Date.now()) {
+  const employeeId = normalizeEmployeeId(a.employeeId);
+  await assertEmployeeIdFree(ctx, employeeId);
+  const workerId = await ctx.db.insert("workers", {
+    name: requireText(a.name, "Name"), employeeId, department: a.department.trim(), active: true, joinedAt, deactivatedAt: null,
+    rosterSequence: await bumpRoster(ctx), template: null, biometricsPurgedAt: null, enrollRequestKey: null, legacyId: null,
+  });
+  // S4: store today's row now, so a closeout before the next cron tick sees the new worker.
+  await recomputeWorkerForward(ctx, workerId);
+  return workerId;
+}
+
+/** R-ENROLL-02/03 + CONTRACT 5.4 checks, then store the mean template. Shared by the dashboard and kiosk enrollment. */
+export async function storeTemplate(ctx: MutationCtx, worker: Doc<"workers">, a: {
+  modelVersion: string; embeddings: number[][]; consentAgeMs: number; via: "dashboard" | "kiosk";
+  consentBy: Id<"members">; kioskId: Id<"kiosks"> | null; enrollRequestKey?: string | null;
+}) {
+  if (!worker.active) fail("INVALID_ARGUMENT", "Reactivate this worker before enrolling a face.");
+  if (a.modelVersion !== C.face.modelVersion) fail("MODEL_VERSION_MISMATCH", "This face scan was made with a different model. Update the app and try again.");
+  if (!(a.consentAgeMs >= 0 && a.consentAgeMs <= C.enrollment.consentMaxAgeMs)) fail("CONSENT_STALE", "Consent is older than 10 minutes. Ask again and retake the photos.");
+  const n = a.embeddings.length;
+  if (n < C.enrollment.minGoodFrames || n > C.enrollment.maxEmbeddings) fail("INVALID_ARGUMENT", "Send 2 to 5 face scans.");
+  for (const e of a.embeddings) {
+    if (e.length !== C.face.recognizer.embeddingDim || !e.every(Number.isFinite)) fail("INVALID_ARGUMENT", "A face scan is not valid.");
+    const norm = Math.sqrt(e.reduce((s, x) => s + x * x, 0));
+    if (Math.abs(norm - 1) > 1e-2) fail("INVALID_ARGUMENT", "A face scan is not valid.");
+  }
+  const gate = consistencyGate(a.embeddings);
+  if (!gate.ok) fail("QUALITY_REJECTED", "The photos do not look like the same person. Retake them.", { keptIndexes: gate.kept, disagreeingPairs: gate.disagreeing });
+  const now = Date.now();
+  const template = Array.from(meanTemplate(gate.kept.map((i) => a.embeddings[i])));
+  const rosterSequence = await bumpRoster(ctx);
+  await ctx.db.patch(worker._id, {
+    template: { embedding: template, modelVersion: a.modelVersion, updatedAt: now, via: a.via, consentAt: now - a.consentAgeMs, consentBy: a.consentBy, kioskId: a.kioskId },
+    rosterSequence,
+    ...(a.enrollRequestKey ? { enrollRequestKey: a.enrollRequestKey } : {}),
+  });
+  await audit(ctx, {
+    actor: a.via === "kiosk" && a.kioskId ? { kind: "kiosk", id: a.kioskId } : { kind: "member", id: a.consentBy },
+    action: "workers.saveTemplate", targetTable: "workers", targetId: worker._id,
+    details: { via: a.via, consentBy: a.consentBy, kept: gate.kept, modelVersion: a.modelVersion },
+  });
+  return { workerId: worker._id, templateUpdatedAt: now, keptIndexes: gate.kept, rosterSequence };
+}
+
+export const list = query({
+  args: { includeInactive: v.optional(v.boolean()) },
+  handler: async (ctx, { includeInactive }): Promise<WorkerRow[]> => {
+    const m = await requireMember(ctx, includeInactive ? A : ALL);
+    const rows = includeInactive && m.role === "admin"
+      ? await ctx.db.query("workers").collect()
+      : await ctx.db.query("workers").withIndex("by_active", (q) => q.eq("active", true)).collect();
+    return rows.map(workerRow).sort((a, b) => a.name.localeCompare(b.name));
+  },
+});
+
+export const get = query({
+  args: { workerId: v.id("workers"), date: v.string() },
+  handler: async (ctx, { workerId, date }): Promise<WorkerDetail> => {
+    await requireMember(ctx, ALL);
+    requireDate(date);
+    const w = await getWorker(ctx, workerId);
+    const a = resolveSchedule(w.department, await activeSchedules(ctx), date);
+    return {
+      ...workerRow(w), joinedAt: w.joinedAt, deactivatedAt: w.deactivatedAt, consentAt: w.template?.consentAt ?? null,
+      enrolledVia: w.template?.via ?? null,
+      scheduleToday: a.kind === "unique" && a.schedule ? { scheduleId: a.schedule._id, name: a.schedule.name, start: a.schedule.start, end: a.schedule.end } : null,
+      assignmentToday: a.kind,
+    };
+  },
+});
+
+export const shifts = query({
+  args: { workerId: v.id("workers"), from: v.string(), to: v.string() },
+  handler: async (ctx, { workerId, from, to }): Promise<ShiftView[]> => {
+    await requireMember(ctx, ALL);
+    requireDate(from, "from");
+    requireDate(to, "to");
+    if (to < from || daySpan(from, to) > 31) fail("INVALID_ARGUMENT", "Choose a range of up to 31 days.");
+    const rows = await ctx.db.query("shifts")
+      .withIndex("by_worker_date", (q) => q.eq("workerId", workerId).gte("factoryDate", from).lte("factoryDate", to)).collect();
+    return rows.map(shiftView);
+  },
+});
+
+export const create = mutation({
+  args: { name: v.string(), employeeId: v.optional(v.string()), department: v.string() },
+  handler: async (ctx, a): Promise<{ workerId: Id<"workers"> }> => {
+    const actor = await requireMember(ctx, AS);
+    const workerId = await insertWorker(ctx, a);
+    await audit(ctx, { actor: memberActor(actor), action: "workers.create", targetTable: "workers", targetId: workerId, details: a });
+    return { workerId };
+  },
+});
+
+export const update = mutation({
+  args: { workerId: v.id("workers"), name: v.optional(v.string()), employeeId: v.optional(v.union(v.string(), v.null())), department: v.optional(v.string()) },
+  handler: async (ctx, a): Promise<null> => {
+    const actor = await requireMember(ctx, AS);
+    const w = await getWorker(ctx, a.workerId);
+    const employeeId = a.employeeId === undefined ? w.employeeId : normalizeEmployeeId(a.employeeId);
+    if (employeeId !== w.employeeId) await assertEmployeeIdFree(ctx, employeeId, w._id);
+    const next = {
+      name: a.name === undefined ? w.name : requireText(a.name, "Name"),
+      employeeId, department: a.department === undefined ? w.department : a.department.trim(),
+    };
+    await ctx.db.patch(w._id, { ...next, rosterSequence: await bumpRoster(ctx) });
+    if (next.department !== w.department) await recomputeWorkerForward(ctx, w._id);
+    await audit(ctx, {
+      actor: memberActor(actor), action: "workers.update", targetTable: "workers", targetId: w._id,
+      details: { before: { name: w.name, employeeId: w.employeeId, department: w.department }, after: next },
+    });
+    return null;
+  },
+});
+
+export const setActive = mutation({
+  args: { workerId: v.id("workers"), active: v.boolean() },
+  handler: async (ctx, { workerId, active }): Promise<null> => {
+    const actor = await requireMember(ctx, A);
+    const w = await getWorker(ctx, workerId);
+    if (w.active === active) return null;
+    await ctx.db.patch(w._id, { active, deactivatedAt: active ? null : Date.now(), rosterSequence: await bumpRoster(ctx) });
+    await recomputeWorkerForward(ctx, w._id);
+    await audit(ctx, { actor: memberActor(actor), action: active ? "workers.activate" : "workers.deactivate", targetTable: "workers", targetId: w._id });
+    return null;
+  },
+});
+
+export const saveTemplate = mutation({
+  args: { workerId: v.id("workers"), modelVersion: v.string(), embeddings: v.array(v.array(v.float64())), consentAgeMs: v.number() },
+  handler: async (ctx, a): Promise<SaveTemplateResult> => {
+    const actor = await requireMember(ctx, AS);
+    const w = await getWorker(ctx, a.workerId);
+    const r = await storeTemplate(ctx, w, { ...a, via: "dashboard", consentBy: actor._id, kioskId: null });
+    return { workerId: r.workerId, templateUpdatedAt: r.templateUpdatedAt, keptIndexes: r.keptIndexes };
+  },
+});
+
+export const purgeBiometrics = mutation({
+  args: { workerId: v.id("workers"), reason: v.string() },
+  handler: async (ctx, a): Promise<{ purgedAt: number }> => {
+    const actor = await requireMember(ctx, A);
+    const reason = requireText(a.reason, "Reason", C.corrections.reasonMaxLength);
+    const w = await getWorker(ctx, a.workerId);
+    const now = Date.now();
+    await ctx.db.patch(w._id, {
+      template: null, active: false, deactivatedAt: w.deactivatedAt ?? now, biometricsPurgedAt: now,
+      rosterSequence: await bumpRoster(ctx, true),
+    });
+    if (w.active) await recomputeWorkerForward(ctx, w._id);
+    await audit(ctx, { actor: memberActor(actor), action: "workers.purgeBiometrics", targetTable: "workers", targetId: w._id, reason });
+    return { purgedAt: now };
+  },
+});

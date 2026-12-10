@@ -1,0 +1,136 @@
+{
+  "rules": [
+    "R-ATT-05"
+  ],
+  "timezone": "America/Chicago",
+  "kind": "coverage",
+  "date": "2026-12-09",
+  "now": "2026-12-09T12:00:00-06:00",
+  "rows": [
+    {
+      "department": "Framing",
+      "scheduleId": "s1",
+      "scheduleName": "Day",
+      "start": "07:00",
+      "end": "15:30",
+      "arrival": "on_time",
+      "presence": "in"
+    },
+    {
+      "department": "framing ",
+      "scheduleId": "s1",
+      "scheduleName": "Day",
+      "start": "07:00",
+      "end": "15:30",
+      "arrival": "missing",
+      "presence": "none"
+    },
+    {
+      "department": "Paint",
+      "scheduleId": "s2",
+      "scheduleName": "Early",
+      "start": "05:00",
+      "end": "11:00",
+      "arrival": "on_time",
+      "presence": "out"
+    },
+    {
+      "department": "Weld",
+      "scheduleId": "s3",
+      "scheduleName": "Day",
+      "start": "07:00",
+      "end": "15:30",
+      "arrival": "late",
+      "presence": "out"
+    },
+    {
+      "department": "Ship",
+      "scheduleId": "s4",
+      "scheduleName": "Late",
+      "start": "14:00",
+      "end": "22:00",
+      "arrival": "not_yet_due",
+      "presence": "none"
+    },
+    {
+      "department": "Ship",
+      "scheduleId": "s1",
+      "scheduleName": "Day",
+      "start": "07:00",
+      "end": "15:30",
+      "arrival": "on_time",
+      "presence": "in"
+    },
+    {
+      "department": "Yard",
+      "scheduleId": "s1",
+      "scheduleName": "Day",
+      "start": "07:00",
+      "end": "15:30",
+      "arrival": "unscheduled",
+      "presence": "in"
+    }
+  ],
+  "expect": [
+    {
+      "department": "Framing",
+      "scheduleName": "Day",
+      "scheduledStart": "07:00",
+      "scheduledEnd": "15:30",
+      "expected": 2,
+      "present": 1,
+      "late": 0,
+      "missing": 1,
+      "notYetDue": 0,
+      "status": "short"
+    },
+    {
+      "department": "Weld",
+      "scheduleName": "Day",
+      "scheduledStart": "07:00",
+      "scheduledEnd": "15:30",
+      "expected": 1,
+      "present": 0,
+      "late": 1,
+      "missing": 0,
+      "notYetDue": 0,
+      "status": "critical"
+    },
+    {
+      "department": "Paint",
+      "scheduleName": "Early",
+      "scheduledStart": "05:00",
+      "scheduledEnd": "11:00",
+      "expected": 1,
+      "present": 0,
+      "late": 0,
+      "missing": 0,
+      "notYetDue": 0,
+      "status": "covered"
+    },
+    {
+      "department": "Ship",
+      "scheduleName": "Late",
+      "scheduledStart": "14:00",
+      "scheduledEnd": "22:00",
+      "expected": 1,
+      "present": 0,
+      "late": 0,
+      "missing": 0,
+      "notYetDue": 1,
+      "status": "not_yet_due"
+    },
+    {
+      "department": "Ship",
+      "scheduleName": "Day",
+      "scheduledStart": "07:00",
+      "scheduledEnd": "15:30",
+      "expected": 1,
+      "present": 1,
+      "late": 0,
+      "missing": 0,
+      "notYetDue": 0,
+      "status": "covered"
+    }
+  ]
+}

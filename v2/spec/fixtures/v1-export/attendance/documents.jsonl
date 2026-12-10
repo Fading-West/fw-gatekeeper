@@ -1,0 +1,9 @@
+{"_id": "a1", "_creationTime": 1796734805000, "workerId": "w_ana", "eventType": "clock_in", "kioskId": "pi-main", "timestamp": "2026-12-08T13:00:00.000Z", "synced": true, "confidence": 0.71, "idempotencyKey": "x1"}
+{"_id": "a2", "_creationTime": 1796765405000, "workerId": "w_ana", "eventType": "clock_out", "kioskId": "Back Door", "timestamp": "2026-12-08T15:30:00", "synced": true, "confidence": 0.68}
+{"_id": "a3", "_creationTime": 1796735105000, "workerId": "w_ben", "eventType": "clock_in", "kioskId": "k_main", "timestamp": "2026-12-08T07:05:00-06:00", "synced": true, "confidence": 1.0, "note": "manual_clock"}
+{"_id": "a4", "_creationTime": 1772958605000, "workerId": "w_ben", "eventType": "clock_out", "kioskId": "k_back", "timestamp": "2026-03-08T02:30:00", "synced": true, "confidence": 0.7}
+{"_id": "a5", "_creationTime": 1793514605000, "workerId": "w_ben", "eventType": "clock_in", "kioskId": "k_main", "timestamp": "2026-11-01T01:30:00", "synced": true, "confidence": 0.7}
+{"_id": "a6", "_creationTime": 1796734805000, "workerId": "w_ghost", "eventType": "clock_in", "kioskId": "k_main", "timestamp": "2026-12-08T13:00:00.000Z", "synced": true, "confidence": 0.7}
+{"_id": "a7", "_creationTime": 1796821325000, "workerId": "w_ana", "eventType": "clock_in", "kioskId": "k_main", "timestamp": "2026-12-09T13:02:00Z", "synced": true, "confidence": 0.66}
+{"_id": "a8", "_creationTime": 1796821205000, "workerId": "w_ana", "eventType": "clock_in", "kioskId": "k_main", "timestamp": "2026-12-09T13:00:00Z", "synced": true, "confidence": 0.73}
+{"_id": "a9", "_creationTime": 1796765465000, "workerId": "w_ben", "eventType": "clock_out", "kioskId": "k_back", "timestamp": "2026-12-08T15:31:00Z", "synced": true, "confidence": 0.7}

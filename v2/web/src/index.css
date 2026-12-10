@@ -1,0 +1,38 @@
+@import "tailwindcss";
+
+/* Shift-board palette: steel paper, slate ink, blueprint blue for actions.
+   Red / amber / green only ever mean critical / warning / in-or-ok. */
+@theme {
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --color-paper: #eef1f4;
+  --color-surface: #ffffff;
+  --color-ink: #1b2633;
+  --color-muted: #5a6677;
+  --color-line: #d5dbe3;
+  --color-action: #1f4f8a;
+  --color-action-strong: #163b69;
+  --color-crit: #b42318;
+  --color-crit-bg: #fdecea;
+  --color-warn: #8f4205;
+  --color-warn-bg: #fdf1d6;
+  --color-ok: #0b6b43;
+  --color-ok-bg: #e2f3ea;
+  --color-info-bg: #eceff3;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-paper font-sans text-ink antialiased;
+    font-variant-numeric: tabular-nums;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-action);
+    outline-offset: 2px;
+  }
+  a {
+    color: inherit;
+  }
+}

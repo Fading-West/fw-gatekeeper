@@ -1,0 +1,18 @@
+node_modules/
+dist/
+.env.local
+.env*.local
+.convex/
+*.tsbuildinfo
+# model files are fetched and SHA-verified, never committed
+web/public/models/
+models/
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# local kiosk data and eval samples (biometric data never enters git)
+kiosk/data/
+eval/samples/
+eval/out/
