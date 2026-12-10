@@ -38,6 +38,7 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
       - name: Face pipeline (fwg_face)
         working-directory: v2/face/python
         run: uv run --frozen --python 3.11 pytest -q
