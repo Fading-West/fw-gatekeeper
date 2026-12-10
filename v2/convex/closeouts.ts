@@ -57,6 +57,7 @@ export async function currentEvidence(ctx: QueryCtx, date: string, state?: Await
 /**
  * S4: a row of an active worker computed at or before a scheduled start/end that has since passed is stale
  * until the engine cron reaches it (today and yesterday only; older days were refreshed while they were recent).
+ * S9: a row with an open clock-in is stale once its scheduled end passed, even for an inactive worker.
  */
 async function hasStaleRows(ctx: QueryCtx, date: string, shifts: Doc<"shifts">[], now: number): Promise<boolean> {
   const { timezone } = await getSettings(ctx);
@@ -64,11 +65,12 @@ async function hasStaleRows(ctx: QueryCtx, date: string, shifts: Doc<"shifts">[]
   for (const s of shifts) {
     const sch = s.assignment !== "unique" ? null : s.scheduleCandidates?.[0] ?? (s.scheduleId && await ctx.db.get(s.scheduleId));
     if (!sch) continue;
-    const passed = [sch.start, sch.end].some((time) => {
+    const passed = (time: string) => {
       const at = wallTimeToInstant(date, time, timezone);
       return s.computedAt <= at && at < now;
-    });
-    if (passed && (await ctx.db.get(s.workerId))?.active) return true;
+    };
+    if (s.openInAt !== null && passed(sch.end)) return true;
+    if ([sch.start, sch.end].some(passed) && (await ctx.db.get(s.workerId))?.active) return true;
   }
   return false;
 }

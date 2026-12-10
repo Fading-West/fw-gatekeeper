@@ -126,14 +126,26 @@ export const recomputeBatch = internalMutation({
   },
 });
 
-/** Cron (every engine.recomputeCronMinutes): today and yesterday for every active worker (R-EXC-02). */
+/**
+ * Cron (every engine.recomputeCronMinutes): today and yesterday for every active worker (R-EXC-02), plus inactive
+ * workers still clocked in on those dates, so they get missing_clock_out after the scheduled end (S9).
+ */
 export const tick = internalMutation({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
     const { timezone } = await getSettings(ctx);
-    const today = factoryDateOf(Date.now(), timezone);
-    await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates: [addDays(today, -1), today], cursor: null });
+    const now = Date.now();
+    const today = factoryDateOf(now, timezone);
+    const dates = [addDays(today, -1), today];
+    await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates, cursor: null });
+    const open = new Set<Id<"workers">>();
+    for (const date of dates) {
+      for (const s of await ctx.db.query("shifts").withIndex("by_date", (q) => q.eq("factoryDate", date)).collect()) {
+        if (s.openInAt !== null) open.add(s.workerId);
+      }
+    }
+    for (const workerId of open) if ((await ctx.db.get(workerId))?.active === false) await recomputeWorker(ctx, workerId, dates, now);
     return null;
   },
 });

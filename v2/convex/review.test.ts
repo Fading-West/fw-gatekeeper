@@ -180,6 +180,26 @@ describe("closeout (R-CLOSE-*)", () => {
     }), "INVALID_ARGUMENT");
   });
 
+  test("a worker deactivated while clocked in gets missing_clock_out after the end and blocks closeout until then (S9)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T13:00:00Z"); // 07:00
+    await addSchedule(t, { start: "07:00", end: "15:30" });
+    const workerId = await addWorker(t);
+    await w.punch(workerId, "in", "2026-12-09T13:00:00Z");
+    vi.setSystemTime(at("2026-12-09T16:00:00Z")); // 10:00
+    await w.admin.as.mutation(api.workers.setActive, { workerId, active: false });
+    vi.setSystemTime(at("2026-12-09T22:00:00Z")); // 16:00, after the 15:30 end; no cron tick yet
+    const complete = async () => {
+      const view = await w.sup.as.query(api.closeouts.get, { date: D });
+      return w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: view.revision, action: "complete" });
+    };
+    await expectCode(complete(), "INVALID_ARGUMENT");
+    await t.mutation(internal.engine.tick, {});
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect((await listFor(t, w.sup.as)).filter((e) => e.workerId === workerId).map((e) => e.type)).toEqual(["missing_clock_out"]);
+    await expectCode(complete(), "CLOSEOUT_ACK_REQUIRED");
+  });
+
   test("an overnight next-day clock-out correction changes the signed evidence (R-CLOSE-06/07, R-CORR-07)", async () => {
     const t = setup();
     const w = await world(t, "2026-12-10T14:00:00Z"); // Dec 10, 08:00 factory time
