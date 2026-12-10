@@ -85,6 +85,8 @@ export const signedEvidence = v.object({
 
 export default defineSchema({
   ...authTables,
+  // Builder A: index for the session-expiry cron (R-AUTH-03); shape unchanged.
+  authSessions: authTables.authSessions.index("by_expirationTime", ["expirationTime"]),
 
   // ------------------------------------------------------------ accounts & settings
   members: defineTable({

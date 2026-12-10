@@ -1,0 +1,36 @@
+{
+  "rules": [
+    "R-ATT-03",
+    "R-EXC-LA"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-03-08",
+  "now": "2026-03-08T09:00:00-05:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "start": "02:30",
+      "end": "10:00"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-03-08T03:01:00-05:00"
+    }
+  ],
+  "expect": {
+    "shift": {
+      "arrival": "late",
+      "minutesLate": 1
+    },
+    "exceptions": [
+      {
+        "key": "2026-03-08:late_arrival:w1",
+        "type": "late_arrival",
+        "severity": "warning"
+      }
+    ]
+  }
+}

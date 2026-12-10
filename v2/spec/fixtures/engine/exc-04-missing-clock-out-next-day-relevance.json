@@ -1,0 +1,94 @@
+{
+  "rules": [
+    "R-EXC-04",
+    "R-EXC-MCO-03"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "schedules": [
+    {
+      "_id": "s1",
+      "start": "17:00",
+      "end": "23:00"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T17:00:00-06:00"
+    }
+  ],
+  "steps": [
+    {
+      "now": "2026-12-09T23:30:00-06:00",
+      "review": [
+        {
+          "key": "2026-12-09:missing_clock_out:w1",
+          "status": "reviewed"
+        }
+      ],
+      "expect": {
+        "exceptions": [
+          {
+            "key": "2026-12-09:missing_clock_out:w1",
+            "type": "missing_clock_out",
+            "suggestion": {
+              "action": "review_only",
+              "why": "may_be_in_progress"
+            }
+          }
+        ],
+        "statuses": {
+          "2026-12-09:missing_clock_out:w1": "reviewed"
+        }
+      }
+    },
+    {
+      "now": "2026-12-10T11:00:00-06:00",
+      "punches": [
+        {
+          "ref": "p:2",
+          "type": "in",
+          "at": "2026-12-10T10:00:00-06:00"
+        }
+      ],
+      "expect": {
+        "exceptions": [
+          {
+            "key": "2026-12-09:missing_clock_out:w1",
+            "type": "missing_clock_out",
+            "suggestion": {
+              "action": "add_out",
+              "at": "2026-12-09T23:00:00-06:00"
+            }
+          }
+        ],
+        "statuses": {
+          "2026-12-09:missing_clock_out:w1": "reviewed"
+        }
+      }
+    },
+    {
+      "now": "2026-12-10T11:00:00-06:00",
+      "punches": [
+        {
+          "ref": "p:3",
+          "type": "in",
+          "at": "2026-12-10T07:00:00-06:00"
+        }
+      ],
+      "expect": {
+        "exceptions": [
+          {
+            "key": "2026-12-09:missing_clock_out:w1",
+            "type": "missing_clock_out"
+          }
+        ],
+        "statuses": {
+          "2026-12-09:missing_clock_out:w1": "open"
+        }
+      }
+    }
+  ]
+}

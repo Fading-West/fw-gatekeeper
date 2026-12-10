@@ -1,0 +1,88 @@
+import { createHash } from "node:crypto";
+import { describe, expect, test } from "vitest";
+import { canonicalJson, hashPin, isValidPin, pbkdf2Pin, sha256HexSync, verifyPin } from "./digest";
+import { judgePunchTime, kioskState } from "./kiosk";
+import { addDays, factoryDateOf, wallTimeToInstant, weekday } from "./time";
+import { C } from "./constants";
+
+const iso = (ms: number) => new Date(ms).toISOString();
+
+describe("time (R-TIME-*)", () => {
+  test("factory dates and day arithmetic", () => {
+    expect(factoryDateOf(Date.parse("2026-12-10T05:59:59Z"), "America/Chicago")).toBe("2026-12-09");
+    expect(factoryDateOf(Date.parse("2026-12-10T06:00:00Z"), "America/Chicago")).toBe("2026-12-10");
+    expect(addDays("2026-02-28", 1)).toBe("2026-03-01");
+    expect(addDays("2026-01-01", -1)).toBe("2025-12-31");
+    expect(weekday("2026-12-09")).toBe(3);
+  });
+  test("wall time to instant: normal, fall-back first occurrence, spring-forward jump", () => {
+    expect(iso(wallTimeToInstant("2026-12-09", "07:00", "America/Chicago"))).toBe("2026-12-09T13:00:00.000Z");
+    expect(iso(wallTimeToInstant("2026-11-01", "01:30", "America/Chicago"))).toBe("2026-11-01T06:30:00.000Z");
+    expect(iso(wallTimeToInstant("2026-03-08", "02:30", "America/Chicago"))).toBe("2026-03-08T08:00:00.000Z");
+    expect(iso(wallTimeToInstant("2026-03-08", "03:00", "America/Chicago"))).toBe("2026-03-08T08:00:00.000Z");
+    expect(iso(wallTimeToInstant("2026-03-29", "02:15", "Europe/Berlin"))).toBe("2026-03-29T01:00:00.000Z");
+    expect(iso(wallTimeToInstant("2026-06-01", "00:00", "UTC"))).toBe("2026-06-01T00:00:00.000Z");
+  });
+});
+
+describe("digests", () => {
+  test("sha256HexSync matches node:crypto", () => {
+    for (const text of ["", "abc", "héllo ✓", "x".repeat(1000), canonicalJson({ b: [1, { d: null, c: "é" }], a: 1 })]) {
+      expect(sha256HexSync(text)).toBe(createHash("sha256").update(text, "utf8").digest("hex"));
+    }
+    expect(sha256HexSync("héllo ✓")).toBe("5657cdef8a85a584e0e961e6f8247cf5d3f8ed21496ed6fdbcfd43a761e94245");
+  });
+  test("canonical JSON sorts keys and drops undefined", () => {
+    expect(canonicalJson({ b: 1, a: { d: undefined, c: [2, null] } })).toBe('{"a":{"c":[2,null]},"b":1}');
+  });
+});
+
+describe("PIN hashing (CONTRACT 6.7)", () => {
+  test("PBKDF2-HMAC-SHA256 RFC vectors", async () => {
+    const salt = new TextEncoder().encode("salt");
+    const hex = (b64: string) => Buffer.from(b64, "base64").toString("hex");
+    expect(hex(await pbkdf2Pin("password", salt, 1))).toBe("120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
+    expect(hex(await pbkdf2Pin("password", salt, 4096))).toBe("c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a");
+  });
+  test("known answer with the contract parameters (computed with Python hashlib.pbkdf2_hmac)", async () => {
+    const salt = Uint8Array.from({ length: 16 }, (_, i) => i);
+    const h = await hashPin("482913", salt);
+    expect(h).toEqual({
+      algorithm: "pbkdf2-sha256", iterations: C.pin.iterations,
+      salt: "AAECAwQFBgcICQoLDA0ODw==", hash: "Cqbd35S4VPlQeWZE59xv6HpcNyCbfQnHtjgTgXrnuT8=",
+    });
+    expect(await verifyPin("482913", h)).toBe(true);
+    expect(await verifyPin("482914", h)).toBe(false);
+  });
+  test("PIN format", () => {
+    expect(isValidPin("123456")).toBe(true);
+    expect(isValidPin("12345678")).toBe(true);
+    expect(isValidPin("12345")).toBe(false);
+    expect(isValidPin("123456789")).toBe(false);
+    expect(isValidPin("12345a")).toBe(false);
+  });
+});
+
+describe("kiosk clocks and health (R-CLOCK-*, R-KIOSK-*)", () => {
+  const now = Date.parse("2026-12-09T12:00:00Z");
+  test("punch time verdicts", () => {
+    expect(judgePunchTime(now - 1000, now, 0, true)).toEqual({ ok: true, clockTrust: "ok" });
+    expect(judgePunchTime(now - 1000, now, 0, false)).toEqual({ ok: true, clockTrust: "suspect" });
+    expect(judgePunchTime(now, now, C.clock.maxSkewMs + 1, true)).toEqual({ ok: true, clockTrust: "suspect" });
+    expect(judgePunchTime(now + C.clock.maxFutureMs + 1, now, 0, true)).toEqual({ ok: true, clockTrust: "suspect" });
+    expect(judgePunchTime(now - C.clock.staleEvidenceMs - 1, now, 0, true)).toEqual({ ok: true, clockTrust: "suspect" });
+    expect(judgePunchTime(now + C.clock.rejectFutureMs + 1, now, 0, true)).toEqual({ ok: false });
+    expect(judgePunchTime(C.clock.minPlausibleEpochMs - 1, now, 0, true)).toEqual({ ok: false });
+  });
+  test("status and warnings", () => {
+    const health = { cameraOk: true, modelOk: true, livenessAvailable: false, queuedPunches: 0, degraded: [] };
+    const k = { lastSeenAt: now, health, clock: { offsetMs: 0 }, settings: { livenessRequired: false } };
+    expect(kioskState(k, now)).toEqual({ status: "online", warnings: [] });
+    expect(kioskState({ ...k, lastSeenAt: null, health: null, clock: null }, now)).toEqual({ status: "never", warnings: ["never"] });
+    expect(kioskState(k, now + C.kioskHealth.onlineMs + 1).status).toBe("stale");
+    expect(kioskState(k, now + C.kioskHealth.staleMs + 1).status).toBe("offline");
+    expect(kioskState({ ...k, settings: { livenessRequired: true } }, now).warnings).toEqual(["device_fault"]);
+    expect(kioskState({ ...k, health: { ...health, queuedPunches: 2 }, clock: { offsetMs: -C.clock.maxSkewMs - 1 } }, now).warnings)
+      .toEqual(["queued_punches", "clock_skew"]);
+  });
+});

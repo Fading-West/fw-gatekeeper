@@ -1,0 +1,26 @@
+{
+  "rules": [
+    "R-ROSTER-01"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T12:00:00-06:00",
+  "worker": {
+    "joinedAt": "2026-12-09T09:00:00-06:00"
+  },
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    }
+  ],
+  "punches": [],
+  "expect": {
+    "shift": {
+      "arrival": "no_arrival_checks"
+    },
+    "exceptions": []
+  }
+}

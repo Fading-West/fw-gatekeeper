@@ -1,0 +1,81 @@
+{
+  "rules": [
+    "R-ATT-02",
+    "R-EXC-MA",
+    "R-EXC-02",
+    "R-EXC-03",
+    "R-EXC-LA"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    }
+  ],
+  "punches": [],
+  "steps": [
+    {
+      "now": "2026-12-09T07:00:00-06:00",
+      "expect": {
+        "shift": {
+          "arrival": "not_yet_due"
+        },
+        "exceptions": []
+      }
+    },
+    {
+      "now": "2026-12-09T07:00:01-06:00",
+      "expect": {
+        "shift": {
+          "arrival": "missing"
+        },
+        "exceptions": [
+          {
+            "key": "2026-12-09:missing_arrival:w1",
+            "type": "missing_arrival",
+            "severity": "critical",
+            "suggestion": {
+              "action": "add_in",
+              "at": "2026-12-09T07:00:00-06:00"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-12-09T07:30:00-06:00",
+      "punches": [
+        {
+          "ref": "p:1",
+          "type": "in",
+          "at": "2026-12-09T07:20:00-06:00"
+        }
+      ],
+      "expect": {
+        "shift": {
+          "arrival": "late",
+          "minutesLate": 20
+        },
+        "exceptions": [
+          {
+            "key": "2026-12-09:late_arrival:w1",
+            "type": "late_arrival",
+            "severity": "warning",
+            "suggestion": {
+              "action": "review_only",
+              "why": "late_arrival_evidence"
+            }
+          }
+        ],
+        "statuses": {
+          "2026-12-09:missing_arrival:w1": "cleared",
+          "2026-12-09:late_arrival:w1": "open"
+        }
+      }
+    }
+  ]
+}

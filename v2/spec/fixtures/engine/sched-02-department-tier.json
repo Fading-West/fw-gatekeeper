@@ -1,0 +1,58 @@
+{
+  "rules": [
+    "R-SCHED-02",
+    "R-SCHED-03"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T23:00:00-06:00",
+  "worker": {
+    "department": "  FRAMING "
+  },
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    },
+    {
+      "_id": "s2",
+      "start": "06:00",
+      "end": "14:30",
+      "department": "Framing",
+      "days": [
+        3
+      ]
+    },
+    {
+      "_id": "s3",
+      "start": "05:00",
+      "end": "13:30",
+      "department": "framing",
+      "days": [
+        4
+      ]
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T06:00:00-06:00"
+    },
+    {
+      "ref": "p:2",
+      "type": "out",
+      "at": "2026-12-09T14:30:00-06:00"
+    }
+  ],
+  "expect": {
+    "shift": {
+      "assignment": "unique",
+      "scheduleId": "s2",
+      "arrival": "on_time"
+    },
+    "exceptions": []
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "rules": [
+    "R-ATT-04",
+    "R-EXC-MCO-01",
+    "R-EXC-MCO-04"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T21:01:00-06:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T05:00:00-06:00"
+    }
+  ],
+  "expect": {
+    "shift": {
+      "presence": "out",
+      "arrival": "on_time"
+    },
+    "exceptions": [
+      {
+        "key": "2026-12-09:missing_clock_out:w1",
+        "type": "missing_clock_out",
+        "severity": "warning",
+        "suggestion": {
+          "action": "add_out",
+          "at": "2026-12-09T15:30:00-06:00"
+        }
+      }
+    ]
+  }
+}

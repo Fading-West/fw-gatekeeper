@@ -1,0 +1,123 @@
+{
+  "rules": [
+    "R-EXC-RECOG"
+  ],
+  "timezone": "America/Chicago",
+  "kind": "attempt",
+  "cases": [
+    {
+      "name": "accepted at the low-margin limit",
+      "attempt": {
+        "_id": "a1",
+        "kioskId": "k1",
+        "factoryDate": "2026-12-09",
+        "occurredAt": "2026-12-09T07:00:00-06:00",
+        "candidateWorkerId": "w1",
+        "bestScore": 0.6,
+        "secondScore": 0.52,
+        "threshold": 0.45,
+        "modelVersion": "m",
+        "decision": "accepted",
+        "margin": 0.08
+      },
+      "expect": {
+        "key": "2026-12-09:recognition_review:a1",
+        "type": "recognition_review",
+        "severity": "warning",
+        "suggestion": {
+          "action": "review_only",
+          "why": "recognition_review"
+        },
+        "kioskId": "k1"
+      }
+    },
+    {
+      "name": "accepted above the limit",
+      "attempt": {
+        "_id": "a1",
+        "kioskId": "k1",
+        "factoryDate": "2026-12-09",
+        "occurredAt": "2026-12-09T07:00:00-06:00",
+        "candidateWorkerId": "w1",
+        "bestScore": 0.6,
+        "secondScore": 0.52,
+        "threshold": 0.45,
+        "modelVersion": "m",
+        "decision": "accepted",
+        "margin": 0.09
+      },
+      "expect": null
+    },
+    {
+      "name": "accepted single enrolled worker (no margin)",
+      "attempt": {
+        "_id": "a1",
+        "kioskId": "k1",
+        "factoryDate": "2026-12-09",
+        "occurredAt": "2026-12-09T07:00:00-06:00",
+        "candidateWorkerId": "w1",
+        "bestScore": 0.6,
+        "secondScore": 0.52,
+        "threshold": 0.45,
+        "modelVersion": "m",
+        "decision": "accepted",
+        "margin": null
+      },
+      "expect": null
+    },
+    {
+      "name": "near miss",
+      "attempt": {
+        "_id": "a1",
+        "kioskId": "k1",
+        "factoryDate": "2026-12-09",
+        "occurredAt": "2026-12-09T07:00:00-06:00",
+        "candidateWorkerId": "w1",
+        "bestScore": 0.6,
+        "secondScore": 0.52,
+        "threshold": 0.45,
+        "modelVersion": "m",
+        "decision": "near_miss",
+        "margin": 0.2
+      },
+      "expect": {
+        "type": "recognition_review",
+        "severity": "warning"
+      }
+    },
+    {
+      "name": "unknown face is statistics only",
+      "attempt": {
+        "_id": "a1",
+        "kioskId": "k1",
+        "factoryDate": "2026-12-09",
+        "occurredAt": "2026-12-09T07:00:00-06:00",
+        "candidateWorkerId": "w1",
+        "bestScore": 0.6,
+        "secondScore": 0.52,
+        "threshold": 0.45,
+        "modelVersion": "m",
+        "decision": "rejected_unknown",
+        "margin": 0.01
+      },
+      "expect": null
+    },
+    {
+      "name": "ambiguous is statistics only",
+      "attempt": {
+        "_id": "a1",
+        "kioskId": "k1",
+        "factoryDate": "2026-12-09",
+        "occurredAt": "2026-12-09T07:00:00-06:00",
+        "candidateWorkerId": "w1",
+        "bestScore": 0.6,
+        "secondScore": 0.52,
+        "threshold": 0.45,
+        "modelVersion": "m",
+        "decision": "rejected_ambiguous",
+        "margin": 0.01
+      },
+      "expect": null
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "rules": [
+    "R-HOURS-04",
+    "R-HOURS-02",
+    "R-HOURS-03"
+  ],
+  "timezone": "America/Chicago",
+  "kind": "csv",
+  "rows": [
+    {
+      "factoryDate": "2026-12-09",
+      "workerId": "w1",
+      "employeeId": "E1",
+      "name": "Ana Ruiz",
+      "department": "Framing",
+      "firstInAt": "2026-12-09T07:00:00-06:00",
+      "lastOutAt": "2026-12-09T15:30:00-06:00",
+      "hoursMs": 30600000,
+      "withheld": [],
+      "overnightFrom": null
+    },
+    {
+      "factoryDate": "2026-12-09",
+      "workerId": "w2",
+      "employeeId": null,
+      "name": "=HYPERLINK(\"x\")",
+      "department": "+Paint, Line 2",
+      "firstInAt": "2026-12-09T07:00:00-06:00",
+      "lastOutAt": null,
+      "hoursMs": null,
+      "withheld": [
+        "unclosed_in"
+      ],
+      "overnightFrom": null
+    },
+    {
+      "factoryDate": "2026-12-10",
+      "workerId": "w3",
+      "employeeId": "-7",
+      "name": "Night Owl",
+      "department": "@Shop",
+      "firstInAt": null,
+      "lastOutAt": "2026-12-10T06:00:00-06:00",
+      "hoursMs": 0,
+      "withheld": [],
+      "overnightFrom": "2026-12-09"
+    }
+  ],
+  "expect": [
+    "Date,Employee ID,Name,Department,First in,Last out,Hours,Note",
+    "2026-12-09,E1,Ana Ruiz,Framing,07:00,15:30,8.50,",
+    "2026-12-09,,\"'=HYPERLINK(\"\"x\"\")\",\"'+Paint, Line 2\",07:00,,,needs review: clock-in without clock-out; hours withheld",
+    "2026-12-10,'-7,Night Owl,'@Shop,,06:00,0.00,overnight shift hours counted on 2026-12-09"
+  ]
+}

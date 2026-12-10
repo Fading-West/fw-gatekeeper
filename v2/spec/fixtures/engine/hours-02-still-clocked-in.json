@@ -1,0 +1,37 @@
+{
+  "rules": [
+    "R-HOURS-02",
+    "R-ATT-04"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T12:00:00-06:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T06:55:00-06:00"
+    }
+  ],
+  "expect": {
+    "shift": {
+      "hoursMs": null,
+      "withheld": [
+        "unclosed_in"
+      ],
+      "openInRef": "p:1",
+      "openInAt": "2026-12-09T06:55:00-06:00",
+      "presence": "in",
+      "arrival": "on_time"
+    },
+    "exceptions": []
+  }
+}

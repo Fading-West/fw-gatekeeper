@@ -1,0 +1,24 @@
+{
+  "rules": [
+    "R-ATT-01"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T06:59:00-06:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    }
+  ],
+  "punches": [],
+  "expect": {
+    "shift": {
+      "arrival": "not_yet_due",
+      "presence": "none"
+    },
+    "exceptions": []
+  }
+}

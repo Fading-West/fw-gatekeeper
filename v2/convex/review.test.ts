@@ -1,0 +1,202 @@
+// Stored exceptions, corrections and closeout through the real functions (R-EXC-01..05, R-CORR-*, R-CLOSE-*, R-SCHED-04).
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { C } from "../domain/constants";
+import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { addKiosk, addMember, addSchedule, addWorker, expectCode, kioskFetch, punchRow, setup, type T } from "./test.helpers";
+
+const D = "2026-12-09";
+const at = (iso: string) => Date.parse(iso);
+const HEALTH = {
+  cameraOk: true, modelOk: true, livenessAvailable: false, rosterSize: 1, queuedPunches: 0, queuedAttempts: 0, quarantinedPunches: 0,
+  lastScanAt: null, degraded: [], softwareVersion: "2.0.0", modelVersion: C.face.modelVersion,
+};
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => vi.useRealTimers());
+
+async function world(t: T, now: string) {
+  vi.setSystemTime(at(now));
+  const admin = await addMember(t, "admin");
+  const sup = await addMember(t, "supervisor");
+  const k = await addKiosk(t);
+  const post = kioskFetch(t, k.token);
+  await post("/heartbeat", { ntpSynced: true, health: HEALTH });
+  const punch = async (workerId: Id<"workers">, type: "in" | "out", iso: string) => {
+    const r = await kioskFetch(t, k.token, Date.now())("/punches", { punches: [punchRow(workerId, type, at(iso))] });
+    return r.body.results[0].punchId as Id<"punches">;
+  };
+  return { admin, sup, post, punch, kioskId: k.kioskId };
+}
+
+const listFor = (t: T, as: Awaited<ReturnType<typeof addMember>>["as"], date = D) => as.query(api.exceptions.list, { date, status: "all" });
+
+describe("stable exception ids (R-EXC-01/04)", () => {
+  test("a review survives an unrelated punch and reopens on a relevant one", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T14:00:00Z"); // 08:00 factory time
+    await addSchedule(t, { start: "07:00", end: "15:30" });
+    const workerId = await addWorker(t, { name: "Ana" });
+    await w.punch(workerId, "in", "2026-12-09T13:10:00Z"); // 07:10, 10 min late
+    const [late] = await listFor(t, w.sup.as);
+    expect(late).toMatchObject({ type: "late_arrival", severity: "warning", status: "open", workerName: "Ana", facts: { minutesLate: 10 } });
+    await w.sup.as.mutation(api.exceptions.setStatus, { exceptionId: late.exceptionId, evidenceKey: late.evidenceKey, status: "reviewed", note: "bus was late" });
+
+    vi.setSystemTime(at("2026-12-09T14:30:00Z"));
+    await w.punch(workerId, "out", "2026-12-09T14:20:00Z"); // unrelated to arrival
+    const after = await listFor(t, w.sup.as);
+    expect(after).toEqual([expect.objectContaining({ exceptionId: late.exceptionId, status: "reviewed", reviewNote: "bus was late", evidenceKey: late.evidenceKey })]);
+    expect(after[0].reviewedByName).toBeTruthy();
+
+    await w.punch(workerId, "in", "2026-12-09T14:25:00Z"); // another clock-in: arrival evidence changed
+    const reopened = (await listFor(t, w.sup.as)).find((e) => e.type === "late_arrival")!;
+    expect(reopened).toMatchObject({ exceptionId: late.exceptionId, status: "open", reviewNote: null });
+    await expectCode(w.sup.as.mutation(api.exceptions.setStatus, { exceptionId: late.exceptionId, evidenceKey: late.evidenceKey, status: "ignored" }), "EXCEPTION_CHANGED");
+    await expectCode(w.sup.as.mutation(api.exceptions.setStatus, { exceptionId: late.exceptionId, evidenceKey: reopened.evidenceKey, status: "ignored" }), "ok");
+    const detail = await w.sup.as.query(api.exceptions.get, { exceptionId: late.exceptionId });
+    expect(detail.punches.map((p) => p.type)).toEqual(["in", "out", "in"]);
+    expect(detail.shift).toMatchObject({ arrival: "late", minutesLate: 10 });
+    expect((await w.sup.as.query(api.exceptions.counts, { date: D })).open).toBe(0);
+  });
+
+  test("correction from an exception, then reversal restores the ignored status (R-EXC-03, R-CORR-04/05/06)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T15:00:00Z"); // 09:00
+    await addSchedule(t, { start: "07:00", end: "15:30" });
+    const workerId = await addWorker(t, { name: "Ben" });
+    await t.mutation(internal.engine.recomputeBatch, { dates: [D], cursor: null });
+    const [missing] = await listFor(t, w.sup.as);
+    expect(missing).toMatchObject({ type: "missing_arrival", severity: "critical", suggestion: { action: "add_in", at: at("2026-12-09T13:00:00Z") } });
+    await w.sup.as.mutation(api.exceptions.setStatus, { exceptionId: missing.exceptionId, evidenceKey: missing.evidenceKey, status: "ignored" });
+    const base = { workerId, date: D, reason: "Badge reader down", exceptionId: missing.exceptionId, exceptionEvidenceKey: missing.evidenceKey };
+    await expectCode(w.sup.as.mutation(api.corrections.create, { ...base, action: "add_out", occurredAt: at("2026-12-09T13:00:00Z") }), "INVALID_ARGUMENT");
+    await expectCode(w.sup.as.mutation(api.corrections.create, { ...base, exceptionEvidenceKey: "stale", action: "add_in", occurredAt: at("2026-12-09T13:00:00Z") }), "EXCEPTION_CHANGED");
+    const { correctionId } = await w.sup.as.mutation(api.corrections.create, { ...base, action: "add_in", occurredAt: at("2026-12-09T13:00:00Z") });
+    expect((await listFor(t, w.sup.as)).find((e) => e.exceptionId === missing.exceptionId)!.status).toBe("cleared");
+    const viewer = await addMember(t, "viewer");
+    expect((await viewer.as.query(api.corrections.list, { date: D }))[0]).toMatchObject({ correctionId, actorName: null, reversed: false });
+    expect((await w.sup.as.query(api.corrections.list, { date: D }))[0].actorName).toBeTruthy();
+    const records = await viewer.as.query(api.records.punches, { date: D });
+    expect(records).toEqual([expect.objectContaining({ ref: `c:${correctionId}`, source: "correction", type: "in" })]);
+
+    await w.sup.as.mutation(api.corrections.reverse, { correctionId, reason: "Wrong worker" });
+    await expectCode(w.sup.as.mutation(api.corrections.reverse, { correctionId, reason: "again" }), "CORRECTION_CONFLICT");
+    const restored = (await listFor(t, w.sup.as)).find((e) => e.exceptionId === missing.exceptionId)!;
+    expect(restored.status).toBe("ignored");
+    const audit = await t.run((ctx) => ctx.db.query("auditLog").collect());
+    expect(audit.filter((a) => a.action.startsWith("corrections.")).map((a) => [a.action, a.reason])).toEqual([
+      ["corrections.create", "Badge reader down"], ["corrections.reverse", "Wrong worker"],
+    ]);
+  });
+
+  test("void: once while active (R-CORR-03)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T15:00:00Z");
+    const workerId = await addWorker(t);
+    const punchId = await w.punch(workerId, "in", "2026-12-09T13:00:00Z");
+    await w.sup.as.mutation(api.corrections.create, { workerId, date: D, action: "void", punchId, reason: "double scan" });
+    await expectCode(w.sup.as.mutation(api.corrections.create, { workerId, date: D, action: "void", punchId, reason: "again" }), "CORRECTION_CONFLICT");
+    await expectCode(w.sup.as.mutation(api.corrections.create, { workerId, date: "2026-12-08", action: "void", punchId, reason: "x" }), "INVALID_ARGUMENT");
+    expect((await w.sup.as.query(api.records.punches, { date: D }))[0]).toMatchObject({ punchId, voided: true });
+  });
+});
+
+describe("closeout (R-CLOSE-*)", () => {
+  test("blockers, acknowledgement tied to the digest, stale acknowledgement, revision conflict", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T15:00:00Z");
+    await addSchedule(t, { start: "07:00", end: "15:30" });
+    await addWorker(t);
+    await t.mutation(internal.engine.recomputeBatch, { dates: [D], cursor: null });
+    const view = await w.sup.as.query(api.closeouts.get, { date: D });
+    expect(view).toMatchObject({ status: "none", revision: null, canComplete: false, blockers: [expect.objectContaining({ id: "critical_exceptions", count: 1 })] });
+    expect(view.blockers[0].href).toMatch(/^\/review\?date=2026-12-09&exception=/);
+    await expectCode(w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: null, action: "complete", notes: "n" }), "CLOSEOUT_ACK_REQUIRED");
+    await expectCode(w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: null, action: "complete", notes: "n", acknowledge: true, blockerDigest: "old" }), "CLOSEOUT_BLOCKERS_CHANGED");
+    expect(await w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: null, action: "save", notes: "Ana is sick", acknowledge: true, blockerDigest: view.blockerDigest }))
+      .toEqual({ revision: 1, status: "open" });
+    expect(await w.sup.as.query(api.closeouts.get, { date: D })).toMatchObject({ acknowledged: true, acknowledgementStale: false, canComplete: true });
+    await expectCode(w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: null, action: "save" }), "CLOSEOUT_REVISION_CONFLICT");
+
+    await addWorker(t); // a second missing worker changes the blockers
+    await t.mutation(internal.engine.recomputeBatch, { dates: [D], cursor: null });
+    const stale = await w.sup.as.query(api.closeouts.get, { date: D });
+    expect(stale).toMatchObject({ acknowledgementStale: true, canComplete: false, blockers: [expect.objectContaining({ id: "critical_exceptions", count: 2, acknowledged: false })] });
+    await expectCode(w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: 1, action: "complete", blockerDigest: view.blockerDigest }), "CLOSEOUT_BLOCKERS_CHANGED");
+    expect(await w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: 1, action: "complete", acknowledge: true, blockerDigest: stale.blockerDigest }))
+      .toEqual({ revision: 2, status: "completed" });
+    const done = await w.admin.as.query(api.closeouts.get, { date: D });
+    expect(done).toMatchObject({ status: "completed", signed: { missing: 2 }, evidence: { status: "unchanged" }, history: [expect.objectContaining({ action: "complete", notes: "Ana is sick" })] });
+    expect((await w.admin.as.query(api.closeouts.list, { from: "2026-12-08", to: D })).map((r) => r.status)).toEqual(["none", "completed"]);
+  });
+
+  test("an overnight next-day clock-out correction changes the signed evidence (R-CLOSE-06/07, R-CORR-07)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-10T14:00:00Z"); // Dec 10, 08:00 factory time
+    await addSchedule(t, { start: "22:00", end: "23:00" });
+    const workerId = await addWorker(t, { name: "Night Owl" });
+    await w.punch(workerId, "in", "2026-12-10T04:00:00Z"); // Dec 9 22:00
+    const outId = await w.punch(workerId, "out", "2026-12-10T12:00:00Z"); // Dec 10 06:00
+    const before = await w.sup.as.query(api.closeouts.get, { date: D });
+    expect(before).toMatchObject({ blockers: [], canComplete: true });
+    await w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: null, action: "complete" });
+    const signed = await w.sup.as.query(api.closeouts.get, { date: D });
+    expect(signed.evidence).toMatchObject({ status: "unchanged", signed: { punches: 1, corrections: 0, crossDay: 1 } });
+    const hours = await w.sup.as.query(api.records.hours, { from: D, to: "2026-12-10" });
+    expect(hours.map((h) => [h.factoryDate, h.hoursMs, h.overnightFrom])).toEqual([[D, 8 * 3_600_000, null], ["2026-12-10", 0, D]]);
+
+    // Corrections land on Dec 10 only; Dec 9's own punches and corrections are untouched.
+    await w.sup.as.mutation(api.corrections.create, { workerId, date: "2026-12-10", action: "void", punchId: outId, reason: "scanned the wrong door" });
+    await w.sup.as.mutation(api.corrections.create, { workerId, date: "2026-12-10", action: "add_out", occurredAt: at("2026-12-10T13:00:00Z"), reason: "left at 7" });
+    const changed = await w.sup.as.query(api.closeouts.get, { date: D });
+    expect(changed.evidence).toMatchObject({ status: "changed", current: { punches: 1, corrections: 0, crossDay: 1 } });
+    expect((await w.sup.as.query(api.workers.shifts, { workerId, from: D, to: D }))[0].hoursMs).toBe(9 * 3_600_000);
+
+    expect(await w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: 1, action: "complete" })).toEqual({ revision: 1, status: "completed" });
+    await expectCode(w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: 1, action: "save", notes: "x" }), "INVALID_ARGUMENT");
+    expect(await w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: 1, action: "reopen" })).toEqual({ revision: 2, status: "reopened" });
+    expect((await w.sup.as.query(api.closeouts.get, { date: D })).history.map((h) => h.action)).toEqual(["complete", "reopen"]);
+  });
+});
+
+describe("recompute rules (R-SCHED-04, R-EXC-02)", () => {
+  test("schedule edits recompute today but not past days; crons batch 50 workers per transaction", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T15:00:00Z");
+    const scheduleId = await addSchedule(t, { start: "07:00", end: "15:30" });
+    const workers: Id<"workers">[] = [];
+    for (let i = 0; i < C.engine.recomputeBatchWorkers + 10; i++) workers.push(await addWorker(t));
+    await t.mutation(internal.engine.recomputeBatch, { dates: ["2026-12-08", D], cursor: null });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const rows = await t.run((ctx) => ctx.db.query("shifts").collect());
+    expect(rows.filter((s) => s.factoryDate === D && s.arrival === "missing")).toHaveLength(workers.length);
+
+    await w.admin.as.mutation(api.schedules.update, { scheduleId, start: "10:00", end: "18:00" });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const after = await t.run((ctx) => ctx.db.query("shifts").collect());
+    expect(after.filter((s) => s.factoryDate === D).every((s) => s.arrival === "not_yet_due")).toBe(true);
+    expect(after.filter((s) => s.factoryDate === "2026-12-08").every((s) => s.arrival === "missing")).toBe(true);
+    const ex = await t.run((ctx) => ctx.db.query("exceptions").collect());
+    expect(ex.filter((e) => e.factoryDate === D).every((e) => e.status === "cleared")).toBe(true);
+    const today = await w.admin.as.query(api.today.get, { date: D });
+    expect(today.counts).toMatchObject({ expected: workers.length, notYetDue: workers.length, missing: 0 });
+    expect(today.departments).toEqual([expect.objectContaining({ status: "not_yet_due", expected: workers.length })]);
+  });
+
+  test("kiosk status cron marks silent kiosks stale then offline (R-KIOSK-01)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T15:00:00Z");
+    vi.setSystemTime(at("2026-12-09T15:00:00Z") + C.kioskHealth.onlineMs + 1000);
+    await t.mutation(internal.kiosks.refreshStatus, {});
+    expect((await w.admin.as.query(api.kiosks.list, {}))[0]).toMatchObject({ status: "stale", warnings: ["stale"] });
+    vi.setSystemTime(at("2026-12-09T15:00:00Z") + C.kioskHealth.staleMs + 1000);
+    await t.mutation(internal.kiosks.refreshStatus, {});
+    expect((await w.admin.as.query(api.kiosks.list, {}))[0]).toMatchObject({ status: "offline" });
+    await t.mutation(internal.alerts.check, {});
+    const episodes = await t.run((ctx) => ctx.db.query("alertEpisodes").collect());
+    expect(episodes.map((e) => e.condition)).toEqual(["offline"]);
+    await w.post("/heartbeat", { ntpSynced: true, health: HEALTH });
+    await t.mutation(internal.alerts.check, {});
+    expect((await t.run((ctx) => ctx.db.query("alertEpisodes").collect()))[0].resolvedAt).not.toBeNull();
+  });
+});
