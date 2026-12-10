@@ -60,7 +60,16 @@ function Panel({ v }: { v: CloseoutView }) {
   const { tz, canEdit } = useSession();
   const save = useMutation(api.closeouts.save);
   const [notes, setNotes] = useState(v.notes ?? "");
-  const [ack, setAck] = useState(false);
+  // A new revision (saved here or elsewhere) or another day starts from the server's note, not a stale draft.
+  const [noteFor, setNoteFor] = useState(`${v.date}:${v.revision}`);
+  if (noteFor !== `${v.date}:${v.revision}`) {
+    setNoteFor(`${v.date}:${v.revision}`);
+    setNotes(v.notes ?? "");
+  }
+  // The digest of the blockers the user saw when ticking; a different live digest clears the tick.
+  const [ackDigest, setAckDigest] = useState<string | null>(null);
+  if (ackDigest !== null && ackDigest !== v.blockerDigest) setAckDigest(null);
+  const ack = ackDigest !== null;
   const [reopen, setReopen] = useState(false);
   const { run, busy, error } = useRun();
   const [saved, setSaved] = useState<string | null>(null);
@@ -76,12 +85,12 @@ function Panel({ v }: { v: CloseoutView }) {
         date: v.date,
         expectedRevision: v.revision,
         action,
-        notes: notes.trim().slice(0, NOTE_MAX) || undefined,
+        notes: notes.trim().slice(0, NOTE_MAX), // "" clears the note
         acknowledge: action === "complete" && needsAck ? ack : undefined,
-        blockerDigest: v.blockerDigest,
+        blockerDigest: ackDigest ?? v.blockerDigest,
       });
       setSaved(action === "complete" ? "Day signed off." : "Note saved.");
-      setAck(false);
+      setAckDigest(null);
     });
 
   return (
@@ -164,7 +173,7 @@ function Panel({ v }: { v: CloseoutView }) {
           {!completed && needsAck && (
             <Checkbox
               checked={ack}
-              onChange={setAck}
+              onChange={(c) => setAckDigest(c ? v.blockerDigest : null)}
               label="I've checked the items above and want to sign off anyway."
               hint="If they change before you sign off, you'll be asked again."
             />
