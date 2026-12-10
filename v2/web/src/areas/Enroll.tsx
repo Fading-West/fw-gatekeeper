@@ -52,7 +52,6 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
   const stream = useRef<MediaStream | null>(null);
   const frames = useRef<Float32Array[]>([]);
   const closed = useRef(false); // cancelled or unmounted: a camera that starts late is stopped at once
-  const analyzing = useRef<Promise<unknown>>(Promise.resolve()); // the engine is disposed only after this settles
 
   const stopCamera = () => {
     stream.current?.getTracks().forEach((t) => t.stop());
@@ -62,9 +61,7 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
     closed.current = false;
     return () => {
       closed.current = true;
-      stopCamera();
-      const eng = engine.current;
-      void analyzing.current.then(() => eng?.dispose());
+      stopCamera(); // the face engine is shared and cached per model (loadFaceEngine), so it is never disposed here
     };
   }, []);
 
@@ -86,8 +83,7 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
     try {
       if (!engine.current) {
         const eng = await import("../../../face/web").then((m) => m.loadFaceEngine());
-        // Cancelled or unmounted while loading: the unmount cleanup saw no engine, so dispose this one here.
-        if (closed.current) return void eng.dispose();
+        if (closed.current) return; // cancelled or unmounted while loading
         engine.current = eng;
       }
     } catch (e) {
@@ -149,9 +145,7 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
         try {
           const { imageDataToRgb } = await import("../../../face/web");
           if (stopped) return;
-          const pending = eng.analyze(imageDataToRgb(ctx.getImageData(0, 0, grab.width, grab.height)));
-          analyzing.current = pending.catch(() => undefined);
-          result = await pending;
+          result = await eng.analyze(imageDataToRgb(ctx.getImageData(0, 0, grab.width, grab.height)));
         } catch {
           if (!stopped) setPhase({ kind: "error", message: "The face scanner stopped working. Try again.", retry: "capture" });
           return;
