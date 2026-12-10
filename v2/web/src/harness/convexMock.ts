@@ -1,0 +1,42 @@
+// TEST HARNESS ONLY (aliased for "convex/react" in `vite --mode harness`; never in production).
+// Answers useQuery/useMutation/useAction from typed fixtures; ?signedout=1 shows sign-in.
+import { type FunctionReference, getFunctionName } from "convex/server";
+import { FIXTURES, MUTATIONS } from "./fixtures";
+import { harnessParam } from "./params";
+
+export class ConvexReactClient {
+  constructor(_url?: string) {}
+}
+
+const cache = new Map<string, unknown>();
+
+export function useQuery(ref: FunctionReference<"query">, args?: Record<string, unknown> | "skip"): unknown {
+  if (args === "skip") return undefined;
+  const name = getFunctionName(ref);
+  if (harnessParam("loading") === name) return undefined;
+  if (harnessParam("fail") === name) throw new Error("network connection lost");
+  const key = `${name}:${JSON.stringify(args ?? {})}`;
+  if (!cache.has(key)) {
+    const fx = FIXTURES[name];
+    if (!fx) throw new Error(`harness: no fixture for ${name}`);
+    cache.set(key, fx(args ?? {}));
+  }
+  return cache.get(key);
+}
+
+function call(kind: string) {
+  return (ref: FunctionReference<"mutation" | "action">) => {
+    const name = getFunctionName(ref);
+    return async (args: Record<string, unknown>) => {
+      console.info(`[harness] ${kind} ${name}`, args);
+      return MUTATIONS[name]?.(args) ?? null;
+    };
+  };
+}
+
+export const useMutation = call("mutation");
+export const useAction = call("action");
+
+export function useConvexAuth() {
+  return { isLoading: false, isAuthenticated: harnessParam("signedout") !== "1" };
+}

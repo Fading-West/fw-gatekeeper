@@ -18,7 +18,9 @@
     "convex:once": "CONVEX_AGENT_MODE=anonymous convex dev --once",
     "models:fetch": "node scripts/fetch-models.mjs",
     "import:v1": "node scripts/import-v1.ts",
-    "e2e": "bash scripts/e2e.sh"
+    "e2e": "bash scripts/e2e.sh",
+    "dev:harness": "vite --mode harness",
+    "screens": "node web/src/harness/screens.mjs"
   },
   "dependencies": {
     "@auth/core": "0.41.3",
