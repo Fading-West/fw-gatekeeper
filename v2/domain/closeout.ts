@@ -19,8 +19,9 @@ export interface Blockers {
   firstExceptionId: Partial<Record<BlockerId, Id<"exceptions">>>;
 }
 
-const byFirst = <T extends unknown[]>(rows: T[]) =>
-  rows.sort((a, b) => (String(a[0]) < String(b[0]) ? -1 : String(a[0]) > String(b[0]) ? 1 : canonicalJson(a) < canonicalJson(b) ? -1 : 1));
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+/** Sort by first element (ties by the whole row) so digests never depend on read order. */
+const byFirst = <T extends unknown[]>(rows: T[]) => rows.sort((a, b) => cmp(String(a[0]), String(b[0])) || cmp(canonicalJson(a), canonicalJson(b)));
 
 /** R-CLOSE-02 blockers and the CONTRACT 5.3 blockerDigest. */
 export function closeoutBlockers(input: BlockerInput): Blockers {

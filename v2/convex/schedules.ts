@@ -23,8 +23,7 @@ export const list = query({
   args: {},
   handler: async (ctx): Promise<ScheduleRow[]> => {
     await requireMember(ctx, ALL);
-    const all = await ctx.db.query("schedules").withIndex("by_active", (q) => q.eq("active", true)).collect();
-    const defs = all;
+    const defs = await ctx.db.query("schedules").withIndex("by_active", (q) => q.eq("active", true)).collect();
     const workers = await ctx.db.query("workers").withIndex("by_active", (q) => q.eq("active", true)).collect();
     // Workers this schedule is the one resolved schedule for, on any of its days (2026-01-04 is a Sunday).
     const counts = new Map<Id<"schedules">, number>();
