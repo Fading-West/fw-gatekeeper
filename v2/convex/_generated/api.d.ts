@@ -18,6 +18,7 @@ import type * as devtools from "../devtools.js";
 import type * as engine from "../engine.js";
 import type * as exceptions from "../exceptions.js";
 import type * as http from "../http.js";
+import type * as importV1 from "../importV1.js";
 import type * as kioskApi from "../kioskApi.js";
 import type * as kiosks from "../kiosks.js";
 import type * as lib from "../lib.js";
@@ -45,6 +46,7 @@ declare const fullApi: ApiFromModules<{
   engine: typeof engine;
   exceptions: typeof exceptions;
   http: typeof http;
+  importV1: typeof importV1;
   kioskApi: typeof kioskApi;
   kiosks: typeof kiosks;
   lib: typeof lib;

@@ -1,0 +1,3 @@
+{"_id": "k_main", "_creationTime": 1790812800000, "name": "Main Entry", "kioskId": "pi-main", "type": "entry", "location": "North door", "active": true, "credentialHash": "deadbeef"}
+{"_id": "k_back", "_creationTime": 1790812800000, "name": "Back Door", "type": "exit", "location": "Loading dock", "active": true}
+{"_id": "k_odd", "_creationTime": 1790812800000, "name": "Turnstile", "type": "turnstile", "location": "Yard", "active": false}

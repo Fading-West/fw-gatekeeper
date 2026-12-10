@@ -154,7 +154,11 @@ export const resetPassword = action({
     checkPassword(a.temporaryPassword);
     const email = await ctx.runQuery(internal.members.memberEmail, { memberId: a.memberId });
     if (!email) fail("NOT_FOUND", "Account not found.");
-    await modifyAccountCredentials(ctx, { provider: "password", account: { id: email, secret: a.temporaryPassword } });
+    try {
+      await modifyAccountCredentials(ctx, { provider: "password", account: { id: email, secret: a.temporaryPassword } });
+    } catch {
+      fail("NOT_FOUND", "This account has no password sign-in.");
+    }
     await ctx.runMutation(internal.members.afterPasswordWrite, {
       memberId: a.memberId, actorId: actor.memberId, mustChangePassword: true, action: "members.resetPassword",
     });
