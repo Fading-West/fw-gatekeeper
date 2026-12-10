@@ -209,11 +209,13 @@ def test_supervisor_removed_or_pin_changed_on_sync_ends_the_session(tmp_path, fa
     fake.supervisors.append(supervisor("m2", "Eli Park"))  # an unrelated change keeps the session
     k.sync.cycle()
     assert k.state.mode == S.SUPERVISOR and k.supervisor(tok)
+    assert k.manual_punch(k.supervisor(tok), "w1", "out")["ok"]  # queued, not yet uploaded
     fake.supervisors = [supervisor("m2", "Eli Park")]  # m1 deactivated in the dashboard
     k.sync.cycle()
     assert k.state.mode != S.SUPERVISOR and k.session is None and k.supervisor(tok) is None
     k.sync.cycle()
-    assert [p["supervisorId"] for p in fake.punches.values()] == ["m1"]  # the queued punch still uploads
+    # both punches upload, including the one queued just before the supervisor was removed
+    assert sorted((p["supervisorId"], p["type"]) for p in fake.punches.values()) == [("m1", "in"), ("m1", "out")]
 
     fake.supervisors = [supervisor()]
     k.sync.cycle()
@@ -266,3 +268,23 @@ def test_failed_punch_write_shows_an_error_and_recovers(tmp_path, fake, face_png
     assert k.state.mode == S.REJECTED and k.state.title == "Punch not saved — see a supervisor"
     k.dispatch(S.Tick(clock() + 10))
     assert k.state.mode == S.IDLE
+
+
+def test_pin_checked_while_a_sync_drops_the_supervisor_opens_no_session(tmp_path, fake, face_png):
+    seed(fake, face_png)
+    clock = Clock()
+    k = Kiosk(make_cfg(tmp_path, fake, face_png), clock=clock,
+              camera=FileCamera(str(face_png), still=True, clock=clock, sleep=clock.sleep))
+    k.load_kit()
+    k.sync.cycle()
+    check = k.pinpad.check
+
+    def slow_check(pin):  # the supervisor is removed while PBKDF2 runs outside the kiosk lock
+        result = check(pin)
+        fake.supervisors = [supervisor("m2", "Eli Park")]
+        k.sync.cycle()
+        return result
+
+    k.pinpad.check = slow_check
+    r = k.pin(PIN)
+    assert not r["ok"] and k.session is None and k.state.mode != S.SUPERVISOR

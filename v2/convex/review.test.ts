@@ -314,6 +314,20 @@ describe("recompute rules (R-SCHED-04, R-EXC-02)", () => {
     expect(open).toEqual(["missing_clock_out"]);
   });
 
+  test("a schedule added the day after a worker joins does not rewrite their unpunched join day (R-SCHED-04)", async () => {
+    const t = setup();
+    await world(t, "2026-12-08T15:00:00Z");
+    const workerId = await addWorker(t, { joinedAt: at("2026-12-08T14:00:00Z") }); // Dec 8, 08:00, no schedules yet
+    await t.mutation(internal.engine.recomputeBatch, { dates: ["2026-12-08"], cursor: null });
+    vi.setSystemTime(at("2026-12-09T15:00:00Z")); // go-live: schedules are set up the next day
+    await addSchedule(t, { start: "09:00", end: "17:00" });
+    await t.mutation(internal.engine.recomputeBatch, { dates: ["2026-12-08", "2026-12-09"], cursor: null });
+    const rows = await t.run((ctx) => ctx.db.query("shifts").collect());
+    expect(rows.filter((r) => r.workerId === workerId && r.factoryDate === "2026-12-08")).toEqual([]);
+    const past = await t.run((ctx) => ctx.db.query("exceptions").collect());
+    expect(past.filter((e) => e.factoryDate === "2026-12-08")).toEqual([]);
+  });
+
   test("kiosk status cron marks silent kiosks stale then offline (R-KIOSK-01)", async () => {
     const t = setup();
     const w = await world(t, "2026-12-09T15:00:00Z");

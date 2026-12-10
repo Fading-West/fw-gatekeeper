@@ -225,6 +225,9 @@ class Kiosk:
                         "retryAfter": locked}
             return {"ok": False, "message": "PIN not recognized."}
         with self.lock:
+            # The PBKDF2 check ran outside the lock; a sync may have dropped or re-keyed this supervisor since.
+            if not any(c["member_id"] == sup["member_id"] and c["hash"] == sup["hash"] for c in self.store.supervisors()):
+                return {"ok": False, "message": "PIN not recognized."}
             self.dispatch(S.PinOk(self.clock(), sup["member_id"], sup["name"]))
             if self.state.mode != S.SUPERVISOR:
                 return {"ok": False, "message": "Busy, try again."}

@@ -79,9 +79,11 @@ export async function recomputeWorker(
     const existing = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).eq("factoryDate", date)).unique();
     // R-SCHED-04: a past date keeps the schedule candidates it was computed with; a past date without a row was
     // unscheduled if the worker was an active full member then. A new starter (R-ROSTER-01) or inactive worker has no
-    // row on a scheduled day, so it resolves against current schedules, as does the v1 importer (`resolvePast`).
+    // row on a scheduled day, so once that day has a punch it resolves against current schedules, as does the v1
+    // importer (`resolvePast`). Without a punch the day stays unscheduled, so a schedule added later never rewrites it.
+    const dayPunched = window.some((p: EffectivePunch) => p.factoryDate === date);
     const frozen = date >= today ? undefined : existing ? existing.scheduleCandidates
-      : opts.resolvePast || !worker.active || factoryDateOf(worker.joinedAt, timezone) >= date ? undefined : [];
+      : opts.resolvePast || (dayPunched && (!worker.active || factoryDateOf(worker.joinedAt, timezone) >= date)) ? undefined : [];
     const result = computeWorkerDay({
       worker: { id: workerId, department: worker.department, active: worker.active, joinedAt: worker.joinedAt, deactivatedAt: worker.deactivatedAt },
       date, timezone, now, punches: window, schedules,
