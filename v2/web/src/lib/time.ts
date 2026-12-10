@@ -1,6 +1,10 @@
 // Factory-time display helpers. Everything shown to people is in the factory timezone
 // (settings.timezone), never the browser's. Dates are "YYYY-MM-DD", wall times "HH:MM" (CONTRACT §3).
 import type { EpochMs, FactoryDate, WallTime } from "../../../domain";
+import { factoryDateOf } from "../../../domain/time";
+
+// Factory-date arithmetic is the backend's (domain/time.ts), so the dashboard and engine agree.
+export { addDays, factoryDateOf, wallTimeOf, wallTimeToInstant } from "../../../domain/time";
 
 const cache = new Map<string, Intl.DateTimeFormat>();
 function fmt(tz: string, opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
@@ -13,59 +17,7 @@ function fmt(tz: string, opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat 
   return f;
 }
 
-function parts(ms: EpochMs, tz: string): Record<string, number> {
-  const out: Record<string, number> = {};
-  const f = fmt(tz, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
-  for (const p of f.formatToParts(ms)) if (p.type !== "literal") out[p.type] = Number(p.value);
-  return out;
-}
-
 const pad = (n: number) => String(n).padStart(2, "0");
-
-/** Factory date of an instant. */
-export function factoryDateOf(ms: EpochMs, tz: string): FactoryDate {
-  const p = parts(ms, tz);
-  return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
-}
-
-/** "HH:MM" wall time of an instant in the factory timezone. */
-export function wallTimeOf(ms: EpochMs, tz: string): WallTime {
-  const p = parts(ms, tz);
-  return `${pad(p.hour)}:${pad(p.minute)}`;
-}
-
-/**
- * Instant for a factory wall time on a date (R-TIME-03): the first occurrence when the hour repeats,
- * and the moment the clocks jump forward when the time doesn't exist.
- */
-export function wallTimeToInstant(date: FactoryDate, time: WallTime, tz: string): EpochMs {
-  const [y, m, d] = date.split("-").map(Number);
-  const [hh, mm] = time.split(":").map(Number);
-  const target = Date.UTC(y, m - 1, d, hh, mm);
-  const offsetAt = (ms: EpochMs) => {
-    const p = parts(ms, tz);
-    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000;
-  };
-  const wall = (ms: EpochMs) => `${factoryDateOf(ms, tz)} ${wallTimeOf(ms, tz)}`;
-  const want = `${date} ${time}`;
-  // The offsets a day either side bracket any transition; the earliest exact match wins.
-  const [lo, hi] = [target - offsetAt(target - 86_400_000), target - offsetAt(target + 86_400_000)].sort((a, b) => a - b);
-  if (wall(lo) === want) return lo;
-  if (wall(hi) === want) return hi;
-  // In a gap: the first minute in [lo, hi] whose wall time is at or after the wanted one.
-  let [a, b] = [lo, hi];
-  while (b - a > 60_000) {
-    const mid = a + Math.max(1, Math.floor((b - a) / 120_000)) * 60_000;
-    if (wall(mid) >= want) b = mid;
-    else a = mid;
-  }
-  return b;
-}
-
-export function addDays(date: FactoryDate, n: number): FactoryDate {
-  const [y, m, d] = date.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
-}
 
 export function daysBetween(from: FactoryDate, to: FactoryDate): number {
   const ms = (s: FactoryDate) => Date.parse(`${s}T00:00:00Z`);

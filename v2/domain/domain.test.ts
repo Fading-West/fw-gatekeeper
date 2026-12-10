@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
+import { csvCell } from "./csv";
 import { canonicalJson, hashPin, isValidPin, pbkdf2Pin, sha256HexSync, verifyPin } from "./digest";
 import { judgePunchTime, kioskState } from "./kiosk";
 import { addDays, factoryDateOf, wallTimeToInstant, weekday } from "./time";
@@ -22,6 +23,18 @@ describe("time (R-TIME-*)", () => {
     expect(iso(wallTimeToInstant("2026-03-08", "03:00", "America/Chicago"))).toBe("2026-03-08T08:00:00.000Z");
     expect(iso(wallTimeToInstant("2026-03-29", "02:15", "Europe/Berlin"))).toBe("2026-03-29T01:00:00.000Z");
     expect(iso(wallTimeToInstant("2026-06-01", "00:00", "UTC"))).toBe("2026-06-01T00:00:00.000Z");
+  });
+});
+
+describe("hours CSV cells (R-HOURS-04, v1 src/lib/csv.ts)", () => {
+  test("formula-like text is neutralized, including behind whitespace and in full-width forms", () => {
+    for (const v of ["=SUM(A1)", "+1", "-2", "@x", "  =x", "\t=x", "＝x", "＋1", "－2", "＠x", "\tx", "\rx"]) {
+      expect(csvCell(v).replace(/^"|"$/g, "")).toBe(`'${v}`);
+    }
+    expect(csvCell("\nx")).toBe(`"'\nx"`);
+    expect(csvCell('a,"b"')).toBe('"a,""b"""');
+    expect(csvCell("Ana Ruiz")).toBe("Ana Ruiz");
+    expect(csvCell("O-Neil")).toBe("O-Neil");
   });
 });
 

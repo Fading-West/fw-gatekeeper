@@ -11,8 +11,9 @@ export const WITHHELD_TEXT: Record<WithheldReason, string> = {
   overlong: `shift longer than ${C.shift.maxShiftHours} hours`,
 };
 
+/** Leading whitespace is kept behind the marker: some importers skip it before looking for "=" (v1 src/lib/csv.ts). */
 export function csvCell(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  const safe = /^\s*[=+\-@＝＋－＠]/u.test(value) || /^[\t\r\n]/.test(value) ? `'${value}` : value;
   return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
