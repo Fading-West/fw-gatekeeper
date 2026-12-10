@@ -64,7 +64,9 @@ export async function reconcileExceptions(
  * Recompute and store one worker on the given factory dates (each uses its own D-1..D+1 window).
  * Call in the same mutation as any write that changes the worker's effective punches.
  */
-export async function recomputeWorker(ctx: MutationCtx, workerId: Id<"workers">, dates: string[], now = Date.now()) {
+export async function recomputeWorker(
+  ctx: MutationCtx, workerId: Id<"workers">, dates: string[], now = Date.now(), opts: { resolvePast?: boolean } = {},
+) {
   const worker = await ctx.db.get(workerId);
   if (!worker || dates.length === 0) return;
   const { timezone } = await getSettings(ctx);
@@ -75,8 +77,9 @@ export async function recomputeWorker(ctx: MutationCtx, workerId: Id<"workers">,
   for (const date of sorted) {
     const window = effective.filter((p: EffectivePunch) => p.factoryDate >= addDays(date, -1) && p.factoryDate <= addDays(date, 1));
     const existing = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).eq("factoryDate", date)).unique();
-    // R-SCHED-04: a past date keeps the schedule candidates it was computed with.
-    const frozen = date < today ? existing?.scheduleCandidates : undefined;
+    // R-SCHED-04: a past date keeps the schedule candidates it was computed with; a past date without a row was
+    // unscheduled. Only the v1 importer (`resolvePast`) resolves row-less past dates against current schedules.
+    const frozen = date >= today ? undefined : existing ? existing.scheduleCandidates : opts.resolvePast ? undefined : [];
     const result = computeWorkerDay({
       worker: { id: workerId, department: worker.department, active: worker.active, joinedAt: worker.joinedAt, deactivatedAt: worker.deactivatedAt },
       date, timezone, now, punches: window, schedules,

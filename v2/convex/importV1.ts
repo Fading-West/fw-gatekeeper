@@ -167,7 +167,7 @@ export const recompute = internalMutation({
     const byWorker = new Map<Id<"workers">, string[]>();
     for (const { workerId, date } of items) byWorker.set(workerId, [...(byWorker.get(workerId) ?? []), date]);
     const now = Date.now();
-    for (const [workerId, dates] of byWorker) await recomputeWorker(ctx, workerId, dates, now);
+    for (const [workerId, dates] of byWorker) await recomputeWorker(ctx, workerId, dates, now, { resolvePast: true });
     return items.length;
   },
 });

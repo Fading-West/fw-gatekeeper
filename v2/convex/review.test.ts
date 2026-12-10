@@ -173,6 +173,9 @@ describe("closeout (R-CLOSE-*)", () => {
     const w = await world(t, "2026-12-10T14:00:00Z"); // Dec 10, 08:00 factory time
     await addSchedule(t, { start: "22:00", end: "23:00" });
     const workerId = await addWorker(t, { name: "Night Owl" });
+    vi.setSystemTime(at("2026-12-10T03:00:00Z")); // the cron computes Dec 9 while it is today (21:00)
+    await t.mutation(internal.engine.recomputeBatch, { dates: [D], cursor: null });
+    vi.setSystemTime(at("2026-12-10T14:00:00Z"));
     await w.punch(workerId, "in", "2026-12-10T04:00:00Z"); // Dec 9 22:00
     const outId = await w.punch(workerId, "out", "2026-12-10T12:00:00Z"); // Dec 10 06:00
     const before = await w.sup.as.query(api.closeouts.get, { date: D });
@@ -227,7 +230,9 @@ describe("recompute rules (R-SCHED-04, R-EXC-02)", () => {
     const scheduleId = await addSchedule(t, { start: "07:00", end: "15:30" });
     const idle = await addWorker(t);
     const late = await addWorker(t);
+    vi.setSystemTime(at("2026-12-08T22:00:00Z")); // Dec 8 rows are computed while Dec 8 is today
     await t.mutation(internal.engine.recomputeBatch, { dates: ["2026-12-08"], cursor: null });
+    vi.setSystemTime(at("2026-12-09T15:00:00Z"));
     await w.admin.as.mutation(api.schedules.remove, { scheduleId });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     await t.mutation(internal.engine.recomputeBatch, { dates: ["2026-12-08", D], cursor: null }); // the cron
@@ -236,6 +241,23 @@ describe("recompute rules (R-SCHED-04, R-EXC-02)", () => {
     expect(rows.find((s) => s.workerId === idle)).toMatchObject({ arrival: "missing", scheduleId });
     expect(rows.find((s) => s.workerId === late)).toMatchObject({ arrival: "late", minutesLate: 20, scheduleId });
     expect(await t.run((ctx) => ctx.db.query("shifts").withIndex("by_date", (q) => q.eq("factoryDate", D)).collect())).toEqual([]);
+
+    // A past day without a row was unscheduled: adding a schedule later (go-live) does not judge it, and neither
+    // does reversing a void that had deleted the day's only row.
+    const fresh = await addWorker(t);
+    const voided = await addWorker(t);
+    const punchId = await w.punch(voided, "in", "2026-12-08T13:20:00Z");
+    const { correctionId } = await w.sup.as.mutation(api.corrections.create, { workerId: voided, date: "2026-12-08", action: "void", punchId, reason: "Wrong person" });
+    await w.admin.as.mutation(api.schedules.create, { name: "Day", days: [0, 1, 2, 3, 4, 5, 6], start: "07:00", end: "15:30" });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    await t.mutation(internal.engine.recomputeBatch, { dates: ["2026-12-08", D], cursor: null }); // the cron
+    await w.sup.as.mutation(api.corrections.reverse, { correctionId, reason: "It was them" });
+    const dec8 = await t.run((ctx) => ctx.db.query("shifts").withIndex("by_date", (q) => q.eq("factoryDate", "2026-12-08")).collect());
+    expect(dec8.find((s) => s.workerId === fresh)).toBeUndefined();
+    expect(dec8.find((s) => s.workerId === voided)).toMatchObject({ arrival: "unscheduled", scheduleId: null, punchCount: 1 });
+    const dec8Ex = await t.run((ctx) => ctx.db.query("exceptions").withIndex("by_date_status", (q) => q.eq("factoryDate", "2026-12-08")).collect());
+    expect(dec8Ex.filter((e) => e.workerId === fresh)).toEqual([]);
+    expect(dec8Ex.filter((e) => e.workerId === voided && e.status === "open").map((e) => e.type)).toEqual(["unassigned_schedule"]);
   });
 
   test("kiosk status cron marks silent kiosks stale then offline (R-KIOSK-01)", async () => {
