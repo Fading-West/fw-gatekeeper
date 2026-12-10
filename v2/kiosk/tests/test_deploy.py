@@ -10,7 +10,8 @@ import pytest
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
 
 FAKES = {
-    "systemctl": 'echo "systemctl $* -> $(basename "$(readlink "$FWG_ROOT/current")")" >> "$LOG"',
+    "systemctl": 'echo "systemctl $* -> $(basename "$(readlink "$FWG_ROOT/current")")" >> "$LOG";'
+                 ' [ ! -e "$FWG_ROOT/current/RESTART_FAIL" ]',
     "uv": 'echo "uv $* in $(basename "$(dirname "$PWD")")" >> "$LOG"; [ ! -e ../UV_FAIL ]',
     # /healthz answers ok only when the running (current) release carries a HEALTHY marker
     "curl": '[ -e "$FWG_ROOT/current/HEALTHY" ] && echo \'{"ok": true, "version": "x", "state": "Idle"}\'',
@@ -28,7 +29,7 @@ def env(tmp_path):
             "LOG": str(tmp_path / "log"), "HEALTH_TIMEOUT": "2", "HEALTH_INTERVAL": "0.1"}
 
 
-def release(tmp_path, version, healthy=True, uv_fail=False) -> Path:
+def release(tmp_path, version, healthy=True, uv_fail=False, restart_fail=False) -> Path:
     src = tmp_path / "src" / f"fwg-kiosk-{version}"
     (src / "kiosk").mkdir(parents=True)
     (src / "kiosk" / "pyproject.toml").write_text("")
@@ -36,6 +37,8 @@ def release(tmp_path, version, healthy=True, uv_fail=False) -> Path:
         (src / "HEALTHY").write_text("")
     if uv_fail:
         (src / "UV_FAIL").write_text("")
+    if restart_fail:
+        (src / "RESTART_FAIL").write_text("")
     tgz = tmp_path / f"fwg-kiosk-{version}.tar.gz"
     with tarfile.open(tgz, "w:gz") as t:
         t.add(src, arcname=src.name)
@@ -68,6 +71,14 @@ def test_update_success_switches_symlink_and_restarts(tmp_path, env):
 def test_update_rolls_back_when_healthz_fails(tmp_path, env):
     update(env, release(tmp_path, "2.0.0"))
     r = update(env, release(tmp_path, "2.0.1", healthy=False))
+    assert r.returncode == 1 and "rolling back to 2.0.0" in r.stderr
+    assert current(env) == "2.0.0"
+    assert log(env)[-2:] == ["systemctl restart fwg-kiosk -> 2.0.1", "systemctl restart fwg-kiosk -> 2.0.0"]
+
+
+def test_update_rolls_back_when_restart_fails(tmp_path, env):
+    update(env, release(tmp_path, "2.0.0"))
+    r = update(env, release(tmp_path, "2.0.1", restart_fail=True))
     assert r.returncode == 1 and "rolling back to 2.0.0" in r.stderr
     assert current(env) == "2.0.0"
     assert log(env)[-2:] == ["systemctl restart fwg-kiosk -> 2.0.1", "systemctl restart fwg-kiosk -> 2.0.0"]
