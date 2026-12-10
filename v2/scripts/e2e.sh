@@ -149,9 +149,10 @@ echo "punches: exactly one face punch"
 sleep 2
 node -e "
 const s=require('fs').readFileSync(process.argv[1],'utf8');
-const ins=(s.match(/\"presence\": \"in\"/g)||[]).length;
-if(!/\"workers\"/.test(s)||ins<1){console.error('watch did not print the update:\n'+s.slice(-2000));process.exit(1)}
-console.log('watch: live subscription printed the update');" "$WORK/watch.log"
+// The seeded worker has no schedule, so it only appears in Today once the kiosk punch lands.
+const after=s.slice(s.indexOf(process.argv[2]));
+if(!s.includes(process.argv[2])||!/\"presence\": \"in\"/.test(after)){console.error('watch did not print the update:\n'+s.slice(-2000));process.exit(1)}
+console.log('watch: live subscription printed the update');" "$WORK/watch.log" "$WORKER_ID"
 
 step "6. manual: npm run dev, sign in as admin@example.com / Change-me-1; Today shows the worker as in."
 echo "e2e: PASS ($MODE)"

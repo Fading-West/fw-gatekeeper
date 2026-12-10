@@ -10,7 +10,7 @@ import { audit, bumpRoster, fail } from "./lib";
 import { insertKiosk, newToken } from "./kiosks";
 import { createMemberAccount } from "./members";
 import { buildToday } from "./today";
-import { insertWorker } from "./workers";
+import { insertWorker, recomputeWorkerForward } from "./workers";
 
 function guard() {
   if (process.env.FWG_DEV_TOOLS !== "1") fail("FORBIDDEN", "Dev tools are off. Run: npx convex env set FWG_DEV_TOOLS 1");
@@ -32,6 +32,8 @@ export const bootstrapAdmin = internalAction({
   },
 });
 
+const E2E_KIOSK = "E2E Kiosk";
+
 /** E2E seed: one enrolled worker (given template), one "in" kiosk and its credential token. */
 export const seedE2E = internalMutation({
   args: { workerName: v.string(), embedding: v.array(v.float64()) },
@@ -48,8 +50,18 @@ export const seedE2E = internalMutation({
       });
       member = (await ctx.db.get(id))!;
     }
-    const workerId = await insertWorker(ctx, { name: a.workerName, department: "" }, Date.now() - 86_400_000);
     const now = Date.now();
+    // A reused local backend keeps earlier runs' seeds: retire them, or the same face enrolled twice
+    // makes every scan ambiguous (R-MATCH-02) and the old kiosk keeps counting as a device.
+    for (const w of await ctx.db.query("workers").collect()) {
+      if (!w.active || w.name !== a.workerName) continue;
+      await ctx.db.patch(w._id, { active: false, deactivatedAt: now, rosterSequence: await bumpRoster(ctx) });
+      await recomputeWorkerForward(ctx, w._id);
+    }
+    for (const k of await ctx.db.query("kiosks").collect()) {
+      if (k.active && k.name === E2E_KIOSK) await ctx.db.patch(k._id, { active: false, credentialRevokedAt: now, pendingReceipt: null });
+    }
+    const workerId = await insertWorker(ctx, { name: a.workerName, department: "" }, now - 86_400_000);
     await ctx.db.patch(workerId, {
       rosterSequence: await bumpRoster(ctx),
       template: {
@@ -57,7 +69,7 @@ export const seedE2E = internalMutation({
         consentAt: now, consentBy: member._id, kioskId: null,
       },
     });
-    const kioskId = await insertKiosk(ctx, { name: "E2E Kiosk", location: "Test bench", direction: "in" });
+    const kioskId = await insertKiosk(ctx, { name: E2E_KIOSK, location: "Test bench", direction: "in" });
     const { token, hash } = newToken();
     await ctx.db.patch(kioskId, { credentialHash: hash, credentialIssuedAt: now });
     await audit(ctx, { actor: { kind: "system" }, action: "devtools.seedE2E", targetTable: "workers", targetId: workerId, details: { kioskId } });

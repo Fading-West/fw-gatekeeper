@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import { C } from "../domain/constants";
 import { factoryDateOf } from "../domain/time";
 import { embeddingFromBase64, embeddingToBase64 } from "../face/web/math";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { addKiosk, addMember, addWorker, kioskFetch, punchRow, setup, unit, type T } from "./test.helpers";
 
 const TZ = C.factory.defaultTimezone;
@@ -301,5 +301,23 @@ describe("enroll (CONTRACT 6.6, R-PIN-02/04)", () => {
     expect((await post("/enroll", body())).status).toBe(200);
     expect((await t.run((ctx) => ctx.db.get(sup.memberId)))!.pinFailures).toBeNull();
     expect((await post("/enroll", body({ supervisorId: "jd7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }))).status).toBe(403);
+  });
+});
+
+describe("devtools.seedE2E", () => {
+  test("re-seeding a reused backend retires the earlier seed, so the kiosk sees one template and one kiosk", async () => {
+    const t = setup();
+    process.env.FWG_DEV_TOOLS = "1";
+    try {
+      const first = await t.mutation(internal.devtools.seedE2E, { workerName: "E2E Worker", embedding: unit(5) });
+      const second = await t.mutation(internal.devtools.seedE2E, { workerName: "E2E Worker", embedding: unit(5) });
+      const roster = await kioskFetch(t, second.token)("/roster", { cursor: null });
+      const enrolled = roster.body.workers.filter((w: { template: unknown }) => w.template);
+      expect(enrolled.map((w: { id: string }) => w.id)).toEqual([second.workerId]);
+      expect((await kioskFetch(t, first.token)("/heartbeat", { ntpSynced: true, health: HEALTH })).status).toBe(401);
+      expect(await t.run((ctx) => ctx.db.get(first.workerId))).toMatchObject({ active: false });
+    } finally {
+      delete process.env.FWG_DEV_TOOLS;
+    }
   });
 });
