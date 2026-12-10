@@ -145,6 +145,8 @@ class Kiosk:
                 self.state, effects = S.step(self.state, queue.pop(0))
                 for fx in effects:
                     queue.extend(self._run(fx))
+            if self.state.mode != S.SUPERVISOR:
+                self.session = None  # the PIN never outlives supervisor mode
 
     def _run(self, fx) -> list:
         if isinstance(fx, S.ResetMatcher):
@@ -162,7 +164,8 @@ class Kiosk:
                 punch={"score": m.best, "margin": m.margin, "liveness": fx.liveness,
                        "clockSynced": self.ntp_synced(), "modelVersion": self.kit.pipeline.model_version},
                 attempt=self._attempt("accepted", m, fx.liveness, at))
-            self.sync.wake()
+            if out.status == "created":
+                self.sync.wake()
             return [S.PunchDone(self.clock(), out.status, out.name, out.type,
                                 self.time_text(out.occurred_at) if out.occurred_at else "")]
         raise TypeError(fx)
@@ -309,7 +312,11 @@ class Kiosk:
         last_kit_try = self.clock()
         try:
             while not self.stopping.is_set():
-                self.step_once()
+                try:
+                    self.step_once()
+                except Exception:
+                    log.exception("frame failed")
+                    time.sleep(0.5)
                 if not self.kit and self.clock() - last_kit_try > 60:
                     last_kit_try = self.clock()
                     self.load_kit()

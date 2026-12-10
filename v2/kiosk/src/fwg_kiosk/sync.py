@@ -69,9 +69,9 @@ class Sync:
             self.status.update(online=e.status not in (0,) and e.status < 500, error=e.code,
                                authorized=e.status != 401)
             return e.status == 401  # 401: try again next cycle, not with backoff
-        except (KeyError, TypeError, ValueError) as e:
-            log.warning("sync stopped: bad response: %r", e)
-            self.status.update(error="BAD_RESPONSE")
+        except Exception:
+            log.exception("sync stopped")
+            self.status.update(error="SYNC_FAILED")
             return False
         self.status.update(online=True, authorized=True, error=None, lastOkAt=self.store.clock_ms())
         return True

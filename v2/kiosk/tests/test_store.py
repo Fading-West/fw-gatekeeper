@@ -86,7 +86,7 @@ def test_debounce_r_punch_06(store):
     assert face(store, "w1", T0 + debounce).status == "created"
     assert len(store.pending("outbox_punches", 9)) == 3
     attempts = store.pending("outbox_attempts", 9)
-    assert len(attempts) == 4 and sum(a["punchKey"] is None for a in attempts) == 1
+    assert len(attempts) == 3 and all(a["punchKey"] for a in attempts)  # debounced: no write
 
 
 def test_debounce_and_direction_are_atomic_under_concurrency(store):

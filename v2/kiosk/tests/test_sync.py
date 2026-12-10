@@ -116,10 +116,7 @@ def test_roster_not_acked_when_apply_fails(fake, store, api):
     def boom():
         raise RuntimeError("reload failed")
     s.on_roster = boom
-    try:
-        s.cycle()
-    except RuntimeError:
-        pass
+    assert s.cycle() is False
     assert "/roster/ack" not in paths(fake) and fake.applied is None
 
 

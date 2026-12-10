@@ -130,7 +130,7 @@ def test_display_supervisor_manual_punch_and_enroll(tmp_path, fake, face_png):
         assert post(port, "/enroll/submit", {"worker": {"id": "w2"}, "consentAgeMs": 1}, tok)["message"] == \
             "Enrollment needs the network. Try again when the kiosk is online."
         k.api.base = fake.url + "/kiosk/v1"
-        assert post(port, "/exit", {}, tok)["ok"] and k.state.mode != S.SUPERVISOR
+        assert post(port, "/exit", {}, tok)["ok"] and k.state.mode != S.SUPERVISOR and k.session is None
         assert post(port, "/manual", {"workerId": "w2"}, tok)["status"] == 403  # session ended
         k.sync.cycle()
         [p] = [p for p in fake.punches.values() if p["source"] == "manual"]
@@ -172,3 +172,24 @@ def test_cli_entry_point_uploads_exactly_one_punch(tmp_path, fake, face_png):
         proc.terminate()
         out = proc.communicate(timeout=10)[0].decode()
     assert "Traceback" not in out, out
+
+
+def test_degraded_reasons_block_scanning_but_not_manual(tmp_path, fake, face_png):
+    seed(fake, face_png)
+    fake.kiosk["livenessRequired"] = True
+    clock = Clock()
+    k = Kiosk(make_cfg(tmp_path, fake, face_png), clock=clock,
+              camera=FileCamera(str(face_png), still=True, clock=clock, sleep=clock.sleep))
+    k.load_kit()
+    k.sync.cycle()
+    k.step_once()
+    assert "liveness_required_unavailable" in k.health()["degraded"] and k.state.mode == S.DEGRADED
+    assert k.display()["title"] == "Scanner unavailable — see a supervisor"
+    assert k.pin(PIN)["ok"]  # supervisor mode (manual punch) still works
+    k.apply_settings({**k.settings, "livenessRequired": False, "modelVersion": "other-model"})
+    k.exit_supervisor()
+    k.step_once()
+    assert "model_version_mismatch" in k.health()["degraded"] and k.state.mode == S.DEGRADED
+    k.apply_settings({**k.settings, "modelVersion": k.kit.pipeline.model_version})
+    k.step_once()
+    assert k.state.mode != S.DEGRADED

@@ -150,15 +150,13 @@ class Store:
                 return Outcome("discarded")
             last = db.execute("SELECT occurred_at FROM outbox_punches WHERE worker_id=?"
                               " ORDER BY occurred_at DESC LIMIT 1", (worker_id,)).fetchone()
-            attempt = {"key": str(uuid.uuid4()), "punchKey": None, **attempt}
             if last and abs(occurred_at - last["occurred_at"]) < debounce_ms:
-                self._insert_attempt(db, attempt)
-                return Outcome("debounced", None, last["occurred_at"], w["name"])
+                return Outcome("debounced", None, last["occurred_at"], w["name"])  # no write at all
             row = {"key": str(uuid.uuid4()), "workerId": worker_id,
                    "type": self._direction(db, worker_id, direction, occurred_at),
                    "occurredAt": occurred_at, "source": "face", "supervisorId": None, **punch}
             self._insert_punch(db, row)
-            self._insert_attempt(db, {**attempt, "punchKey": row["key"]})
+            self._insert_attempt(db, {"key": str(uuid.uuid4()), **attempt, "punchKey": row["key"]})
             return Outcome("created", row["type"], occurred_at, w["name"], row["key"])
 
     def record_manual_punch(self, *, worker_id: str, supervisor_id: str, direction: str, type: str | None,
