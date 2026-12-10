@@ -142,6 +142,9 @@ export const save = mutation({
     if (d.noop) return { revision: d.revision, status: d.status };
     const now = Date.now();
     const complete = a.action === "complete";
+    if (complete && (await getSettings(ctx)).doc?.scheduleRecompute) {
+      fail("INVALID_ARGUMENT", "Attendance is still updating after a schedule change. Try again in a minute.");
+    }
     if (complete && await hasStaleRows(ctx, a.date, state.shifts, now)) {
       fail("INVALID_ARGUMENT", `Attendance for this day is still updating after a shift start or end. Try again in ${C.engine.recomputeCronMinutes} minutes.`);
     }

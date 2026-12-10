@@ -168,6 +168,24 @@ describe("closeout (R-CLOSE-*)", () => {
     expect((await w.sup.as.query(api.closeouts.get, { date: D })).signed).toMatchObject({ missing: 1, notYetDue: 0 });
   });
 
+  test("completing waits for the recompute after a schedule change (PR review)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T14:00:00Z"); // 08:00, no schedules yet
+    await addWorker(t);
+    await t.mutation(internal.engine.recomputeBatch, { dates: [D], cursor: null });
+    await w.admin.as.mutation(api.schedules.create, { name: "Day", days: [0, 1, 2, 3, 4, 5, 6], start: "07:00", end: "15:30" });
+    const complete = async () => {
+      const view = await w.sup.as.query(api.closeouts.get, { date: D });
+      return w.sup.as.mutation(api.closeouts.save, {
+        date: D, expectedRevision: view.revision, action: "complete", notes: "", acknowledge: true, blockerDigest: view.blockerDigest,
+      });
+    };
+    await expectCode(complete(), "INVALID_ARGUMENT"); // the new schedule's missing arrivals are not stored yet
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const open = (await listFor(t, w.sup.as, D)).filter((e) => e.status === "open").map((e) => e.type);
+    expect(open).toContain("missing_arrival");
+  });
+
   test("a worker created just before the scheduled start is not missed by a closeout before the next cron (S4)", async () => {
     const t = setup();
     const w = await world(t, "2026-12-09T12:58:00Z"); // 06:58, before the 07:00 start

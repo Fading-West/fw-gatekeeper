@@ -118,14 +118,18 @@ export async function forwardDates(ctx: QueryCtx, now: number): Promise<string[]
 
 /** Recompute every active worker on `dates`, 50 per transaction, continuing via the scheduler. */
 export const recomputeBatch = internalMutation({
-  args: { dates: v.array(v.string()), cursor: v.union(v.string(), v.null()) },
+  args: { dates: v.array(v.string()), cursor: v.union(v.string(), v.null()), token: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { dates, cursor }) => {
+  handler: async (ctx, { dates, cursor, token }) => {
     const page = await ctx.db.query("workers").withIndex("by_active", (q) => q.eq("active", true))
       .paginate({ cursor, numItems: C.engine.recomputeBatchWorkers });
     const now = Date.now();
     for (const w of page.page) await recomputeWorker(ctx, w._id, dates, now);
-    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates, cursor: page.continueCursor });
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates, cursor: page.continueCursor, token });
+    else if (token) {
+      const { doc } = await getSettings(ctx);
+      if (doc?.scheduleRecompute === token) await ctx.db.patch(doc._id, { scheduleRecompute: null });
+    }
     return null;
   },
 });
@@ -156,5 +160,10 @@ export const tick = internalMutation({
 
 /** Schedule a forward recompute after schedule edits (R-SCHED-04). */
 export async function scheduleForwardRecompute(ctx: MutationCtx) {
-  await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates: await forwardDates(ctx, Date.now()), cursor: null });
+  // Closeout completion is refused until the last batch clears this token (a schedule can make workers expected).
+  const token = crypto.randomUUID();
+  const { doc } = await getSettings(ctx);
+  if (doc) await ctx.db.patch(doc._id, { scheduleRecompute: token });
+  else await ctx.db.insert("settings", { key: "factory", factoryName: "", timezone: C.factory.defaultTimezone, scheduleRecompute: token });
+  await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates: await forwardDates(ctx, Date.now()), cursor: null, token });
 }

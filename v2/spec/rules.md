@@ -313,7 +313,8 @@ be given again. v1: `convex/shiftCloseouts.ts:431-453`, `:643-655`.
 **R-CLOSE-04 Complete.** Completing stores the day's counts and an evidence fingerprint (R-CLOSE-06)
 and a history entry with who and when. Completing an already completed day does nothing. Completing
 today or yesterday is refused for a few minutes after a scheduled start or end passes, until the
-recompute (R-EXC-02) has caught up, so the stored counts never predate a missing arrival.
+recompute (R-EXC-02) has caught up, so the stored counts never predate a missing arrival. It is also
+refused while the recompute after a schedule change is still running.
 v1: `convex/shiftCloseouts.ts:612-616`, `:657-699`.
 
 **R-CLOSE-05 Reopen.** Only a completed day can be reopened; this clears the acknowledgement and adds
