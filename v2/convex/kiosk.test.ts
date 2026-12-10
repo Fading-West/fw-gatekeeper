@@ -182,6 +182,19 @@ describe("roster (CONTRACT 6.2, R-BIO-03/04/05)", () => {
     expect((await t.run((ctx) => ctx.db.get(kioskId)))!.pendingReceipt).toBeNull();
   });
 
+  test("a kiosk that lost its roster asks for full and gets every worker, not a delta", async () => {
+    const t = setup();
+    const { post } = await kiosk(t);
+    const a = await addWorker(t, { template: unit(3) });
+    const r1 = await post("/roster", { cursor: null });
+    await post("/roster/ack", { receiptId: r1.body.receipt.id });
+    const b = await addWorker(t, { template: unit(4) });
+    const full = await post("/roster", { cursor: null, full: true });
+    expect(full.body).toMatchObject({ mode: "full", done: true });
+    expect(full.body.workers.map((w: { id: string }) => w.id)).toEqual([a, b]);
+    expect((await post("/roster/ack", { receiptId: full.body.receipt.id })).body).toEqual({ appliedSequence: 2 });
+  });
+
   test("purge is confirmed only by an ack whose receipt includes it, even when racing a receipt", async () => {
     const t = setup();
     const { kioskId, post } = await kiosk(t);

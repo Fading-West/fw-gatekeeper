@@ -121,9 +121,10 @@ export const roster = internalMutation({
     let after: number | null;
     if (cursor === null || cursor === undefined) {
       // New receipt: sequence is read before the roster read; the server owns the cursor.
+      // `full: true` = the kiosk holds no roster (new data dir, replaced device): send everything.
       receipt = {
         id: `r_${crypto.randomUUID()}`, sequence: (await rosterCounter(ctx)).value,
-        sinceSequence: k.rosterAppliedSequence, issuedAt: s.now,
+        sinceSequence: a.body?.full === true ? null : k.rosterAppliedSequence, issuedAt: s.now,
       };
       await ctx.db.patch(k._id, { pendingReceipt: receipt });
       after = receipt.sinceSequence;

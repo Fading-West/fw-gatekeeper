@@ -6,6 +6,7 @@ from conftest import unit
 from fake_server import TOKEN, supervisor, worker
 from fwg_kiosk.api import Api, ApiError
 from fwg_kiosk.config import constants
+from fwg_kiosk.store import Store
 from fwg_kiosk.sync import Backoff, Sync
 from test_store import T0, face
 
@@ -82,7 +83,7 @@ def test_roster_full_then_delta_ack_after_reload(fake, store, api):
         ("http", "/roster/ack")]  # ack only after the matcher reloaded
     assert fake.applied == 2
     roster_bodies = [b for p, b, _ in fake.requests if p == "/roster"]
-    assert roster_bodies[0] == {"cursor": None} and roster_bodies[1]["receiptId"].startswith("r_")
+    assert roster_bodies[0] == {"cursor": None, "full": True} and roster_bodies[1]["receiptId"].startswith("r_")
     # nothing new: no roster call
     n = paths(fake).count("/roster")
     s.cycle()
@@ -92,6 +93,16 @@ def test_roster_full_then_delta_ack_after_reload(fake, store, api):
     fake.workers["w3"] = worker("w3", "C", unit(3), sequence=4)
     s.cycle()
     assert set(store.templates(C["face"]["modelVersion"])) == {"w2", "w3"} and fake.applied == 4
+
+
+def test_wiped_kiosk_gets_full_roster_although_server_saw_an_ack(fake, store, api, tmp_path):
+    fake.workers = {"w1": worker("w1", "A", unit(1), sequence=1)}
+    make_sync(store, api).cycle()
+    fake.workers["w2"] = worker("w2", "B", unit(2), sequence=2)
+    fresh = Store(tmp_path / "wiped.db")  # same credential, data dir lost
+    make_sync(fresh, api).cycle()
+    assert {w["worker_id"] for w in fresh.workers()} == {"w1", "w2"}
+    assert [b for p, b, _ in fake.requests if p == "/roster"][-1] == {"cursor": None, "full": True}
 
 
 def test_roster_full_mode_deletes_absent(fake, store, api):
@@ -106,7 +117,7 @@ def test_roster_409_restarts_from_cursor_null(fake, store, api):
     fake.fail["/roster/ack"] = [409]
     make_sync(store, api).cycle()
     bodies = [b for p, b, _ in fake.requests if p == "/roster"]
-    assert bodies == [{"cursor": None}, {"cursor": None}] and fake.applied == 1
+    assert bodies == [{"cursor": None, "full": True}, {"cursor": None}] and fake.applied == 1
 
 
 def test_roster_not_acked_when_apply_fails(fake, store, api):

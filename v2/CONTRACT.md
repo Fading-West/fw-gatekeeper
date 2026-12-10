@@ -262,9 +262,10 @@ only write that refreshes `lastSeenAt` (health checks must be read-only elsewher
 ### 6.2 Roster: `POST /roster`, `POST /roster/ack`
 
 Kiosk calls `/roster` when `rosterSequence > rosterAppliedSequence`, when it has never applied one, or
-after a 409. First page: `{ "cursor": null }`. The server **issues a new receipt** (replacing any
+after a 409. First page: `{ "cursor": null }`, plus `"full": true` when the kiosk holds no roster
+(new or wiped data dir). The server **issues a new receipt** (replacing any
 pending one) with `sequence` = counter value read **before** the roster read and
-`sinceSequence` = `kiosks.rosterAppliedSequence` (null → full roster). The server owns the cursor; the
+`sinceSequence` = `kiosks.rosterAppliedSequence`, or null when `full` (null → full roster). The server owns the cursor; the
 client never sends a sequence.
 
 ```json

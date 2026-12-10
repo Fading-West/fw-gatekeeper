@@ -96,7 +96,8 @@ class FakeConvex:
 
     def r_roster(self, body):
         if body.get("cursor") is None:
-            self.receipt = {"id": f"r_{len(self.requests)}", "sequence": self.sequence, "since": self.applied}
+            since = None if body.get("full") else self.applied
+            self.receipt = {"id": f"r_{len(self.requests)}", "sequence": self.sequence, "since": since}
         elif not self.receipt or body.get("receiptId") != self.receipt["id"]:
             return 409, {"error": {"code": "RECEIPT_UNKNOWN", "message": "restart"}}
         since = self.receipt["since"]

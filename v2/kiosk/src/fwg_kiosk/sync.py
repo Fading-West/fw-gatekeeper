@@ -80,7 +80,9 @@ class Sync:
         """Pages -> one SQLite transaction -> reload matcher -> ack. A 409 restarts from cursor null once."""
         for attempt in range(2):
             try:
-                page = self.api.post("/roster", {"cursor": None})
+                # No local roster yet (new or wiped data dir): the server's applied sequence is not ours.
+                first = {"cursor": None} if self.store.meta("roster_applied") else {"cursor": None, "full": True}
+                page = self.api.post("/roster", first)
                 receipt, mode, workers = page["receipt"], page["mode"], list(page["workers"])
                 while not page["done"]:
                     page = self.api.post("/roster", {"cursor": page["cursor"], "receiptId": receipt["id"]})
