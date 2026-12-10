@@ -130,6 +130,25 @@ describe("closeout (R-CLOSE-*)", () => {
     expect((await w.admin.as.query(api.closeouts.list, { from: "2026-12-08", to: D })).map((r) => r.status)).toEqual(["none", "completed"]);
   });
 
+  test("completing is refused while rows predate a scheduled start that has passed, until the cron catches up (S4)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T12:50:00Z"); // 06:50, before the 07:00 start
+    await addSchedule(t, { start: "07:00", end: "15:30" });
+    await addWorker(t);
+    await t.mutation(internal.engine.recomputeBatch, { dates: [D], cursor: null }); // not yet due
+    vi.setSystemTime(at("2026-12-09T13:02:00Z")); // 07:02: the worker is missing, but the stored row still says not yet due
+    const complete = async () => {
+      const view = await w.sup.as.query(api.closeouts.get, { date: D });
+      return w.sup.as.mutation(api.closeouts.save, {
+        date: D, expectedRevision: view.revision, action: "complete", notes: "signed early", acknowledge: true, blockerDigest: view.blockerDigest,
+      });
+    };
+    await expectCode(complete(), "INVALID_ARGUMENT");
+    await t.mutation(internal.engine.recomputeBatch, { dates: [D], cursor: null }); // the next cron
+    expect(await complete()).toEqual({ revision: 1, status: "completed" });
+    expect((await w.sup.as.query(api.closeouts.get, { date: D })).signed).toMatchObject({ missing: 1, notYetDue: 0 });
+  });
+
   test("an overnight next-day clock-out correction changes the signed evidence (R-CLOSE-06/07, R-CORR-07)", async () => {
     const t = setup();
     const w = await world(t, "2026-12-10T14:00:00Z"); // Dec 10, 08:00 factory time
