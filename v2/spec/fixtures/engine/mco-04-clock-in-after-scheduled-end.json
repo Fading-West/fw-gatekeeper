@@ -1,0 +1,41 @@
+{
+  "rules": [
+    "R-EXC-MCO-04",
+    "R-EXC-LA"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-10T09:00:00-06:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T16:00:00-06:00"
+    }
+  ],
+  "expect": {
+    "exceptions": [
+      {
+        "key": "2026-12-09:late_arrival:w1",
+        "type": "late_arrival",
+        "severity": "critical"
+      },
+      {
+        "key": "2026-12-09:missing_clock_out:w1",
+        "type": "missing_clock_out",
+        "suggestion": {
+          "action": "review_only",
+          "why": "clock_in_after_scheduled_end"
+        }
+      }
+    ]
+  }
+}

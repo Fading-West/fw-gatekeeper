@@ -1,0 +1,40 @@
+{
+  "rules": [
+    "R-PAIR-08",
+    "R-HOURS-03"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-10",
+  "now": "2026-12-10T06:30:00-06:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Night",
+      "start": "22:00",
+      "end": "23:00"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T22:00:00-06:00"
+    },
+    {
+      "ref": "p:2",
+      "type": "out",
+      "at": "2026-12-10T06:00:00-06:00"
+    }
+  ],
+  "expect": {
+    "shift": {
+      "intervals": [],
+      "hoursMs": 0,
+      "withheld": [],
+      "overnightFrom": "2026-12-09",
+      "punchCount": 1,
+      "arrival": "not_yet_due"
+    },
+    "exceptions": []
+  }
+}

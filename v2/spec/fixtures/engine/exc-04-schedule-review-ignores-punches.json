@@ -1,0 +1,92 @@
+{
+  "rules": [
+    "R-EXC-04",
+    "R-EXC-SCHED"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    },
+    {
+      "_id": "s2",
+      "start": "08:00",
+      "end": "16:00"
+    }
+  ],
+  "punches": [],
+  "steps": [
+    {
+      "now": "2026-12-09T09:00:00-06:00",
+      "review": [
+        {
+          "key": "2026-12-09:ambiguous_schedule:w1",
+          "status": "reviewed"
+        }
+      ],
+      "expect": {
+        "exceptions": [
+          {
+            "key": "2026-12-09:ambiguous_schedule:w1",
+            "type": "ambiguous_schedule"
+          }
+        ],
+        "statuses": {
+          "2026-12-09:ambiguous_schedule:w1": "reviewed"
+        }
+      }
+    },
+    {
+      "now": "2026-12-09T10:00:00-06:00",
+      "punches": [
+        {
+          "ref": "p:1",
+          "type": "in",
+          "at": "2026-12-09T07:00:00-06:00"
+        }
+      ],
+      "expect": {
+        "exceptions": [
+          {
+            "key": "2026-12-09:ambiguous_schedule:w1",
+            "type": "ambiguous_schedule"
+          }
+        ],
+        "statuses": {
+          "2026-12-09:ambiguous_schedule:w1": "reviewed"
+        }
+      }
+    },
+    {
+      "now": "2026-12-09T10:00:00-06:00",
+      "schedules": [
+        {
+          "_id": "s1",
+          "name": "Day",
+          "start": "07:00",
+          "end": "15:30"
+        },
+        {
+          "_id": "s2",
+          "start": "08:00",
+          "end": "16:30"
+        }
+      ],
+      "expect": {
+        "exceptions": [
+          {
+            "key": "2026-12-09:ambiguous_schedule:w1",
+            "type": "ambiguous_schedule"
+          }
+        ],
+        "statuses": {
+          "2026-12-09:ambiguous_schedule:w1": "open"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "rules": [
+    "R-SCHED-03",
+    "R-EXC-SCHED"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T12:00:00-06:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "start": "07:00",
+      "end": "15:30",
+      "days": [
+        1,
+        2
+      ]
+    }
+  ],
+  "punches": [],
+  "expect": {
+    "shift": {
+      "assignment": "none",
+      "arrival": "unscheduled"
+    },
+    "exceptions": []
+  }
+}

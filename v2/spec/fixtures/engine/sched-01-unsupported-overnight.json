@@ -1,0 +1,42 @@
+{
+  "rules": [
+    "R-SCHED-01",
+    "R-EXC-SCHED"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T23:00:00-06:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Overnight",
+      "start": "22:00",
+      "end": "06:00"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T07:00:00-06:00"
+    }
+  ],
+  "expect": {
+    "shift": {
+      "assignment": "unsupported",
+      "scheduleId": "s1",
+      "arrival": "unscheduled"
+    },
+    "exceptions": [
+      {
+        "key": "2026-12-09:unsupported_schedule:w1",
+        "type": "unsupported_schedule",
+        "severity": "critical",
+        "suggestion": {
+          "action": "review_only",
+          "why": "schedule_config"
+        }
+      }
+    ]
+  }
+}

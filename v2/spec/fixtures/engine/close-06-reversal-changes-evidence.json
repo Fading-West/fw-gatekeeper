@@ -1,0 +1,75 @@
+{
+  "rules": [
+    "R-CLOSE-06",
+    "R-CORR-05",
+    "R-CORR-06"
+  ],
+  "timezone": "America/Chicago",
+  "kind": "closeout",
+  "evidence": {
+    "inputs": [
+      {
+        "punches": [
+          {
+            "_id": "p1",
+            "workerId": "w1",
+            "type": "in",
+            "occurredAt": 1,
+            "kioskId": "k1",
+            "source": "face",
+            "idempotencyKey": "a"
+          }
+        ],
+        "corrections": [
+          {
+            "_id": "c1",
+            "workerId": "w1",
+            "action": "add_out",
+            "occurredAt": 2,
+            "punchId": null,
+            "reason": "r",
+            "actorId": "m1",
+            "createdAt": 3,
+            "reversal": null
+          }
+        ],
+        "crossDay": []
+      },
+      {
+        "punches": [
+          {
+            "_id": "p1",
+            "workerId": "w1",
+            "type": "in",
+            "occurredAt": 1,
+            "kioskId": "k1",
+            "source": "face",
+            "idempotencyKey": "a"
+          }
+        ],
+        "corrections": [
+          {
+            "_id": "c1",
+            "workerId": "w1",
+            "action": "add_out",
+            "occurredAt": 2,
+            "punchId": null,
+            "reason": "r",
+            "actorId": "m1",
+            "createdAt": 3,
+            "reversal": {
+              "reason": "wrong day",
+              "actorId": "m2",
+              "at": 9
+            }
+          }
+        ],
+        "crossDay": []
+      }
+    ],
+    "expectSame": false,
+    "expectSecond": {
+      "corrections": 1
+    }
+  }
+}

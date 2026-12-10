@@ -1,0 +1,292 @@
+{
+  "rules": [
+    "R-CLOSE-01",
+    "R-CLOSE-03",
+    "R-CLOSE-04",
+    "R-CLOSE-05"
+  ],
+  "timezone": "America/Chicago",
+  "kind": "closeout",
+  "cases": [
+    {
+      "name": "first save needs null revision",
+      "existing": null,
+      "args": {
+        "expectedRevision": 0,
+        "action": "save"
+      },
+      "current": {
+        "total": 7,
+        "digest": "d1"
+      },
+      "expect": {
+        "code": "CLOSEOUT_REVISION_CONFLICT"
+      }
+    },
+    {
+      "name": "first save",
+      "existing": null,
+      "args": {
+        "expectedRevision": null,
+        "action": "save",
+        "notes": "  draft "
+      },
+      "current": {
+        "total": 7,
+        "digest": "d1"
+      },
+      "expect": {
+        "status": "open",
+        "revision": 1,
+        "notes": "draft",
+        "acknowledged": false
+      }
+    },
+    {
+      "name": "stale revision",
+      "existing": {
+        "status": "open",
+        "revision": 3,
+        "notes": null,
+        "acknowledged": false,
+        "blockerDigest": null
+      },
+      "args": {
+        "expectedRevision": 2,
+        "action": "save"
+      },
+      "current": {
+        "total": 7,
+        "digest": "d1"
+      },
+      "expect": {
+        "code": "CLOSEOUT_REVISION_CONFLICT"
+      }
+    },
+    {
+      "name": "complete with blockers needs acknowledgement",
+      "existing": null,
+      "args": {
+        "expectedRevision": null,
+        "action": "complete",
+        "notes": "n"
+      },
+      "current": {
+        "total": 7,
+        "digest": "d1"
+      },
+      "expect": {
+        "code": "CLOSEOUT_ACK_REQUIRED"
+      }
+    },
+    {
+      "name": "acknowledgement needs a note",
+      "existing": null,
+      "args": {
+        "expectedRevision": null,
+        "action": "complete",
+        "acknowledge": true,
+        "blockerDigest": "d1"
+      },
+      "current": {
+        "total": 7,
+        "digest": "d1"
+      },
+      "expect": {
+        "code": "CLOSEOUT_ACK_REQUIRED"
+      }
+    },
+    {
+      "name": "acknowledgement of other blockers",
+      "existing": null,
+      "args": {
+        "expectedRevision": null,
+        "action": "complete",
+        "acknowledge": true,
+        "blockerDigest": "d0",
+        "notes": "n"
+      },
+      "current": {
+        "total": 7,
+        "digest": "d1"
+      },
+      "expect": {
+        "code": "CLOSEOUT_BLOCKERS_CHANGED"
+      }
+    },
+    {
+      "name": "complete acknowledged",
+      "existing": null,
+      "args": {
+        "expectedRevision": null,
+        "action": "complete",
+        "acknowledge": true,
+        "blockerDigest": "d1",
+        "notes": "kiosk was off"
+      },
+      "current": {
+        "total": 7,
+        "digest": "d1"
+      },
+      "expect": {
+        "status": "completed",
+        "revision": 1,
+        "acknowledged": true,
+        "blockerDigest": "d1",
+        "notes": "kiosk was off"
+      }
+    },
+    {
+      "name": "stored acknowledgement goes stale when blockers change",
+      "existing": {
+        "status": "open",
+        "revision": 1,
+        "notes": "n",
+        "acknowledged": true,
+        "blockerDigest": "d0"
+      },
+      "args": {
+        "expectedRevision": 1,
+        "action": "complete",
+        "blockerDigest": "d0"
+      },
+      "current": {
+        "total": 7,
+        "digest": "d1"
+      },
+      "expect": {
+        "code": "CLOSEOUT_BLOCKERS_CHANGED"
+      }
+    },
+    {
+      "name": "stored acknowledgement still valid",
+      "existing": {
+        "status": "open",
+        "revision": 1,
+        "notes": "n",
+        "acknowledged": true,
+        "blockerDigest": "d1"
+      },
+      "args": {
+        "expectedRevision": 1,
+        "action": "complete"
+      },
+      "current": {
+        "total": 7,
+        "digest": "d1"
+      },
+      "expect": {
+        "status": "completed",
+        "revision": 2
+      }
+    },
+    {
+      "name": "no blockers completes without a note",
+      "existing": null,
+      "args": {
+        "expectedRevision": null,
+        "action": "complete"
+      },
+      "current": {
+        "total": 0,
+        "digest": "d9"
+      },
+      "expect": {
+        "status": "completed",
+        "acknowledged": false,
+        "blockerDigest": null
+      }
+    },
+    {
+      "name": "complete twice does nothing",
+      "existing": {
+        "status": "completed",
+        "revision": 4,
+        "notes": null,
+        "acknowledged": false,
+        "blockerDigest": null
+      },
+      "args": {
+        "expectedRevision": 4,
+        "action": "complete"
+      },
+      "current": {
+        "total": 7,
+        "digest": "d1"
+      },
+      "expect": {
+        "noop": true,
+        "status": "completed",
+        "revision": 4
+      }
+    },
+    {
+      "name": "notes locked while completed",
+      "existing": {
+        "status": "completed",
+        "revision": 4,
+        "notes": null,
+        "acknowledged": false,
+        "blockerDigest": null
+      },
+      "args": {
+        "expectedRevision": 4,
+        "action": "save",
+        "notes": "x"
+      },
+      "current": {
+        "total": 7,
+        "digest": "d1"
+      },
+      "expect": {
+        "code": "INVALID_ARGUMENT"
+      }
+    },
+    {
+      "name": "reopen clears acknowledgement",
+      "existing": {
+        "status": "completed",
+        "revision": 4,
+        "notes": "n",
+        "acknowledged": true,
+        "blockerDigest": "d1"
+      },
+      "args": {
+        "expectedRevision": 4,
+        "action": "reopen"
+      },
+      "current": {
+        "total": 7,
+        "digest": "d1"
+      },
+      "expect": {
+        "status": "reopened",
+        "revision": 5,
+        "acknowledged": false,
+        "blockerDigest": null,
+        "notes": "n"
+      }
+    },
+    {
+      "name": "reopen only when completed",
+      "existing": {
+        "status": "open",
+        "revision": 1,
+        "notes": null,
+        "acknowledged": false,
+        "blockerDigest": null
+      },
+      "args": {
+        "expectedRevision": 1,
+        "action": "reopen"
+      },
+      "current": {
+        "total": 7,
+        "digest": "d1"
+      },
+      "expect": {
+        "code": "INVALID_ARGUMENT"
+      }
+    }
+  ]
+}

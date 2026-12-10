@@ -1,0 +1,54 @@
+{
+  "rules": [
+    "R-EXC-SEQ-03",
+    "R-CORR-01"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T23:45:00-06:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T07:00:00-06:00"
+    },
+    {
+      "ref": "p:2",
+      "type": "out",
+      "at": "2026-12-09T15:30:00-06:00"
+    }
+  ],
+  "corrections": [
+    {
+      "id": "c1",
+      "action": "add_out",
+      "at": "2026-12-09T23:30:00-06:00"
+    }
+  ],
+  "expect": {
+    "shift": {
+      "withheld": [
+        "orphan_out"
+      ]
+    },
+    "exceptions": [
+      {
+        "key": "2026-12-09:scan_sequence:w1:c:c1",
+        "type": "scan_sequence",
+        "severity": "warning",
+        "suggestion": {
+          "action": "review_only",
+          "why": "added_by_correction"
+        }
+      }
+    ]
+  }
+}

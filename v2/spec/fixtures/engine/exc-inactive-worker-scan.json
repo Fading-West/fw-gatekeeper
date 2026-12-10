@@ -1,0 +1,57 @@
+{
+  "rules": [
+    "R-EXC-INACTIVE"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T13:00:00-06:00",
+  "worker": {
+    "active": false,
+    "deactivatedAt": "2026-12-09T10:00:00-06:00"
+  },
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T09:00:00-06:00"
+    },
+    {
+      "ref": "p:2",
+      "type": "in",
+      "at": "2026-12-09T11:00:00-06:00"
+    },
+    {
+      "ref": "p:3",
+      "type": "in",
+      "at": "2026-12-09T12:00:00-06:00",
+      "source": "manual"
+    }
+  ],
+  "expect": {
+    "shift": {
+      "arrival": "no_arrival_checks"
+    },
+    "exceptions": [
+      {
+        "key": "2026-12-09:inactive_worker_scan:w1:p:2",
+        "type": "inactive_worker_scan",
+        "severity": "critical",
+        "suggestion": {
+          "action": "review_only",
+          "why": "access_review"
+        },
+        "facts": {
+          "deactivatedAt": "2026-12-09T10:00:00-06:00"
+        }
+      }
+    ]
+  }
+}

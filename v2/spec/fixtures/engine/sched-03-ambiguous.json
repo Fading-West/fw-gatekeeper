@@ -1,0 +1,48 @@
+{
+  "rules": [
+    "R-SCHED-03",
+    "R-EXC-SCHED"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T12:00:00-06:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    },
+    {
+      "_id": "s2",
+      "start": "08:00",
+      "end": "16:00"
+    }
+  ],
+  "punches": [],
+  "expect": {
+    "shift": {
+      "assignment": "ambiguous",
+      "scheduleId": null,
+      "arrival": "unscheduled"
+    },
+    "exceptions": [
+      {
+        "key": "2026-12-09:ambiguous_schedule:w1",
+        "type": "ambiguous_schedule",
+        "severity": "critical",
+        "suggestion": {
+          "action": "review_only",
+          "why": "schedule_config"
+        },
+        "facts": {
+          "candidateScheduleIds": [
+            "s1",
+            "s2"
+          ],
+          "assignmentTier": "default"
+        }
+      }
+    ]
+  }
+}

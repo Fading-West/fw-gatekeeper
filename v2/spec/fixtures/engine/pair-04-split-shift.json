@@ -1,0 +1,49 @@
+{
+  "rules": [
+    "R-PAIR-04",
+    "R-HOURS-01"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T23:00:00-06:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "name": "Day",
+      "start": "07:00",
+      "end": "15:30"
+    }
+  ],
+  "punches": [
+    {
+      "ref": "p:1",
+      "type": "in",
+      "at": "2026-12-09T06:00:00-06:00"
+    },
+    {
+      "ref": "p:2",
+      "type": "out",
+      "at": "2026-12-09T10:00:00-06:00"
+    },
+    {
+      "ref": "p:3",
+      "type": "in",
+      "at": "2026-12-09T11:00:00-06:00"
+    },
+    {
+      "ref": "p:4",
+      "type": "out",
+      "at": "2026-12-09T15:00:00-06:00"
+    }
+  ],
+  "expect": {
+    "shift": {
+      "hoursMs": 28800000,
+      "withheld": [],
+      "firstInAt": "2026-12-09T06:00:00-06:00",
+      "lastOutAt": "2026-12-09T15:00:00-06:00",
+      "arrival": "on_time"
+    },
+    "exceptions": []
+  }
+}

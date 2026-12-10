@@ -1,0 +1,32 @@
+{
+  "rules": [
+    "R-ATT-02",
+    "R-EXC-MA"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-03-08",
+  "now": "2026-03-08T03:00:01-05:00",
+  "schedules": [
+    {
+      "_id": "s1",
+      "start": "02:30",
+      "end": "10:00"
+    }
+  ],
+  "punches": [],
+  "expect": {
+    "shift": {
+      "arrival": "missing"
+    },
+    "exceptions": [
+      {
+        "key": "2026-03-08:missing_arrival:w1",
+        "type": "missing_arrival",
+        "suggestion": {
+          "action": "add_in",
+          "at": "2026-03-08T03:00:00-05:00"
+        }
+      }
+    ]
+  }
+}

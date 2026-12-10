@@ -1,0 +1,282 @@
+{
+  "rules": [
+    "R-CORR-01",
+    "R-CORR-02",
+    "R-CORR-03",
+    "R-CORR-04"
+  ],
+  "timezone": "America/Chicago",
+  "kind": "correction",
+  "now": "2026-12-09T12:00:00-06:00",
+  "cases": [
+    {
+      "name": "add_in ok",
+      "input": {
+        "action": "add_in",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "forgot to scan",
+        "occurredAt": "2026-12-09T07:00:00-06:00"
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "reason required",
+      "input": {
+        "action": "add_in",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "  ",
+        "occurredAt": "2026-12-09T07:00:00-06:00"
+      },
+      "expect": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "reason too long",
+      "input": {
+        "action": "add_in",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "occurredAt": "2026-12-09T07:00:00-06:00"
+      },
+      "expect": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "reason at limit",
+      "input": {
+        "action": "add_in",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "occurredAt": "2026-12-09T07:00:00-06:00"
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "time on another date",
+      "input": {
+        "action": "add_out",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "r",
+        "occurredAt": "2026-12-10T00:30:00-06:00"
+      },
+      "expect": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "one minute in the future is allowed",
+      "input": {
+        "action": "add_out",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "r",
+        "occurredAt": "2026-12-09T12:01:00-06:00"
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "more than one minute in the future",
+      "input": {
+        "action": "add_out",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "r",
+        "occurredAt": "2026-12-09T12:01:01-06:00"
+      },
+      "expect": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "void ok",
+      "input": {
+        "action": "void",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "double scan",
+        "punchId": "p1",
+        "punch": {
+          "workerId": "w1",
+          "factoryDate": "2026-12-09",
+          "source": "face"
+        }
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "void other worker",
+      "input": {
+        "action": "void",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "r",
+        "punchId": "p1",
+        "punch": {
+          "workerId": "w2",
+          "factoryDate": "2026-12-09",
+          "source": "face"
+        }
+      },
+      "expect": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "void other date",
+      "input": {
+        "action": "void",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "r",
+        "punchId": "p1",
+        "punch": {
+          "workerId": "w1",
+          "factoryDate": "2026-12-08",
+          "source": "face"
+        }
+      },
+      "expect": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "void twice",
+      "input": {
+        "action": "void",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "r",
+        "punchId": "p1",
+        "punch": {
+          "workerId": "w1",
+          "factoryDate": "2026-12-09",
+          "source": "face"
+        },
+        "activeVoidExists": true
+      },
+      "expect": "CORRECTION_CONFLICT"
+    },
+    {
+      "name": "void a missing punch",
+      "input": {
+        "action": "void",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "r",
+        "punchId": "p1",
+        "punch": null
+      },
+      "expect": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "from exception, unchanged evidence",
+      "input": {
+        "action": "add_in",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "r",
+        "occurredAt": "2026-12-09T07:00:00-06:00",
+        "exceptionEvidenceKey": "e1",
+        "exception": {
+          "workerId": "w1",
+          "factoryDate": "2026-12-09",
+          "evidenceKey": "e1",
+          "status": "open",
+          "suggestion": {
+            "action": "add_in",
+            "at": "2026-12-09T07:00:00-06:00"
+          }
+        }
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "from exception, evidence changed",
+      "input": {
+        "action": "add_in",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "r",
+        "occurredAt": "2026-12-09T07:00:00-06:00",
+        "exceptionEvidenceKey": "e0",
+        "exception": {
+          "workerId": "w1",
+          "factoryDate": "2026-12-09",
+          "evidenceKey": "e1",
+          "status": "open",
+          "suggestion": {
+            "action": "add_in",
+            "at": "2026-12-09T07:00:00-06:00"
+          }
+        }
+      },
+      "expect": "EXCEPTION_CHANGED"
+    },
+    {
+      "name": "from exception, wrong action",
+      "input": {
+        "action": "add_out",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "r",
+        "occurredAt": "2026-12-09T07:00:00-06:00",
+        "exceptionEvidenceKey": "e1",
+        "exception": {
+          "workerId": "w1",
+          "factoryDate": "2026-12-09",
+          "evidenceKey": "e1",
+          "status": "open",
+          "suggestion": {
+            "action": "add_in",
+            "at": "2026-12-09T07:00:00-06:00"
+          }
+        }
+      },
+      "expect": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "from exception, void of another punch",
+      "input": {
+        "action": "void",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "r",
+        "punchId": "p2",
+        "punch": {
+          "workerId": "w1",
+          "factoryDate": "2026-12-09",
+          "source": "face"
+        },
+        "exceptionEvidenceKey": "e1",
+        "exception": {
+          "workerId": "w1",
+          "factoryDate": "2026-12-09",
+          "evidenceKey": "e1",
+          "status": "open",
+          "suggestion": {
+            "action": "void",
+            "punchId": "p1"
+          }
+        }
+      },
+      "expect": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "from cleared exception",
+      "input": {
+        "action": "add_in",
+        "workerId": "w1",
+        "date": "2026-12-09",
+        "reason": "r",
+        "occurredAt": "2026-12-09T07:00:00-06:00",
+        "exceptionEvidenceKey": "e1",
+        "exception": {
+          "workerId": "w1",
+          "factoryDate": "2026-12-09",
+          "evidenceKey": "e1",
+          "status": "cleared",
+          "suggestion": {
+            "action": "add_in",
+            "at": "2026-12-09T07:00:00-06:00"
+          }
+        }
+      },
+      "expect": "EXCEPTION_CHANGED"
+    }
+  ]
+}

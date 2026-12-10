@@ -1,0 +1,51 @@
+{
+  "rules": [
+    "R-EXC-SEQ-01",
+    "R-EXC-SEQ-02",
+    "R-EXC-SEQ-03"
+  ],
+  "timezone": "America/Chicago",
+  "date": "2026-12-09",
+  "now": "2026-12-09T12:00:00-06:00",
+  "schedules": [],
+  "punches": [
+    {
+      "ref": "p:0",
+      "type": "in",
+      "at": "2026-12-08T08:00:00-06:00"
+    },
+    {
+      "ref": "p:1",
+      "type": "out",
+      "at": "2026-12-08T12:00:00-06:00"
+    },
+    {
+      "ref": "p:2",
+      "type": "out",
+      "at": "2026-12-09T01:00:00-06:00"
+    }
+  ],
+  "expect": {
+    "shift": {
+      "withheld": [
+        "orphan_out"
+      ]
+    },
+    "exceptions": [
+      {
+        "key": "2026-12-09:scan_sequence:w1:p:2",
+        "type": "scan_sequence",
+        "severity": "critical",
+        "suggestion": {
+          "action": "review_only",
+          "why": "repeat_crosses_midnight"
+        }
+      },
+      {
+        "key": "2026-12-09:unassigned_schedule:w1",
+        "type": "unassigned_schedule",
+        "severity": "warning"
+      }
+    ]
+  }
+}
