@@ -139,6 +139,20 @@ def test_roster_409_restarts_from_cursor_null(fake, store, api):
     assert bodies == [{"cursor": None, "full": True}, {"cursor": None}] and fake.applied == 1
 
 
+def test_roster_409_twice_still_uploads_punches_and_retries_next_cycle(fake, store, api):
+    fake.workers = {"w1": worker("w1", "A", unit(1))}
+    s = make_sync(store, api)
+    s.cycle()
+    key = face(store, "w1", T0).key
+    fake.workers["w2"] = worker("w2", "B", unit(2), sequence=2)  # a bulk edit keeps moving the counter
+    fake.fail["/roster/ack"] = [409, 409]
+    assert s.cycle() is True
+    assert key in fake.punches and store.counts()["queuedPunches"] == 0 and store.counts()["queuedAttempts"] == 0
+    assert fake.applied == 1
+    s.cycle()
+    assert fake.applied == 2
+
+
 def test_roster_not_acked_when_apply_fails(fake, store, api):
     fake.workers = {"w1": worker("w1", "A", unit(1))}
     s = make_sync(store, api)

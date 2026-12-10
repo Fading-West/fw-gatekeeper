@@ -61,7 +61,13 @@ class Sync:
                 self.store.replace_supervisors(res["supervisors"], res["digest"])
             applied = hb.get("rosterAppliedSequence")
             if not self.store.meta("roster_applied") or applied is None or hb["rosterSequence"] > applied:
-                self.sync_roster()
+                try:
+                    self.sync_roster()
+                except ApiError as e:
+                    if e.status != 409:
+                        raise
+                    # The roster kept changing mid-receipt (bulk edit, import): upload punches anyway, retry next cycle.
+                    log.warning("roster still changing (%s); retrying next cycle", e.code)
             self.upload("outbox_punches", "/punches", "punches")
             queued = self.store.counts()["queuedPunches"]
             if health.get("queuedPunches") and not queued:
