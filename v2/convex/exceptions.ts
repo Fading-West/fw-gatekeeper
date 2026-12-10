@@ -9,10 +9,10 @@ import type { Doc } from "./_generated/dataModel";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { correctionView } from "./corrections";
 import { workerEvidence } from "./engine";
-import { ALL, AS, audit, fail, memberActor, memberName, requireDate, requireMember } from "./lib";
+import { ALL, AS, audit, fail, memberActor, memberName, requireDate, requireMember, type Role } from "./lib";
 import { shiftView } from "./workers";
 
-export async function exceptionView(ctx: QueryCtx, e: Doc<"exceptions">): Promise<ExceptionView> {
+export async function exceptionView(ctx: QueryCtx, e: Doc<"exceptions">, viewerRole: Role): Promise<ExceptionView> {
   const worker = e.workerId ? await ctx.db.get(e.workerId) : null;
   const kiosk = e.kioskId ? await ctx.db.get(e.kioskId) : null;
   return {
@@ -20,19 +20,19 @@ export async function exceptionView(ctx: QueryCtx, e: Doc<"exceptions">): Promis
     workerId: e.workerId, workerName: worker?.name ?? null, department: worker?.department ?? null,
     kioskId: e.kioskId, kioskName: kiosk?.name ?? null, facts: e.facts as ExceptionFacts, suggestion: e.suggestion,
     firstSeenAt: e.firstSeenAt, lastSeenAt: e.lastSeenAt,
-    reviewNote: e.review?.note ?? null, reviewedByName: await memberName(ctx, e.review?.by ?? null), reviewedAt: e.review?.at ?? null,
+    reviewNote: e.review?.note ?? null, reviewedByName: viewerRole !== "viewer" ? await memberName(ctx, e.review?.by ?? null) : null, reviewedAt: e.review?.at ?? null,
   };
 }
 
 export const list = query({
   args: { date: v.string(), status: v.optional(v.union(v.literal("open"), v.literal("all"))) },
   handler: async (ctx, { date, status }): Promise<ExceptionView[]> => {
-    await requireMember(ctx, ALL);
+    const me = await requireMember(ctx, ALL);
     requireDate(date);
     const rows = status === "all"
       ? await ctx.db.query("exceptions").withIndex("by_date_status", (q) => q.eq("factoryDate", date)).collect()
       : await ctx.db.query("exceptions").withIndex("by_date_status", (q) => q.eq("factoryDate", date).eq("status", "open")).collect();
-    return Promise.all(rows.sort(compareExceptions).map((e) => exceptionView(ctx, e)));
+    return Promise.all(rows.sort(compareExceptions).map((e) => exceptionView(ctx, e, me.role)));
   },
 });
 
@@ -42,7 +42,7 @@ export const get = query({
     const me = await requireMember(ctx, ALL);
     const e = await ctx.db.get(exceptionId);
     if (!e) fail("NOT_FOUND", "This problem no longer exists.");
-    const exception = await exceptionView(ctx, e);
+    const exception = await exceptionView(ctx, e, me.role);
     if (!e.workerId) return { exception, punches: [], corrections: [], shift: null };
     const workerId = e.workerId;
     const dates = [addDays(e.factoryDate, -1), e.factoryDate, addDays(e.factoryDate, 1)];

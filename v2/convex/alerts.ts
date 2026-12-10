@@ -15,10 +15,10 @@ export const check = internalMutation({
   handler: async (ctx) => {
     const now = Date.now();
     const messages: string[] = [];
+    const unresolved = await ctx.db.query("alertEpisodes").withIndex("by_resolved", (q) => q.eq("resolvedAt", null)).collect();
     for (const k of await ctx.db.query("kiosks").withIndex("by_active", (q) => q.eq("active", true)).collect()) {
       const active = new Set(alertConditions(k, now));
-      const open = (await ctx.db.query("alertEpisodes").withIndex("by_kiosk_condition", (q) => q.eq("kioskId", k._id)).collect())
-        .filter((e) => e.resolvedAt === null);
+      const open = unresolved.filter((e) => e.kioskId === k._id);
       for (const e of open) {
         if (active.has(e.condition)) {
           if (e.lastNotifiedAt === null || now - e.lastNotifiedAt >= C.kioskHealth.alertRenotifyMs) {

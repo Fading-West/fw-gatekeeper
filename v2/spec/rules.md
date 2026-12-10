@@ -37,7 +37,7 @@ v1: `convex/scheduleTimes.ts:12-29` (first occurrence; v1 compared wall text in 
 v1: `convex/localDate.ts:1`.
 
 **R-TZ-02 Time zone is locked once punches exist.** Because factory dates are fixed at arrival, the
-time zone can only be changed before the first punch. **CHANGED**: v1 had no setting.
+time zone can only be changed before the first punch or correction. **CHANGED**: v1 had no setting.
 
 ## 2. Kiosk clocks
 

@@ -89,6 +89,25 @@ describe("stable exception ids (R-EXC-01/04)", () => {
     ]);
   });
 
+  test("viewers do not see who supervised a manual punch, added a correction, or reviewed an exception (S12)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T15:00:00Z");
+    await addSchedule(t, { start: "07:00", end: "15:30" });
+    const workerId = await addWorker(t);
+    await kioskFetch(t, (await addKiosk(t)).token)("/punches", {
+      punches: [punchRow(workerId, "in", at("2026-12-09T13:10:00Z"), { source: "manual", score: null, margin: null, supervisorId: w.sup.memberId })],
+    });
+    await w.sup.as.mutation(api.corrections.create, { workerId, date: D, action: "add_out", occurredAt: at("2026-12-09T14:00:00Z"), reason: "left early" });
+    const [late] = await listFor(t, w.sup.as);
+    await w.sup.as.mutation(api.exceptions.setStatus, { exceptionId: late.exceptionId, evidenceKey: late.evidenceKey, status: "reviewed" });
+    const viewer = await addMember(t, "viewer");
+    expect((await viewer.as.query(api.records.punches, { date: D })).map((p) => p.supervisorName)).toEqual([null, null]);
+    expect((await w.sup.as.query(api.records.punches, { date: D })).every((p) => p.supervisorName)).toBe(true);
+    expect((await listFor(t, viewer.as))[0]).toMatchObject({ status: "reviewed", reviewedByName: null });
+    expect((await viewer.as.query(api.exceptions.get, { exceptionId: late.exceptionId })).exception.reviewedByName).toBeNull();
+    expect((await listFor(t, w.sup.as))[0].reviewedByName).toBeTruthy();
+  });
+
   test("void: once while active (R-CORR-03)", async () => {
     const t = setup();
     const w = await world(t, "2026-12-09T15:00:00Z");
