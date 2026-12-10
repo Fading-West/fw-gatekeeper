@@ -152,7 +152,8 @@ applies, the worker is "unscheduled". If more than one applies, nothing is picke
 schedule-based checks are switched off for that worker-day. v1: `convex/scheduleAssignment.ts:22-24`.
 
 **R-SCHED-04 Edits apply forward.** Editing or removing a schedule recomputes today and later dates;
-past days keep what was computed then (until an admin runs a recompute for them). **CHANGED**: v1
+past days keep the schedules they were computed with, even when a late punch, a correction or the
+5-minute recompute recomputes them (until an admin runs a recompute for them). **CHANGED**: v1
 computed everything at read time, so schedule edits silently rewrote past days.
 
 ## 7. Who is expected, present, late, missing

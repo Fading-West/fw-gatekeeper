@@ -571,7 +571,8 @@ computeWorkerDay(input: {
   date: FactoryDate; timezone: string; now: EpochMs;
   punches: EffectivePunch[];            // this worker, factoryDate in [date-1, date+1]
   schedules: ScheduleDef[];             // all active
-}): { shift: Omit<Shift, "_id" | "workerId" | "factoryDate" | "computedAt">;
+  frozenCandidates?: ScheduleDef[];     // R-SCHED-04: a past date's stored shifts.scheduleCandidates
+}): { shift: Omit<Shift, "_id" | "workerId" | "factoryDate" | "computedAt">; scheduleCandidates: ScheduleDef[];
       exceptions: Array<Pick<ExceptionRow, "key" | "type" | "severity" | "evidenceKey" | "facts" | "suggestion" | "firstSeenAt" | "lastSeenAt" | "kioskId">> }
 attemptException(attempt): same exception shape | null                          // R-EXC-RECOG
 canonicalJson(value): string; sha256Hex(text): Promise<string>                   // crypto.subtle

@@ -183,6 +183,23 @@ describe("recompute rules (R-SCHED-04, R-EXC-02)", () => {
     expect(today.departments).toEqual([expect.objectContaining({ status: "not_yet_due", expected: workers.length })]);
   });
 
+  test("the 5-minute cron and late punches keep a past day's schedule after it is removed (R-SCHED-04)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T15:00:00Z"); // Dec 9, 09:00
+    const scheduleId = await addSchedule(t, { start: "07:00", end: "15:30" });
+    const idle = await addWorker(t);
+    const late = await addWorker(t);
+    await t.mutation(internal.engine.recomputeBatch, { dates: ["2026-12-08"], cursor: null });
+    await w.admin.as.mutation(api.schedules.remove, { scheduleId });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    await t.mutation(internal.engine.recomputeBatch, { dates: ["2026-12-08", D], cursor: null }); // the cron
+    await w.punch(late, "in", "2026-12-08T13:20:00Z"); // late upload for Dec 8, 07:20
+    const rows = await t.run((ctx) => ctx.db.query("shifts").withIndex("by_date", (q) => q.eq("factoryDate", "2026-12-08")).collect());
+    expect(rows.find((s) => s.workerId === idle)).toMatchObject({ arrival: "missing", scheduleId });
+    expect(rows.find((s) => s.workerId === late)).toMatchObject({ arrival: "late", minutesLate: 20, scheduleId });
+    expect(await t.run((ctx) => ctx.db.query("shifts").withIndex("by_date", (q) => q.eq("factoryDate", D)).collect())).toEqual([]);
+  });
+
   test("kiosk status cron marks silent kiosks stale then offline (R-KIOSK-01)", async () => {
     const t = setup();
     const w = await world(t, "2026-12-09T15:00:00Z");
