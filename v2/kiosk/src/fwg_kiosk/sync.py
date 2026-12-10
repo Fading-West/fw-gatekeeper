@@ -21,7 +21,7 @@ class Backoff:
         self.n, self.rand = 0, rand
 
     def next(self) -> float:
-        base = min(5.0 * 2 ** self.n, 300.0)
+        base = min(5.0 * 2 ** min(self.n, 10), 300.0)  # capped: 2.0 ** 1024 overflows a float
         self.n += 1
         return base * (0.8 + 0.4 * self.rand())
 
@@ -63,11 +63,13 @@ class Sync:
             if not self.store.meta("roster_applied") or applied is None or hb["rosterSequence"] > applied:
                 self.sync_roster()
             self.upload("outbox_punches", "/punches", "punches")
-            if health.get("queuedPunches") and not self.store.counts()["queuedPunches"]:
+            queued = self.store.counts()["queuedPunches"]
+            if health.get("queuedPunches") and not queued:
                 # The heartbeat above counted punches that are now uploaded; without a fresh one the
                 # dashboard shows "punches waiting to upload" until the next cycle after every scan.
                 self.api.post("/heartbeat", {"ntpSynced": self.ntp_synced(), "health": self.health()})
-            self.upload("outbox_attempts", "/attempts", "attempts")
+            if not queued:  # the server links an attempt's punchKey only if that punch is already there
+                self.upload("outbox_attempts", "/attempts", "attempts")
             self.store.prune()
         except ApiError as e:
             log.warning("sync stopped: %s", e)
