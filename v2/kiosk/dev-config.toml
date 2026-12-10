@@ -3,7 +3,7 @@
 server_url = "http://127.0.0.1:3211"
 credential_file = "data/credential"
 data_dir = "data"
-model_dir = "data/models"
-camera = "image:face.png"
+model_dir = "../web/public/models"   # npm run models:fetch
+camera = "image:../eval/samples/probes/pence/3.png"   # scripts/fetch-samples.py; never put real faces in git
 ui_port = 5555
 assume_ntp_synced = true
