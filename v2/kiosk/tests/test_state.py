@@ -161,3 +161,14 @@ def test_pin_ignored_while_recording():
 def test_screen_kinds_are_plain_language():
     assert S.screen(S.State())["title"] == "Look at the camera"
     assert S.screen(S.State(mode=S.DEGRADED, title=S.UNAVAILABLE))["kind"] == "unavailable"
+
+
+def test_frames_building_the_match_streak_are_not_rejections():
+    # fwg_face labels a frame that matched alone but has not yet reached the consecutive-frame
+    # count "near_miss" with passed=True. Those frames must not push the encounter toward rejection.
+    building = S.Match("w1", 0.7, 0.2, 0.5, "near_miss", False, passed=True)
+    s = S.State()
+    s, _ = S.step(s, frame(UNKNOWN))
+    for i in range(R["unknownStreakFrames"]):
+        s, fx = S.step(s, frame(building, now=10 + i * 0.1))
+        assert s.mode == S.TRACKING and fx == [] and s.streak == 0

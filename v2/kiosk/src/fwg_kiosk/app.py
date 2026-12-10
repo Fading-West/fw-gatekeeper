@@ -207,7 +207,8 @@ class Kiosk:
         live = "not_checked"
         if r.approved and self.settings.get("livenessRequired") and self.kit.liveness.available:
             live = "passed" if self.kit.liveness.check(frame.bgr, a.detection).live else "failed"
-        m = S.Match(r.worker_id, float(r.best), _f(r.second), _f(r.margin), r.decision, bool(r.approved))
+        m = S.Match(r.worker_id, float(r.best), _f(r.second), _f(r.margin), r.decision, bool(r.approved),
+                    bool(getattr(r, "passed", False)))
         return S.FaceFrame(self.clock(), frame.ts_mono, frame.generation, m, live)
 
     # ------------------------------------------------------------------ supervisor mode

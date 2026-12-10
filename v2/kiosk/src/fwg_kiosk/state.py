@@ -27,6 +27,7 @@ class Match:
     margin: float | None
     decision: str  # accepted | near_miss | rejected_ambiguous | rejected_unknown
     approved: bool
+    passed: bool = False  # this frame alone matched; still building the consecutive-frame streak
 
 
 # ---------------------------------------------------------------- events
@@ -171,7 +172,7 @@ def step(s: State, e) -> tuple[State, list]:
                         [WriteAttempt("rejected_liveness", m, "failed"), ResetMatcher()])
             return (replace(s, mode=RECORDING, streak=0, last=m, last_frame_ts=e.frame_ts, title="", detail=""),
                     [RecordPunch(m, e.liveness), ResetMatcher()])
-        if m.decision != "accepted":
+        if m.decision != "accepted" and not m.passed:
             streak = s.streak + 1
             if streak >= R["unknownStreakFrames"]:
                 return (replace(_idle(s), mode=REJECTED, until=e.now + R["displayFailureSeconds"],
