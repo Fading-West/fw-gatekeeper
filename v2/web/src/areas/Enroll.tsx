@@ -84,7 +84,12 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
       return setPhase({ kind: "error", message: cameraErrorText(e), retry: "camera" });
     }
     try {
-      engine.current ??= await import("../../../face/web").then((m) => m.loadFaceEngine());
+      if (!engine.current) {
+        const eng = await import("../../../face/web").then((m) => m.loadFaceEngine());
+        // Cancelled or unmounted while loading: the unmount cleanup saw no engine, so dispose this one here.
+        if (closed.current) return void eng.dispose();
+        engine.current = eng;
+      }
     } catch (e) {
       stopCamera();
       return setPhase({ kind: "error", message: modelErrorText(e), retry: "camera" });
@@ -143,6 +148,7 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
         let result;
         try {
           const { imageDataToRgb } = await import("../../../face/web");
+          if (stopped) return;
           const pending = eng.analyze(imageDataToRgb(ctx.getImageData(0, 0, grab.width, grab.height)));
           analyzing.current = pending.catch(() => undefined);
           result = await pending;
