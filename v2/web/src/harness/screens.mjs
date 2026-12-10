@@ -1,0 +1,92 @@
+// TEST HARNESS ONLY. Screenshots of every area at phone (375) and desktop (1280) width against fixtures.
+// Usage: npm run screens   (PLAYWRIGHT_MODULE=<path to playwright/index.mjs> if playwright isn't resolvable)
+// Output: /tmp/fwg-v2-screens/<name>-<width>.png (override with SCREENS_DIR).
+/* global document, window -- used inside page.evaluate callbacks, which run in the browser */
+import { mkdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
+const outDir = process.env.SCREENS_DIR ?? "/tmp/fwg-v2-screens";
+mkdirSync(outDir, { recursive: true });
+
+const PORT = 5179;
+const server = await createServer({
+  configFile: fileURLToPath(new URL("../../../vite.config.ts", import.meta.url)),
+  mode: "harness",
+  server: { port: PORT, strictPort: true },
+  logLevel: "warn",
+});
+await server.listen();
+
+const consent = async (page) => {
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Start camera" }).click();
+};
+
+/** [name, url, optional interaction] */
+const SHOTS = [
+  ["login", "/login?signedout=1"],
+  ["change-password", "/?mustchange=1"],
+  ["today", "/"],
+  ["today-missing-filter", "/?show=missing"],
+  ["review", "/review"],
+  ["review-item", "/review?exception=x1"],
+  ["review-fix-form", "/review?exception=x1", (p) => p.getByRole("button", { name: /Add clock-in at/ }).click()],
+  ["review-scan-order", "/review?exception=x3"],
+  ["review-closeout", "/review?panel=closeout"],
+  ["review-signed-changed", "/review?date=2026-12-09&panel=closeout"],
+  ["review-viewer", "/review?exception=x1&as=viewer"],
+  ["people", "/people"],
+  ["people-schedules", "/people?tab=schedules"],
+  ["worker", "/people/w2"],
+  ["enroll-consent", "/people/w9?enroll=1"],
+  ["enroll-hint", "/people/w9?enroll=1&face=small", async (p) => (await consent(p), p.waitForTimeout(1500))],
+  ["enroll-done", "/people/w9?enroll=1", async (p) => (await consent(p), p.getByText("Face saved").waitFor({ timeout: 15000 }))],
+  ["kiosks", "/kiosks", (p) => p.evaluate(() => document.querySelectorAll("details").forEach((d, i) => i < 2 && (d.open = true)))],
+  [
+    "kiosks-credential",
+    "/kiosks",
+    async (p) => {
+      await p.evaluate(() => document.querySelectorAll("article details").forEach((d) => (d.open = true)));
+      await p.getByRole("button", { name: "Issue credential" }).click();
+      await p.getByText("shown only once").waitFor();
+    },
+  ],
+  ["records", "/records"],
+  ["records-hours", "/records?tab=hours", (p) => p.getByRole("button", { name: "Show hours" }).click()],
+  ["settings", "/settings"],
+  ["error-state", "/?fail=today:get"],
+];
+
+const browser = await chromium.launch({ args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"] });
+const problems = [];
+const written = [];
+for (const width of [375, 1280]) {
+  const context = await browser.newContext({ viewport: { width, height: width < 600 ? 812 : 900 }, deviceScaleFactor: width < 600 ? 2 : 1, permissions: ["camera"] });
+  for (const [name, path, act] of SHOTS) {
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date("2026-12-10T09:42:00-06:00"));
+    page.on("pageerror", (e) => problems.push(`${name}@${width}: ${e.message}`));
+    await page.goto(`http://localhost:${PORT}${path}`, { waitUntil: "networkidle" });
+    await page.waitForTimeout(250);
+    if (act) await act(page);
+    await page.waitForTimeout(300);
+    const file = `${outDir}/${name}-${width}.png`;
+    // Dialog screenshots: the viewport (modal content); pages: the full page.
+    const modal = await page.locator("dialog[open]").count();
+    await page.screenshot({ path: file, fullPage: !modal });
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (overflow > 0) problems.push(`${name}@${width}: page scrolls sideways by ${overflow}px`);
+    written.push(file);
+    await page.close();
+  }
+  await context.close();
+}
+await browser.close();
+await server.close();
+console.log(written.join("\n"));
+if (problems.length) {
+  console.error(`\n${problems.length} problem(s):\n${problems.join("\n")}`);
+  process.exit(1);
+}
