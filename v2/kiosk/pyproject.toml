@@ -1,0 +1,29 @@
+# fwg-kiosk: single-process door kiosk (camera -> fwg_face -> state machine -> SQLite outbox -> Convex HTTP).
+# Owner: builder C. Spec: CONTRACT.md sections 6 and 8.
+[project]
+name = "fwg-kiosk"
+version = "2.0.0.dev0"
+description = "FW Gatekeeper v2 kiosk"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+  "fwg-face",
+  "numpy==2.4.4",
+  "opencv-python-headless==4.14.0.94",
+  "onnxruntime==1.31.1",
+]
+
+[project.scripts]
+fwg-kiosk = "fwg_kiosk.__main__:main"
+
+[dependency-groups]
+dev = ["pytest==9.1.1"]
+
+[tool.uv.sources]
+fwg-face = { path = "../face/python", editable = true }
+
+[build-system]
+requires = ["uv_build>=0.13.0,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,207 @@
+{
+  "$comment": "Single source for every shared constant in FW Gatekeeper v2. TS reads it via domain/constants.ts, Python via fwg_face.constants.load(). Never copy a value from here into code. Owner: architect (frozen). Builder B alone may fill face.liveness.",
+  "schemaVersion": 1,
+  "factory": {
+    "defaultTimezone": "America/Chicago",
+    "dateFormat": "YYYY-MM-DD",
+    "wallTimeFormat": "HH:MM"
+  },
+  "shift": {
+    "maxShiftHours": 16,
+    "standardShiftMinutes": 480,
+    "lateCriticalMinutes": 30,
+    "pairingWindowDays": 1
+  },
+  "corrections": {
+    "futureToleranceMs": 60000,
+    "reasonMaxLength": 1000,
+    "noteMaxLength": 2000
+  },
+  "engine": {
+    "recomputeCronMinutes": 5,
+    "recomputeBatchWorkers": 50
+  },
+  "recognition": {
+    "matchThreshold": 0.45,
+    "minMargin": 0.08,
+    "nearMissMargin": 0.08,
+    "lowMarginReview": 0.08,
+    "consecutiveFrames": 3,
+    "maxFrameGapSeconds": 2.0,
+    "scanMaxAgeSeconds": 5.0,
+    "unknownStreakFrames": 3,
+    "debounceMinutes": 5,
+    "autoDirectionStaleHours": 16,
+    "displaySuccessSeconds": 2,
+    "displayFailureSeconds": 5,
+    "thresholdBounds": [
+      0.3,
+      0.8
+    ],
+    "marginBounds": [
+      0.02,
+      0.3
+    ]
+  },
+  "enrollment": {
+    "captureFrames": 3,
+    "captureSpacingMs": 400,
+    "minGoodFrames": 2,
+    "maxEmbeddings": 5,
+    "minPairwiseSimilarity": 0.6,
+    "competingFaceAreaRatio": 0.4,
+    "minFacePx": 80,
+    "consentMaxAgeMs": 600000
+  },
+  "face": {
+    "modelVersion": "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512",
+    "modelRepo": "immich-app/buffalo_s",
+    "modelCommit": "0ff1751885575e62e084dff70549ce24a11fa5dc",
+    "detector": {
+      "file": "detection.onnx",
+      "url": "https://huggingface.co/immich-app/buffalo_s/resolve/0ff1751885575e62e084dff70549ce24a11fa5dc/detection/model.onnx",
+      "sha256": "5e4447f50245bbd7966bd6c0fa52938c61474a04ec7def48753668a9d8b4ea3a",
+      "bytes": 2524817,
+      "inputName": "input.1",
+      "inputSize": [
+        640,
+        640
+      ],
+      "channelOrder": "RGB",
+      "mean": 127.5,
+      "std": 128.0,
+      "scoreThreshold": 0.5,
+      "nmsIouThreshold": 0.4,
+      "strides": [
+        8,
+        16,
+        32
+      ],
+      "anchorsPerLocation": 2,
+      "outputOrder": [
+        "score8",
+        "score16",
+        "score32",
+        "bbox8",
+        "bbox16",
+        "bbox32",
+        "kps8",
+        "kps16",
+        "kps32"
+      ]
+    },
+    "recognizer": {
+      "file": "recognition.onnx",
+      "url": "https://huggingface.co/immich-app/buffalo_s/resolve/0ff1751885575e62e084dff70549ce24a11fa5dc/recognition/model.onnx",
+      "sha256": "9cc6e4a75f0e2bf0b1aed94578f144d15175f357bdc05e815e5c4a02b319eb4f",
+      "bytes": 13616099,
+      "inputName": "input.1",
+      "inputSize": [
+        112,
+        112
+      ],
+      "channelOrder": "RGB",
+      "mean": 127.5,
+      "std": 127.5,
+      "embeddingDim": 512
+    },
+    "alignment": {
+      "size": [
+        112,
+        112
+      ],
+      "template": [
+        [
+          38.2946,
+          51.6963
+        ],
+        [
+          73.5318,
+          51.5014
+        ],
+        [
+          56.0252,
+          71.7366
+        ],
+        [
+          41.5493,
+          92.3655
+        ],
+        [
+          70.7299,
+          92.2041
+        ]
+      ],
+      "landmarkOrder": [
+        "left_eye",
+        "right_eye",
+        "nose",
+        "mouth_left",
+        "mouth_right"
+      ],
+      "interpolation": "bilinear",
+      "borderValue": 0
+    },
+    "parity": {
+      "minCosine": 0.99,
+      "maxLandmarkPx": 1.5
+    },
+    "liveness": null
+  },
+  "kioskProtocol": {
+    "apiPrefix": "/kiosk/v1",
+    "credentialPrefix": "gkd2_",
+    "credentialRandomBytes": 32,
+    "clockHeader": "X-Kiosk-Clock-Ms",
+    "maxBatch": 100,
+    "rosterPageSize": 200,
+    "syncIntervalSeconds": 30,
+    "httpTimeoutSeconds": 15,
+    "localHistoryRetentionDays": 30,
+    "quarantineRetentionDays": 90
+  },
+  "clock": {
+    "maxSkewMs": 120000,
+    "maxFutureMs": 120000,
+    "rejectFutureMs": 86400000,
+    "minPlausibleEpochMs": 1577836800000,
+    "staleEvidenceMs": 2592000000
+  },
+  "kioskHealth": {
+    "onlineMs": 900000,
+    "staleMs": 3600000,
+    "alertQueueBacklog": 50,
+    "alertRenotifyMs": 21600000,
+    "alertCronMinutes": 15,
+    "scanBlockingReasons": [
+      "camera_error",
+      "model_error",
+      "no_roster",
+      "model_version_mismatch",
+      "liveness_required_unavailable"
+    ]
+  },
+  "pin": {
+    "minLength": 6,
+    "maxLength": 8,
+    "algorithm": "pbkdf2-sha256",
+    "iterations": 60000,
+    "saltBytes": 16,
+    "hashBytes": 32,
+    "maxFailedAttempts": 5,
+    "lockoutSeconds": 300
+  },
+  "accounts": {
+    "minPasswordLength": 8,
+    "passwordRule": "at least one uppercase, one lowercase, and one digit or symbol",
+    "maxFailedPasswordAttemptsPerHour": 10,
+    "roles": [
+      "admin",
+      "supervisor",
+      "viewer"
+    ]
+  },
+  "closeout": {
+    "maxEvidenceRows": 8000
+  }
+}

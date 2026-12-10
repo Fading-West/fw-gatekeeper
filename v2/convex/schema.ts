@@ -1,0 +1,379 @@
+// FW Gatekeeper v2 Convex schema. Written by the architect; owned by builder A after handoff.
+// Field shapes mirror domain/types.ts (nullable = `T | null`). Changing a shape requires a CONTRACT.md change.
+import { authTables } from "@convex-dev/auth/server";
+import { defineSchema, defineTable } from "convex/server";
+import { v, type Validator } from "convex/values";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const nullable = <T extends Validator<any, "required", any>>(x: T) => v.union(x, v.null());
+
+export const role = v.union(v.literal("admin"), v.literal("supervisor"), v.literal("viewer"));
+export const punchType = v.union(v.literal("in"), v.literal("out"));
+export const punchSource = v.union(v.literal("face"), v.literal("manual"), v.literal("import"));
+export const liveness = v.union(v.literal("passed"), v.literal("not_checked"));
+export const clockTrust = v.union(v.literal("ok"), v.literal("suspect"));
+export const punchRef = v.string(); // "p:<punchId>" | "c:<correctionId>"
+export const correctionAction = v.union(v.literal("add_in"), v.literal("add_out"), v.literal("void"));
+export const kioskDirection = v.union(v.literal("in"), v.literal("out"), v.literal("auto"));
+export const kioskStatus = v.union(v.literal("online"), v.literal("stale"), v.literal("offline"), v.literal("never"));
+export const kioskWarning = v.union(
+  v.literal("stale"), v.literal("offline"), v.literal("never"),
+  v.literal("device_fault"), v.literal("queued_punches"), v.literal("clock_skew"),
+);
+export const degradedReason = v.union(
+  v.literal("camera_error"), v.literal("model_error"), v.literal("no_roster"),
+  v.literal("model_version_mismatch"), v.literal("liveness_required_unavailable"),
+  v.literal("clock_unsynced"), v.literal("upload_quarantine"),
+);
+export const exceptionType = v.union(
+  v.literal("missing_arrival"), v.literal("late_arrival"), v.literal("missing_clock_out"),
+  v.literal("scan_sequence"), v.literal("ambiguous_schedule"), v.literal("unassigned_schedule"),
+  v.literal("unsupported_schedule"), v.literal("inactive_worker_scan"), v.literal("clock_suspect"),
+  v.literal("recognition_review"),
+);
+export const severity = v.union(v.literal("critical"), v.literal("warning"), v.literal("info"));
+export const exceptionStatus = v.union(v.literal("open"), v.literal("reviewed"), v.literal("ignored"), v.literal("cleared"));
+export const attemptDecision = v.union(
+  v.literal("accepted"), v.literal("near_miss"), v.literal("rejected_unknown"),
+  v.literal("rejected_ambiguous"), v.literal("rejected_liveness"), v.literal("rejected_quality"),
+);
+export const reviewOnlyReason = v.union(
+  v.literal("late_arrival_evidence"), v.literal("competing_exit"), v.literal("may_be_in_progress"),
+  v.literal("clock_in_after_scheduled_end"), v.literal("overlong"), v.literal("plausible_pair"),
+  v.literal("repeat_crosses_midnight"), v.literal("added_by_correction"), v.literal("schedule_config"),
+  v.literal("access_review"), v.literal("clock_review"), v.literal("recognition_review"),
+);
+export const suggestion = v.union(
+  v.object({ action: v.literal("add_in"), at: v.number() }),
+  v.object({ action: v.literal("add_out"), at: v.number() }),
+  v.object({ action: v.literal("void"), punchId: v.id("punches") }),
+  v.object({ action: v.literal("review_only"), why: reviewOnlyReason }),
+);
+export const exceptionFacts = v.object({
+  punchRefs: v.optional(v.array(punchRef)),
+  scheduleId: v.optional(v.id("schedules")),
+  scheduleName: v.optional(v.string()),
+  scheduledStart: v.optional(v.string()),
+  scheduledEnd: v.optional(v.string()),
+  minutesLate: v.optional(v.number()),
+  scanReason: v.optional(v.union(v.literal("repeated"), v.literal("orphan_out"), v.literal("overlong"))),
+  candidateScheduleIds: v.optional(v.array(v.id("schedules"))),
+  assignmentTier: v.optional(nullable(v.union(v.literal("department"), v.literal("default")))),
+  attemptId: v.optional(v.id("recognitionAttempts")),
+  decision: v.optional(attemptDecision),
+  margin: v.optional(nullable(v.number())),
+  deactivatedAt: v.optional(v.number()),
+});
+export const shiftInterval = v.object({
+  inRef: punchRef, outRef: punchRef, inAt: v.number(), outAt: v.number(), durationMs: v.number(),
+});
+export const withheldReason = v.union(
+  v.literal("orphan_out"), v.literal("repeated_in"), v.literal("unclosed_in"), v.literal("overlong"),
+);
+export const arrivalStatus = v.union(
+  v.literal("on_time"), v.literal("late"), v.literal("missing"), v.literal("not_yet_due"),
+  v.literal("no_arrival_checks"), v.literal("unscheduled"),
+);
+export const closeoutStatus = v.union(v.literal("open"), v.literal("completed"), v.literal("reopened"));
+export const closeoutSnapshot = v.object({
+  expected: v.number(), attended: v.number(), late: v.number(), missing: v.number(), notYetDue: v.number(),
+  openExceptions: v.number(), criticalExceptions: v.number(), kioskWarnings: v.number(), corrections: v.number(),
+});
+export const signedEvidence = v.object({
+  version: v.literal(2), digest: v.string(), punches: v.number(), corrections: v.number(), crossDay: v.number(),
+});
+
+export default defineSchema({
+  ...authTables,
+
+  // ------------------------------------------------------------ accounts & settings
+  members: defineTable({
+    userId: v.id("users"),
+    email: v.string(), // lowercase, trimmed
+    name: v.string(),
+    role,
+    active: v.boolean(),
+    mustChangePassword: v.boolean(),
+    /** JWTs for sessions created before this instant are rejected (R-AUTH-03). */
+    sessionRevokedAt: nullable(v.number()),
+    kioskPin: nullable(v.object({
+      algorithm: v.literal("pbkdf2-sha256"),
+      iterations: v.number(),
+      salt: v.string(), // base64
+      hash: v.string(), // base64
+      setAt: v.number(),
+    })),
+    /** Server-side failures for PINs typed at a kiosk enrollment (R-PIN-04). */
+    pinFailures: nullable(v.object({ count: v.number(), lockedUntil: nullable(v.number()) })),
+    createdAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_email", ["email"])
+    .index("by_active_and_role", ["active", "role"]),
+
+  /** Singleton key "factory". */
+  settings: defineTable({
+    key: v.literal("factory"),
+    factoryName: v.string(),
+    timezone: v.string(), // IANA, default constants.factory.defaultTimezone
+  }).index("by_key", ["key"]),
+
+  /** Singleton key "roster". Incremented in the same transaction as every worker write (R-BIO-03). */
+  rosterCounter: defineTable({
+    key: v.literal("roster"),
+    value: v.number(),
+    lastPurgeSequence: nullable(v.number()),
+  }).index("by_key", ["key"]),
+
+  auditLog: defineTable({
+    actorKind: v.union(v.literal("member"), v.literal("kiosk"), v.literal("system")),
+    actorMemberId: nullable(v.id("members")),
+    actorKioskId: nullable(v.id("kiosks")),
+    action: v.string(), // e.g. "workers.purge", "corrections.create"
+    targetTable: v.string(),
+    targetId: v.string(),
+    reason: nullable(v.string()),
+    details: nullable(v.string()), // JSON
+    at: v.number(),
+  })
+    .index("by_target", ["targetTable", "targetId", "at"])
+    .index("by_at", ["at"]),
+
+  // ------------------------------------------------------------ people
+  workers: defineTable({
+    name: v.string(),
+    employeeId: nullable(v.string()), // trimmed, uppercase; unique across all workers
+    department: v.string(), // trimmed; "" = none
+    active: v.boolean(),
+    /** Roster-membership instant (R-ROSTER-01). Import sets it from v1 _creationTime. */
+    joinedAt: v.number(),
+    deactivatedAt: nullable(v.number()),
+    rosterSequence: v.number(),
+    template: nullable(v.object({
+      embedding: v.array(v.float64()), // 512, L2-normalized
+      modelVersion: v.string(),
+      updatedAt: v.number(),
+      via: v.union(v.literal("dashboard"), v.literal("kiosk")),
+      consentAt: v.number(),
+      consentBy: v.id("members"),
+      kioskId: nullable(v.id("kiosks")),
+    })),
+    biometricsPurgedAt: nullable(v.number()),
+    /** Kiosk enrollment idempotency (R-KIOSK-ENROLL). */
+    enrollRequestKey: nullable(v.string()),
+    legacyId: nullable(v.string()),
+  })
+    .index("by_active", ["active"])
+    .index("by_employee_id", ["employeeId"])
+    .index("by_roster_sequence", ["rosterSequence"])
+    .index("by_enroll_request_key", ["enrollRequestKey"])
+    .index("by_legacy_id", ["legacyId"]),
+
+  schedules: defineTable({
+    name: v.string(),
+    days: v.array(v.number()), // 0=Sun..6=Sat, unique, sorted
+    start: v.string(), // HH:MM
+    end: v.string(), // HH:MM
+    department: nullable(v.string()),
+    active: v.boolean(),
+    /** false only for imported rows that violate R-SCHED-01. */
+    supported: v.boolean(),
+    legacyId: nullable(v.string()),
+  })
+    .index("by_active", ["active"])
+    .index("by_legacy_id", ["legacyId"]),
+
+  // ------------------------------------------------------------ kiosks
+  kiosks: defineTable({
+    name: v.string(),
+    location: v.string(),
+    direction: kioskDirection,
+    active: v.boolean(),
+    credentialHash: nullable(v.string()), // sha256 hex of the full token
+    credentialIssuedAt: nullable(v.number()),
+    credentialRevokedAt: nullable(v.number()),
+    settings: v.object({
+      livenessRequired: v.boolean(),
+      matchThreshold: nullable(v.number()),
+      minMargin: nullable(v.number()),
+    }),
+    /** Materialized by heartbeat + cron (queries never read Date.now()). */
+    status: kioskStatus,
+    warnings: v.array(kioskWarning),
+    lastSeenAt: nullable(v.number()),
+    health: nullable(v.object({
+      cameraOk: v.boolean(),
+      modelOk: v.boolean(),
+      livenessAvailable: v.boolean(),
+      rosterSize: v.number(),
+      queuedPunches: v.number(),
+      queuedAttempts: v.number(),
+      quarantinedPunches: v.number(),
+      lastScanAt: nullable(v.number()),
+      degraded: v.array(degradedReason),
+      softwareVersion: v.string(),
+      modelVersion: v.string(),
+      reportedAt: v.number(),
+    })),
+    clock: nullable(v.object({ offsetMs: v.number(), ntpSynced: v.boolean(), observedAt: v.number() })),
+    rosterAppliedSequence: nullable(v.number()),
+    pendingReceipt: nullable(v.object({
+      id: v.string(),
+      sequence: v.number(),
+      sinceSequence: nullable(v.number()), // null = full roster
+      issuedAt: v.number(),
+    })),
+    legacyId: nullable(v.string()),
+  })
+    .index("by_active", ["active"])
+    .index("by_credential_hash", ["credentialHash"])
+    .index("by_legacy_id", ["legacyId"]),
+
+  alertEpisodes: defineTable({
+    kioskId: v.id("kiosks"),
+    condition: v.union(
+      v.literal("offline"), v.literal("never_synced"), v.literal("device_fault"),
+      v.literal("stale"), v.literal("queue_backlog"), v.literal("clock_skew"),
+    ),
+    firstSeenAt: v.number(),
+    lastNotifiedAt: nullable(v.number()),
+    resolvedAt: nullable(v.number()),
+  })
+    .index("by_kiosk_condition", ["kioskId", "condition", "resolvedAt"])
+    .index("by_resolved", ["resolvedAt"]),
+
+  // ------------------------------------------------------------ evidence
+  punches: defineTable({
+    workerId: v.id("workers"),
+    kioskId: nullable(v.id("kiosks")),
+    type: punchType,
+    source: punchSource,
+    occurredAt: v.number(),
+    receivedAt: v.number(),
+    factoryDate: v.string(),
+    idempotencyKey: v.string(),
+    score: nullable(v.number()),
+    margin: nullable(v.number()),
+    liveness,
+    supervisorId: nullable(v.id("members")),
+    clockTrust,
+    modelVersion: nullable(v.string()),
+    legacyId: nullable(v.string()),
+  })
+    .index("by_kiosk_key", ["kioskId", "idempotencyKey"])
+    .index("by_date", ["factoryDate", "occurredAt"])
+    .index("by_worker_date", ["workerId", "factoryDate", "occurredAt"])
+    .index("by_legacy_id", ["legacyId"]),
+
+  corrections: defineTable({
+    workerId: v.id("workers"),
+    factoryDate: v.string(),
+    action: correctionAction,
+    occurredAt: nullable(v.number()),
+    punchId: nullable(v.id("punches")),
+    reason: v.string(),
+    exceptionId: nullable(v.id("exceptions")),
+    actorId: v.id("members"),
+    createdAt: v.number(),
+    reversal: nullable(v.object({ reason: v.string(), actorId: v.id("members"), at: v.number() })),
+    legacyId: nullable(v.string()),
+  })
+    .index("by_date", ["factoryDate"])
+    .index("by_worker_date", ["workerId", "factoryDate"])
+    .index("by_punch", ["punchId"])
+    .index("by_legacy_id", ["legacyId"]),
+
+  recognitionAttempts: defineTable({
+    kioskId: v.id("kiosks"),
+    idempotencyKey: v.string(),
+    occurredAt: v.number(),
+    factoryDate: v.string(),
+    decision: attemptDecision,
+    candidateWorkerId: nullable(v.id("workers")),
+    bestScore: nullable(v.number()),
+    secondScore: nullable(v.number()),
+    margin: nullable(v.number()),
+    threshold: v.number(),
+    minMargin: v.number(),
+    modelVersion: v.string(),
+    liveness: v.union(v.literal("passed"), v.literal("failed"), v.literal("not_checked")),
+    punchKey: nullable(v.string()),
+    punchId: nullable(v.id("punches")),
+  })
+    .index("by_kiosk_key", ["kioskId", "idempotencyKey"])
+    .index("by_date", ["factoryDate", "occurredAt"])
+    .index("by_kiosk_date", ["kioskId", "factoryDate", "occurredAt"]),
+
+  // ------------------------------------------------------------ derived (stored, recomputed by the engine)
+  shifts: defineTable({
+    workerId: v.id("workers"),
+    factoryDate: v.string(),
+    intervals: v.array(shiftInterval),
+    openInRef: nullable(punchRef),
+    openInAt: nullable(v.number()),
+    hoursMs: nullable(v.number()),
+    withheld: v.array(withheldReason),
+    overnightFrom: nullable(v.string()),
+    firstInAt: nullable(v.number()),
+    lastOutAt: nullable(v.number()),
+    punchCount: v.number(),
+    scheduleId: nullable(v.id("schedules")),
+    assignment: v.union(v.literal("unique"), v.literal("none"), v.literal("ambiguous"), v.literal("unsupported")),
+    arrival: arrivalStatus,
+    minutesLate: nullable(v.number()),
+    presence: v.union(v.literal("in"), v.literal("out"), v.literal("none")),
+    computedAt: v.number(),
+  })
+    .index("by_worker_date", ["workerId", "factoryDate"])
+    .index("by_date", ["factoryDate"]),
+
+  exceptions: defineTable({
+    key: v.string(),
+    factoryDate: v.string(),
+    type: exceptionType,
+    severity,
+    status: exceptionStatus,
+    statusBeforeClear: nullable(exceptionStatus),
+    evidenceKey: v.string(),
+    workerId: nullable(v.id("workers")),
+    kioskId: nullable(v.id("kiosks")),
+    facts: exceptionFacts,
+    suggestion,
+    firstSeenAt: nullable(v.number()),
+    lastSeenAt: nullable(v.number()),
+    openedAt: v.number(),
+    clearedAt: nullable(v.number()),
+    review: nullable(v.object({ note: nullable(v.string()), by: v.id("members"), at: v.number() })),
+    updatedAt: v.number(),
+  })
+    .index("by_key", ["key"])
+    .index("by_date_status", ["factoryDate", "status"])
+    .index("by_status_date", ["status", "factoryDate"])
+    .index("by_worker_date", ["workerId", "factoryDate"]),
+
+  // ------------------------------------------------------------ closeout
+  closeouts: defineTable({
+    factoryDate: v.string(),
+    status: closeoutStatus,
+    revision: v.number(),
+    notes: nullable(v.string()),
+    acknowledged: v.boolean(),
+    blockerDigest: nullable(v.string()),
+    evidence: nullable(signedEvidence),
+    snapshot: nullable(closeoutSnapshot),
+    completedAt: nullable(v.number()),
+    completedBy: nullable(v.id("members")),
+    reopenedAt: nullable(v.number()),
+    updatedAt: v.number(),
+  }).index("by_date", ["factoryDate"]),
+
+  closeoutHistory: defineTable({
+    closeoutId: v.id("closeouts"),
+    action: v.union(v.literal("complete"), v.literal("reopen")),
+    actorId: v.id("members"),
+    at: v.number(),
+    notes: nullable(v.string()),
+    snapshot: nullable(closeoutSnapshot),
+    evidence: nullable(signedEvidence),
+  }).index("by_closeout", ["closeoutId", "at"]),
+});
