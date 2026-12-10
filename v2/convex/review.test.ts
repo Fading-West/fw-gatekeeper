@@ -239,6 +239,10 @@ describe("recompute rules (R-SCHED-04, R-EXC-02)", () => {
     const scheduleId = await addSchedule(t, { start: "07:00", end: "15:30" });
     const workers: Id<"workers">[] = [];
     for (let i = 0; i < C.engine.recomputeBatchWorkers + 10; i++) workers.push(await addWorker(t));
+    vi.setSystemTime(at("2026-12-08T22:00:00Z")); // Dec 8 rows are computed while Dec 8 is today
+    await t.mutation(internal.engine.recomputeBatch, { dates: ["2026-12-08"], cursor: null });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    vi.setSystemTime(at("2026-12-09T15:00:00Z"));
     await t.mutation(internal.engine.recomputeBatch, { dates: ["2026-12-08", D], cursor: null });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     const rows = await t.run((ctx) => ctx.db.query("shifts").collect());
@@ -248,7 +252,9 @@ describe("recompute rules (R-SCHED-04, R-EXC-02)", () => {
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     const after = await t.run((ctx) => ctx.db.query("shifts").collect());
     expect(after.filter((s) => s.factoryDate === D).every((s) => s.arrival === "not_yet_due")).toBe(true);
-    expect(after.filter((s) => s.factoryDate === "2026-12-08").every((s) => s.arrival === "missing")).toBe(true);
+    const dec8 = after.filter((s) => s.factoryDate === "2026-12-08");
+    expect(dec8).toHaveLength(workers.length);
+    expect(dec8.every((s) => s.arrival === "missing")).toBe(true);
     const ex = await t.run((ctx) => ctx.db.query("exceptions").collect());
     expect(ex.filter((e) => e.factoryDate === D).every((e) => e.status === "cleared")).toBe(true);
     const today = await w.admin.as.query(api.today.get, { date: D });
