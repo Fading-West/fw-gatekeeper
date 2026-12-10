@@ -25,6 +25,21 @@ export function apiError(e: unknown): ApiError | null {
   return null;
 }
 
+/**
+ * Sign-in failures. Convex Auth throws plain Errors whose names ("InvalidSecret", "InvalidAccountId",
+ * "TooManyFailedAttempts") reach the browser only inside the message text; our own refusals
+ * (disabled account) are ConvexErrors.
+ */
+export function signInErrorText(e: unknown): string {
+  const api = apiError(e);
+  if (api) return api.message;
+  const msg = e instanceof Error ? e.message : "";
+  if (/TooManyFailedAttempts/.test(msg))
+    return `Too many wrong passwords for this account. Wait up to an hour, or ask an admin to reset the password.`;
+  if (/network|failed to fetch|connection/i.test(msg)) return "Can't reach the server. Check the connection and try again.";
+  return "That email and password don't match an account.";
+}
+
 export function errorText(e: unknown): string {
   const api = apiError(e);
   if (api) {

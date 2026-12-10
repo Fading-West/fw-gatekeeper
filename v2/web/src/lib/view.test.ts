@@ -3,7 +3,7 @@ import { ConvexError } from "convex/values";
 import { describe, expect, it } from "vitest";
 import { C, type ExceptionType, type ExceptionView, type Id, type TodayWorkerRow } from "../../../domain";
 import { cameraErrorText, modelErrorText } from "../areas/Enroll";
-import { errorText } from "./errors";
+import { errorText, signInErrorText } from "./errors";
 import { EXCEPTION_TITLE, exceptionHeadline, exceptionWhy, suggestionHelp, suggestionLabel } from "./labels";
 import { daysBetween, wallTimeToInstant } from "./time";
 import { filterWorkers, matchesFilter, workerStatus } from "./today";
@@ -148,6 +148,15 @@ describe("error text", () => {
     expect(errorText(new ConvexError({ code: "INVALID_ARGUMENT", message: "The time is in the future." }))).toBe("The time is in the future.");
     expect(errorText(new Error("fetch failed: network"))).toMatch(/Can't reach the server/);
     expect(errorText("weird")).toBe("Something went wrong. Try again.");
+  });
+  it("tells a locked or disabled account apart from a wrong password at sign-in (messages as the dev backend sends them)", () => {
+    const server = (name: string) =>
+      new Error(`[CONVEX A(auth:signIn)] [Request ID: 4728bddaccc82114] Server Error\nUncaught Error: ${name}\n    at retrieveAccount (../../node_modules/@convex-dev/auth/src/server/implementation/index.ts:611:9)`);
+    expect(signInErrorText(server("TooManyFailedAttempts"))).toMatch(/^Too many wrong passwords/);
+    expect(signInErrorText(server("InvalidSecret"))).toBe("That email and password don't match an account.");
+    expect(signInErrorText(server("InvalidAccountId"))).toBe("That email and password don't match an account.");
+    expect(signInErrorText(new ConvexError({ code: "FORBIDDEN", message: "This account is turned off. Ask an admin to turn it back on." }))).toMatch(/turned off/);
+    expect(signInErrorText(new Error("[Request ID: 1] Server Error"))).toBe("That email and password don't match an account.");
   });
   it("explains camera and model failures", () => {
     expect(cameraErrorText(new DOMException("", "NotAllowedError"))).toMatch(/blocked the camera/);

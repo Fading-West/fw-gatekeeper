@@ -4,6 +4,7 @@ import { Password } from "@convex-dev/auth/providers/Password";
 import { convexAuth } from "@convex-dev/auth/server";
 import { C } from "../domain/constants";
 import type { MutationCtx } from "./_generated/server";
+import { fail } from "./lib";
 
 export const passwordProvider = Password({
   profile(params) {
@@ -19,7 +20,8 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
     async beforeSessionCreation(ctx, { userId }) {
       const db = (ctx as unknown as MutationCtx).db;
       const member = await db.query("members").withIndex("by_user", (q) => q.eq("userId", userId)).unique();
-      if (!member?.active) throw new Error("This account is disabled.");
+      // ConvexError, so the sign-in page can say so (a plain Error reaches the browser as "Server Error").
+      if (!member?.active) fail("FORBIDDEN", "This account is turned off. Ask an admin to turn it back on.");
     },
   },
 });

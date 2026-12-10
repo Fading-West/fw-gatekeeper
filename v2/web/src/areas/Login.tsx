@@ -2,6 +2,7 @@
 import { useAuthActions } from "@convex-dev/auth/react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import type { MeView } from "../../../domain";
+import { signInErrorText } from "../lib/errors";
 import { Button, Notice, TextInput } from "../ui";
 import { PasswordForm } from "./PasswordForm";
 
@@ -32,14 +33,7 @@ export default function Login() {
     try {
       await signIn("password", { email: email.trim().toLowerCase(), password, flow: "signIn" });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "";
-      setError(
-        /network|fetch|connect/i.test(msg)
-          ? "Can't reach the server. Check the connection and try again."
-          : /rate|too many/i.test(msg)
-            ? "Too many attempts. Wait a few minutes and try again."
-            : "That email and password don't match an account.",
-      );
+      setError(signInErrorText(err));
     } finally {
       setBusy(false);
     }
