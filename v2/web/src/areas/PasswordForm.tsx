@@ -1,4 +1,5 @@
 // Change own password (used by the forced change screen and Settings).
+import { useAuthActions } from "@convex-dev/auth/react";
 import { useAction } from "convex/react";
 import { type FormEvent, useState } from "react";
 import { C } from "../../../domain";
@@ -6,8 +7,23 @@ import { api } from "../convex";
 import { passwordProblem } from "../lib/validate";
 import { Button, Notice, TextInput, useRun } from "../ui";
 
-export function PasswordForm({ submitLabel = "Change password" }: { submitLabel?: string }) {
+type Change = (a: { currentPassword: string; newPassword: string }) => Promise<null>;
+type Auth = Pick<ReturnType<typeof useAuthActions>, "signIn" | "signOut">;
+
+/**
+ * The backend ends every session on a password change, this one included (as v1 did), so sign straight
+ * back in. Sign out first: Convex Auth only hands the websocket a new token when the signed-in state
+ * flips, so signing in over the revoked session would keep sending the old one.
+ */
+export async function changeThenSignIn(change: Change, auth: Auth, email: string, currentPassword: string, newPassword: string) {
+  await change({ currentPassword, newPassword });
+  await auth.signOut();
+  await auth.signIn("password", { email, password: newPassword, flow: "signIn" });
+}
+
+export function PasswordForm({ email, submitLabel = "Change password" }: { email: string; submitLabel?: string }) {
   const change = useAction(api.members.changePassword);
+  const auth = useAuthActions();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [repeat, setRepeat] = useState("");
@@ -18,7 +34,7 @@ export function PasswordForm({ submitLabel = "Change password" }: { submitLabel?
     e.preventDefault();
     const problem = passwordProblem(next) ?? (next !== repeat ? "The two new passwords don't match." : null);
     if (problem) return setError(problem);
-    const ok = await run(() => change({ currentPassword: current, newPassword: next }).then(() => true));
+    const ok = await run(() => changeThenSignIn(change, auth, email, current, next).then(() => true));
     if (ok) {
       setDone(true);
       setCurrent("");

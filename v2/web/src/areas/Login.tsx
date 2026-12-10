@@ -63,7 +63,7 @@ export function ForcedPasswordChange({ me }: { me: MeView }) {
   const { signOut } = useAuthActions();
   return (
     <Frame title="Choose a new password" sub={`Welcome, ${me.name}. Replace the temporary password before you continue.`}>
-      <PasswordForm submitLabel="Save and continue" />
+      <PasswordForm email={me.email} submitLabel="Save and continue" />
       <button type="button" className="mt-6 text-sm font-semibold text-action hover:underline" onClick={() => void signOut()}>
         Sign out
       </button>

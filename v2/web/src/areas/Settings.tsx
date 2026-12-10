@@ -11,7 +11,7 @@ import { Boundary, Button, Confirm, Dialog, Empty, List, Loading, Notice, PageHe
 import { PasswordForm } from "./PasswordForm";
 
 export default function Settings() {
-  const { isAdmin, canEdit } = useSession();
+  const { me, isAdmin, canEdit } = useSession();
   return (
     <div>
       <PageHeader title="Settings" />
@@ -19,7 +19,7 @@ export default function Settings() {
         <div>
           <Section title="Your password">
             <div className="rounded-lg border border-line bg-surface p-4">
-              <PasswordForm />
+              <PasswordForm email={me.email} />
             </div>
           </Section>
           {canEdit && <KioskPin />}
