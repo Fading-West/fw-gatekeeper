@@ -298,6 +298,22 @@ describe("recompute rules (R-SCHED-04, R-EXC-02)", () => {
     expect(dec8Ex.filter((e) => e.workerId === voided && e.status === "open").map((e) => e.type)).toEqual(["unassigned_schedule"]);
   });
 
+  test("a next-day manual punch for a new starter's first day is judged against the schedule (R-SCHED-04, R-ROSTER-01)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T15:00:00Z");
+    await addSchedule(t, { start: "07:00", end: "15:30" });
+    vi.setSystemTime(at("2026-12-08T16:00:00Z")); // Dec 8, 10:00: joins after the 07:00 start
+    const workerId = await addWorker(t, { joinedAt: Date.now() });
+    await t.mutation(internal.engine.recomputeBatch, { dates: ["2026-12-08"], cursor: null });
+    expect(await t.run((ctx) => ctx.db.query("shifts").collect())).toEqual([]); // omitted from Dec 8's roster
+    vi.setSystemTime(at("2026-12-09T15:00:00Z"));
+    await w.sup.as.mutation(api.corrections.create, { workerId, date: "2026-12-08", action: "add_in", occurredAt: at("2026-12-08T16:05:00Z"), reason: "No face yet" });
+    const [row] = await w.sup.as.query(api.workers.shifts, { workerId, from: "2026-12-08", to: "2026-12-08" });
+    expect(row).toMatchObject({ arrival: "no_arrival_checks" });
+    const open = (await listFor(t, w.sup.as, "2026-12-08")).filter((e) => e.status === "open").map((e) => e.type);
+    expect(open).toEqual(["missing_clock_out"]);
+  });
+
   test("kiosk status cron marks silent kiosks stale then offline (R-KIOSK-01)", async () => {
     const t = setup();
     const w = await world(t, "2026-12-09T15:00:00Z");
