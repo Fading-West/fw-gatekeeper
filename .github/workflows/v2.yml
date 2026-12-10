@@ -1,0 +1,46 @@
+name: v2 checks
+on:
+  pull_request:
+    paths: ['v2/**', '.github/workflows/v2.yml']
+  push:
+    branches: [master]
+    paths: ['v2/**', '.github/workflows/v2.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: v2-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: v2/package-lock.json
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.11'
+      - name: Install uv (hash-pinned wheel)
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r ../scripts/requirements-uv.txt
+      - run: npm ci
+      # SHA-256-checked by the script. Model tests that also need face samples skip (samples never enter git).
+      - run: npm run models:fetch
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - name: Face pipeline (fwg_face)
+        working-directory: v2/face/python
+        run: uv run --frozen --python 3.11 pytest -q
+      - name: Kiosk (fwg_kiosk)
+        working-directory: v2/kiosk
+        run: uv run --frozen --python 3.11 pytest -q
