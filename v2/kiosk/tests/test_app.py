@@ -197,6 +197,32 @@ def test_degraded_reasons_block_scanning_but_not_manual(tmp_path, fake, face_png
     assert k.state.mode != S.DEGRADED
 
 
+def test_supervisor_removed_or_pin_changed_on_sync_ends_the_session(tmp_path, fake, face_png):
+    seed(fake, face_png)
+    clock = Clock()
+    k = Kiosk(make_cfg(tmp_path, fake, face_png), clock=clock,
+              camera=FileCamera(str(face_png), still=True, clock=clock, sleep=clock.sleep))
+    k.load_kit()
+    k.sync.cycle()
+    tok = k.pin(PIN)["token"]
+    assert k.manual_punch(k.supervisor(tok), "w1", "in")["ok"]
+    fake.supervisors.append(supervisor("m2", "Eli Park"))  # an unrelated change keeps the session
+    k.sync.cycle()
+    assert k.state.mode == S.SUPERVISOR and k.supervisor(tok)
+    fake.supervisors = [supervisor("m2", "Eli Park")]  # m1 deactivated in the dashboard
+    k.sync.cycle()
+    assert k.state.mode != S.SUPERVISOR and k.session is None and k.supervisor(tok) is None
+    k.sync.cycle()
+    assert [p["supervisorId"] for p in fake.punches.values()] == ["m1"]  # the queued punch still uploads
+
+    fake.supervisors = [supervisor()]
+    k.sync.cycle()
+    tok = k.pin(PIN)["token"]
+    fake.supervisors = [{**supervisor(), "pin": {**supervisor()["pin"], "hash": "AAAA"}}]  # PIN changed
+    k.sync.cycle()
+    assert k.state.mode != S.SUPERVISOR and k.supervisor(tok) is None
+
+
 def scanning_kiosk(tmp_path, fake, png):
     clock = Clock()
     k = Kiosk(make_cfg(tmp_path, fake, png), clock=clock,

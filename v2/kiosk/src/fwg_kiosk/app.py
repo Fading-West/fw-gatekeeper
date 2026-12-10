@@ -69,14 +69,14 @@ class Kiosk:
         self.templates: dict[str, bytes] = {}
         self.vectors: dict[str, np.ndarray] = {}
         self.pinpad = PinPad(self.store.supervisors, clock=clock)
-        self.session: dict | None = None  # {"token", "id", "name", "pin"}: PIN kept in memory for R-PIN-04
+        self.session: dict | None = None  # {"token", "id", "name", "pin", "hash"}: PIN kept in memory for R-PIN-04
         self.latest = None  # last camera Frame (memory only)
         self.last_scan_ms: int | None = None
         self._ntp = (0.0, False)
         self.stopping = threading.Event()
         self.sync = Sync(self.store, self.api, health=self.health, ntp_synced=self.ntp_synced,
                          on_roster=self.reload_roster, on_settings=self.apply_settings,
-                         interval=cfg.sync_interval_s)
+                         on_supervisors=self.check_session, interval=cfg.sync_interval_s)
 
     # ------------------------------------------------------------------ setup
     def load_kit(self) -> None:
@@ -229,7 +229,7 @@ class Kiosk:
             if self.state.mode != S.SUPERVISOR:
                 return {"ok": False, "message": "Busy, try again."}
             self.session = {"token": secrets.token_urlsafe(24), "id": sup["member_id"], "name": sup["name"],
-                            "pin": pin}
+                            "pin": pin, "hash": sup["hash"]}
             return {"ok": True, "token": self.session["token"], "name": sup["name"]}
 
     def supervisor(self, token: str | None) -> dict | None:
@@ -240,6 +240,13 @@ class Kiosk:
                 return None
             self.dispatch(S.Activity(self.clock()))
             return s
+
+    def check_session(self) -> None:
+        """A new supervisor list without this session's supervisor or PIN ends the session (queued punches stay)."""
+        with self.lock:
+            s = self.session
+            if s and not any(x["member_id"] == s["id"] and x["hash"] == s["hash"] for x in self.store.supervisors()):
+                self.exit_supervisor()
 
     def exit_supervisor(self) -> None:
         with self.lock:

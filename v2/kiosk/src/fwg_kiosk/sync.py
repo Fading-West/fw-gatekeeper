@@ -31,9 +31,11 @@ class Backoff:
 
 class Sync:
     def __init__(self, store: Store, api: Api, *, health: Callable[[], dict], ntp_synced: Callable[[], bool],
-                 on_roster: Callable[[], None], on_settings: Callable[[dict], None], interval: float | None = None):
+                 on_roster: Callable[[], None], on_settings: Callable[[dict], None], interval: float | None = None,
+                 on_supervisors: Callable[[], None] = lambda: None):
         self.store, self.api = store, api
         self.health, self.ntp_synced, self.on_roster, self.on_settings = health, ntp_synced, on_roster, on_settings
+        self.on_supervisors = on_supervisors
         self.interval = interval or constants()["kioskProtocol"]["syncIntervalSeconds"]
         self.backoff = Backoff()
         self.status = {"online": False, "authorized": True, "lastOkAt": None, "error": None,
@@ -59,6 +61,7 @@ class Sync:
             if hb.get("supervisorsDigest") != self.store.meta("supervisors_digest"):
                 res = self.api.post("/supervisors", {})
                 self.store.replace_supervisors(res["supervisors"], res["digest"])
+                self.on_supervisors()
             applied = hb.get("rosterAppliedSequence")
             if not self.store.meta("roster_applied") or applied is None or hb["rosterSequence"] > applied:
                 try:
