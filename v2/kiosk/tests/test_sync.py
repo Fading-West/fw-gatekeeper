@@ -95,6 +95,19 @@ def test_roster_full_then_delta_ack_after_reload(fake, store, api):
     assert set(store.templates(C["face"]["modelVersion"])) == {"w2", "w3"} and fake.applied == 4
 
 
+def test_heartbeat_after_upload_reports_the_drained_queue(fake, store, api):
+    fake.workers = {"w1": worker("w1", "A", unit(1))}
+    s = Sync(store, api, health=lambda: {**HEALTH, **store.counts()}, ntp_synced=lambda: True,
+             on_roster=lambda: None, on_settings=lambda _: None)
+    s.cycle()
+    face(store, "w1", T0)
+    s.cycle()
+    beats = [b["health"]["queuedPunches"] for p, b, _ in fake.requests if p == "/heartbeat"]
+    assert beats[-2:] == [1, 0] and len(fake.punches) == 1
+    s.cycle()  # nothing queued: one heartbeat per cycle as before
+    assert [b["health"]["queuedPunches"] for p, b, _ in fake.requests if p == "/heartbeat"][len(beats):] == [0]
+
+
 def test_wiped_kiosk_gets_full_roster_although_server_saw_an_ack(fake, store, api, tmp_path):
     fake.workers = {"w1": worker("w1", "A", unit(1), sequence=1)}
     make_sync(store, api).cycle()

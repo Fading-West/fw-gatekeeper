@@ -45,7 +45,8 @@ class Sync:
     def cycle(self) -> bool:
         """Returns True when everything ran. A failure stops the rest of this cycle."""
         try:
-            hb = self.api.post("/heartbeat", {"ntpSynced": self.ntp_synced(), "health": self.health()})
+            health = self.health()
+            hb = self.api.post("/heartbeat", {"ntpSynced": self.ntp_synced(), "health": health})
             k = hb["kiosk"]
             settings = {"kioskId": k["id"], "name": k["name"], "direction": k["direction"],
                         "livenessRequired": k["livenessRequired"], "matchThreshold": k["matchThreshold"],
@@ -62,6 +63,10 @@ class Sync:
             if not self.store.meta("roster_applied") or applied is None or hb["rosterSequence"] > applied:
                 self.sync_roster()
             self.upload("outbox_punches", "/punches", "punches")
+            if health.get("queuedPunches") and not self.store.counts()["queuedPunches"]:
+                # The heartbeat above counted punches that are now uploaded; without a fresh one the
+                # dashboard shows "punches waiting to upload" until the next cycle after every scan.
+                self.api.post("/heartbeat", {"ntpSynced": self.ntp_synced(), "health": self.health()})
             self.upload("outbox_attempts", "/attempts", "attempts")
             self.store.prune()
         except ApiError as e:
