@@ -21,7 +21,8 @@ export default function Today() {
         <h1 className="text-2xl font-bold tracking-tight">
           {formatDate(today)} <span className="font-medium text-muted">{formatTime(now, tz)}</span>
         </h1>
-        {view && <p className="text-xs text-muted">Updated {formatTime(view.computedAt, tz)} {settings.factoryName && `at ${settings.factoryName}`}</p>}
+        {/* computedAt 0: no snapshot computed yet */}
+        {view?.computedAt ? <p className="text-xs text-muted">Updated {formatTime(view.computedAt, tz)} {settings.factoryName && `at ${settings.factoryName}`}</p> : null}
       </header>
       {view === undefined ? (
         <Loading rows={6} label="Loading today" />

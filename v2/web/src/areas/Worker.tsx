@@ -194,7 +194,8 @@ function DetailsForm({ w }: { w: WorkerDetail }) {
   const [department, setDepartment] = useState(w.department);
   const [saved, setSaved] = useState(false);
   const { run, busy, error, setError } = useRun();
-  const dirty = name !== w.name || employeeId !== (w.employeeId ?? "") || department !== w.department;
+  // Compare as the server stores them (trimmed; employee ID uppercased), or a saved form never looks clean.
+  const dirty = name.trim() !== w.name || employeeId.trim().toUpperCase() !== (w.employeeId ?? "") || department.trim() !== w.department;
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !department.trim()) return setError("Name and department can't be empty.");

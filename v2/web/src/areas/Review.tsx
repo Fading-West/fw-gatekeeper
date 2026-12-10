@@ -1,9 +1,9 @@
-// /review?date=&exception=&panel=closeout&show=all
+// /review?date=&exception=&panel=closeout&show=all&type=
 // One flow: pick a day, work the queue (each item: what happened, why, the fix), then sign the day off.
 import { useQuery } from "convex/react";
-import type { CloseoutListRow, ExceptionView, FactoryDate, Id } from "../../../domain";
+import type { CloseoutListRow, ExceptionType, ExceptionView, FactoryDate, Id } from "../../../domain";
 import { api } from "../convex";
-import { exceptionHeadline } from "../lib/labels";
+import { EXCEPTION_TITLE, exceptionHeadline } from "../lib/labels";
 import { Link, setQuery, useLocation, withQuery } from "../lib/router";
 import { useSession, useToday } from "../lib/session";
 import { addDays, formatDate, formatTime } from "../lib/time";
@@ -21,6 +21,7 @@ export default function Review() {
   const selected = query.get("exception") as Id<"exceptions"> | null;
   const panel = query.get("panel");
   const showAll = query.get("show") === "all";
+  const type = query.get("type") as ExceptionType | null; // from Today's attention links
   const focused = !!selected || panel === "closeout";
   const backHref = withQuery(path + "?" + query.toString(), { exception: null, panel: null });
 
@@ -51,7 +52,7 @@ export default function Review() {
             <CloseoutSummary date={date} active={panel === "closeout" && !selected} />
           </Boundary>
           <Boundary>
-            <Queue date={date} selected={selected} showAll={showAll} />
+            <Queue date={date} selected={selected} showAll={showAll} type={type} />
           </Boundary>
         </div>
         <div className={cx("min-w-0", !focused && "hidden lg:block")}>
@@ -106,8 +107,9 @@ function DayStrip({ date, today }: { date: FactoryDate; today: FactoryDate }) {
 
 const STRIPE: Record<string, string> = { critical: "bg-crit", warning: "bg-warn", info: "bg-line" };
 
-function Queue({ date, selected, showAll }: { date: FactoryDate; selected: string | null; showAll: boolean }) {
-  const list = useQuery(api.exceptions.list, { date, status: showAll ? "all" : "open" });
+function Queue({ date, selected, showAll, type }: { date: FactoryDate; selected: string | null; showAll: boolean; type: ExceptionType | null }) {
+  const all = useQuery(api.exceptions.list, { date, status: showAll ? "all" : "open" });
+  const list = type ? all?.filter((ex) => ex.type === type) : all;
   const { tz } = useSession();
   return (
     <section aria-label="Items to review">
@@ -117,8 +119,20 @@ function Queue({ date, selected, showAll }: { date: FactoryDate; selected: strin
           {showAll ? "Show open only" : "Show reviewed too"}
         </button>
       </div>
+      {type && (
+        <p className="mb-2 flex items-center justify-between gap-2 rounded-md bg-paper px-3 py-2 text-sm">
+          <span>
+            Only: <span className="font-semibold">{EXCEPTION_TITLE[type] ?? type}</span>
+          </span>
+          <button type="button" className="font-semibold text-action hover:underline" onClick={() => setQuery({ type: null })}>
+            Show every kind
+          </button>
+        </p>
+      )}
       {list === undefined ? (
         <Loading rows={4} label="Loading items" />
+      ) : list.length === 0 && type ? (
+        <Empty title="None of this kind left.">Show every kind to see the rest of the day.</Empty>
       ) : list.length === 0 ? (
         <Empty title={showAll ? `Nothing was flagged on ${formatDate(date)}.` : "All clear."}>
           {showAll ? "No problems were found for this day." : "Nothing left to review for this day. Sign it off when the shift is over."}

@@ -121,7 +121,7 @@ class Store:
         if direction in ("in", "out"):
             return direction
         last = db.execute("SELECT type, occurred_at FROM outbox_punches WHERE worker_id=?"
-                          " ORDER BY rowid DESC LIMIT 1", (worker_id,)).fetchone()
+                          " AND status != 'quarantined' ORDER BY rowid DESC LIMIT 1", (worker_id,)).fetchone()
         stale_ms = constants()["recognition"]["autoDirectionStaleHours"] * 3_600_000
         # A negative age (clock restored backwards after a power cut) keeps toggling, as v1 did.
         if last and last["type"] == "in" and at - last["occurred_at"] <= stale_ms:
@@ -149,7 +149,8 @@ class Store:
             if not w or not w["active"] or w["embedding"] is None or bytes(w["embedding"]) != template:
                 return Outcome("discarded")
             last = db.execute("SELECT occurred_at FROM outbox_punches WHERE worker_id=?"
-                              " ORDER BY occurred_at DESC LIMIT 1", (worker_id,)).fetchone()
+                              " AND status != 'quarantined' ORDER BY occurred_at DESC LIMIT 1",
+                              (worker_id,)).fetchone()
             if last and abs(occurred_at - last["occurred_at"]) < debounce_ms:
                 return Outcome("debounced", None, last["occurred_at"], w["name"])  # no write at all
             row = {"key": str(uuid.uuid4()), "workerId": worker_id,

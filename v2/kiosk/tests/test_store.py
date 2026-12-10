@@ -89,6 +89,14 @@ def test_debounce_r_punch_06(store):
     assert len(attempts) == 3 and all(a["punchKey"] for a in attempts)  # debounced: no write
 
 
+def test_quarantined_punches_do_not_debounce_or_set_direction(store):
+    store.apply_roster("full", [roster_row("w1", unit(1))])
+    refused = face(store, "w1", T0)
+    store.apply_results("outbox_punches", [{"key": refused.key, "status": "rejected", "code": "IMPLAUSIBLE_TIME"}])
+    again = face(store, "w1", T0 + MIN)
+    assert (again.status, again.type) == ("created", "in")
+
+
 def test_debounce_and_direction_are_atomic_under_concurrency(store):
     """Two threads approving the same worker at once: exactly one punch (BEGIN IMMEDIATE)."""
     store.apply_roster("full", [roster_row("w1", unit(1))])

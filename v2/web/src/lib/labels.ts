@@ -149,7 +149,10 @@ export function exceptionWhy(ex: ExceptionView, tz: string): string {
     case "missing_clock_out":
       return `Clocked in${at ? ` at ${at}` : ""}, the shift ended at ${end}, and there's no clock-out.`;
     case "scan_sequence":
-      if (f.scanReason === "repeated") return `Two scans of the same kind in a row${at ? ` (second at ${at})` : ""}. ${held}`;
+      if (f.scanReason === "repeated") {
+        const second = ex.lastSeenAt != null ? formatTime(ex.lastSeenAt, tz) : null; // firstSeenAt is the earlier scan
+        return `Two scans of the same kind in a row${second ? ` (second at ${second})` : ""}. ${held}`;
+      }
       if (f.scanReason === "orphan_out") return `The day starts with a clock-out${at ? ` at ${at}` : ""}, with no clock-in before it. ${held}`;
       return `This clock-out is more than ${MAX_H} hours after the clock-in, so it can't close that shift. ${held}`;
     case "ambiguous_schedule":

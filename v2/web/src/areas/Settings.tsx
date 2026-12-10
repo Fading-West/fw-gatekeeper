@@ -156,7 +156,8 @@ function Accounts() {
   const rows = useQuery(api.members.list, {});
   const { me, tz } = useSession();
   const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState<MemberRow | null>(null);
+  const [editingId, setEditingId] = useState<MemberRow["memberId"] | null>(null);
+  const editing = rows?.find((m) => m.memberId === editingId); // live row: reflects saves made in the dialog
   return (
     <Section
       title="Accounts"
@@ -184,7 +185,7 @@ function Accounts() {
                 </p>
               </div>
               {m.active ? <Pill tone={m.role === "admin" ? "action" : "info"}>{ROLE_TEXT[m.role]}</Pill> : <Pill tone="crit">Disabled</Pill>}
-              <Button variant="quiet" className="min-h-8 px-2" onClick={() => setEditing(m)} aria-label={`Manage ${m.name}`}>
+              <Button variant="quiet" className="min-h-8 px-2" onClick={() => setEditingId(m.memberId)} aria-label={`Manage ${m.name}`}>
                 Manage
               </Button>
             </li>
@@ -192,7 +193,7 @@ function Accounts() {
         </List>
       )}
       {adding && <Invite onClose={() => setAdding(false)} />}
-      {editing && <Manage m={editing} onClose={() => setEditing(null)} />}
+      {editing && <Manage m={editing} onClose={() => setEditingId(null)} />}
     </Section>
   );
 }

@@ -59,6 +59,12 @@ def test_backoff_5s_doubling_to_5min_with_jitter():
     assert Backoff(rand=lambda: 1.0).next() == pytest.approx(6.0)
 
 
+def test_backoff_survives_days_of_failures():
+    b = Backoff(rand=lambda: 0.5)
+    b.n = 2000  # ~4 days of failures at 5 min each
+    assert b.next() == 300
+
+
 def test_supervisors_fetched_when_digest_changes(fake, store, api):
     fake.supervisors = [supervisor()]
     s = make_sync(store, api)
@@ -163,6 +169,20 @@ def test_punch_upload_per_row_results(fake, store, api):
     assert store.counts() == {"queuedPunches": 0, "queuedAttempts": 0, "quarantinedPunches": 1}
     assert fake.punches[k3]["source"] == "manual" and fake.punches[k3]["supervisorId"] == "m1"
     assert len(fake.attempts) == 2
+
+
+def test_attempts_wait_until_their_punches_are_uploaded(fake, store, api):
+    fake.workers = {"w1": worker("w1", "A", unit(1))}
+    s = make_sync(store, api)
+    s.cycle()
+    key = face(store, "w1", T0).key
+    fake.drop_results.add(key)
+    s.cycle()
+    assert fake.attempts == {} and store.counts()["queuedAttempts"] == 1
+    fake.drop_results.clear()
+    s.cycle()
+    [a] = fake.attempts.values()
+    assert a["punchKey"] == key and store.counts()["queuedAttempts"] == 0
 
 
 def test_punch_batches_of_100_oldest_first(fake, store, api):

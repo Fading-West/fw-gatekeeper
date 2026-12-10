@@ -51,18 +51,22 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
   const engine = useRef<FaceEngine | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const frames = useRef<Float32Array[]>([]);
+  const closed = useRef(false); // cancelled or unmounted: a camera that starts late is stopped at once
+  const analyzing = useRef<Promise<unknown>>(Promise.resolve()); // the engine is disposed only after this settles
 
   const stopCamera = () => {
     stream.current?.getTracks().forEach((t) => t.stop());
     stream.current = null;
   };
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
       stopCamera();
-      void engine.current?.dispose();
-    },
-    [],
-  );
+      const eng = engine.current;
+      void analyzing.current.then(() => eng?.dispose());
+    };
+  }, []);
 
   const start = async () => {
     setPhase({ kind: "starting" });
@@ -71,7 +75,11 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
     if (!navigator.mediaDevices?.getUserMedia)
       return setPhase({ kind: "error", message: "The camera only works over a secure (https) connection.", retry: "camera" });
     try {
-      stream.current ??= await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+      if (!stream.current) {
+        const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+        if (closed.current) return s.getTracks().forEach((t) => t.stop());
+        stream.current = s;
+      }
     } catch (e) {
       return setPhase({ kind: "error", message: cameraErrorText(e), retry: "camera" });
     }
@@ -132,8 +140,16 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
         grab.height = v.videoHeight;
         const ctx = grab.getContext("2d", { willReadFrequently: true })!;
         ctx.drawImage(v, 0, 0);
-        const { imageDataToRgb } = await import("../../../face/web");
-        const result = await eng.analyze(imageDataToRgb(ctx.getImageData(0, 0, grab.width, grab.height)));
+        let result;
+        try {
+          const { imageDataToRgb } = await import("../../../face/web");
+          const pending = eng.analyze(imageDataToRgb(ctx.getImageData(0, 0, grab.width, grab.height)));
+          analyzing.current = pending.catch(() => undefined);
+          result = await pending;
+        } catch {
+          if (!stopped) setPhase({ kind: "error", message: "The face scanner stopped working. Try again.", retry: "capture" });
+          return;
+        }
         if (stopped) return;
         drawBox(overlay.current, grab.width, grab.height, result.detection?.box ?? null, result.issue === null);
         if (result.issue) setHint(HINT[result.issue]);
@@ -158,6 +174,7 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
   }, [phase.kind]);
 
   const cancel = () => {
+    closed.current = true;
     stopCamera();
     onClose();
   };

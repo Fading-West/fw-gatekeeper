@@ -158,12 +158,16 @@ class Kiosk:
             return []
         if isinstance(fx, S.RecordPunch):
             m, at = fx.match, self.latest.wall_ms
-            out = self.store.record_face_punch(
-                worker_id=m.worker_id, template=self.templates.get(m.worker_id, b""),
-                direction=self.settings["direction"], occurred_at=at,
-                punch={"score": m.best, "margin": m.margin, "liveness": fx.liveness,
-                       "clockSynced": self.ntp_synced(), "modelVersion": self.kit.pipeline.model_version},
-                attempt=self._attempt("accepted", m, fx.liveness, at))
+            try:
+                out = self.store.record_face_punch(
+                    worker_id=m.worker_id, template=m.template,
+                    direction=self.settings["direction"], occurred_at=at,
+                    punch={"score": m.best, "margin": m.margin, "liveness": fx.liveness,
+                           "clockSynced": self.ntp_synced(), "modelVersion": self.kit.pipeline.model_version},
+                    attempt=self._attempt("accepted", m, fx.liveness, at))
+            except Exception:
+                log.exception("punch write failed")
+                return [S.PunchDone(self.clock(), "failed")]
             if out.status == "created":
                 self.sync.wake()
             return [S.PunchDone(self.clock(), out.status, out.name, out.type,
@@ -204,11 +208,12 @@ class Kiosk:
             return S.Hint(self.clock(), frame.ts_mono, frame.generation, issue)
         with self.lock:
             r = self.matcher.match(a.embedding, frame.ts_mono)
+            template = self.templates.get(r.worker_id, b"")  # same roster as the match (write-time re-check)
         live = "not_checked"
         if r.approved and self.settings.get("livenessRequired") and self.kit.liveness.available:
             live = "passed" if self.kit.liveness.check(frame.bgr, a.detection).live else "failed"
-        m = S.Match(r.worker_id, float(r.best), _f(r.second), _f(r.margin), r.decision, bool(r.approved),
-                    bool(getattr(r, "passed", False)))
+        m = S.Match(r.worker_id, _f(r.best), _f(r.second), _f(r.margin), r.decision, bool(r.approved),
+                    bool(getattr(r, "passed", False)), template)
         return S.FaceFrame(self.clock(), frame.ts_mono, frame.generation, m, live)
 
     # ------------------------------------------------------------------ supervisor mode

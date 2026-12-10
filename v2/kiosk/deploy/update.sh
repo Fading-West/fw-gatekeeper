@@ -55,8 +55,7 @@ healthy() {
 }
 
 switch_to "$release"
-"$SYSTEMCTL" restart "$SERVICE"
-if healthy; then
+if "$SYSTEMCTL" restart "$SERVICE" && healthy; then  # a failed restart rolls back too (not set -e)
   echo "update: now running $version"
   ls -1dt "$ROOT"/releases/*/ | tail -n +$((KEEP + 1)) | while read -r old; do
     [ "${old%/}" = "$release" ] || [ "${old%/}" = "$previous" ] || rm -rf "$old"

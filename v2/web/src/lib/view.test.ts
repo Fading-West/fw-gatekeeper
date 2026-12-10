@@ -106,6 +106,10 @@ describe("exception explanations", () => {
     expect(exceptionHeadline(ex({ type: "scan_sequence", facts: { scanReason: "orphan_out" } }))).toBe("Clock-out without a clock-in");
     expect(exceptionHeadline(ex({ type: "scan_sequence", facts: { scanReason: "overlong" } }))).toBe(`Clock-out over ${C.shift.maxShiftHours} h after clock-in`);
   });
+  it("times a repeated scan by the second scan, not the first", () => {
+    const e = ex({ type: "scan_sequence", facts: { scanReason: "repeated" }, firstSeenAt: at("07:01"), lastSeenAt: at("07:04") });
+    expect(exceptionWhy(e, TZ)).toMatch(/^Two scans of the same kind in a row \(second at 7:04 AM\)\. /);
+  });
   it("turns suggestions into one-button labels", () => {
     expect(suggestionLabel(ex({ type: "missing_arrival", suggestion: { action: "add_in", at: at("07:00") } }), TZ)).toBe("Add clock-in at 7:00 AM");
     expect(suggestionLabel(ex({ type: "missing_clock_out", suggestion: { action: "add_out", at: at("15:30") } }), TZ)).toBe("Add clock-out at 3:30 PM");
