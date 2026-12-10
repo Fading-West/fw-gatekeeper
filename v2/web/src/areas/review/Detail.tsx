@@ -145,7 +145,8 @@ function TimelineRow({ p, flagged, tz }: { p: EvidencePunch; flagged: boolean; t
 
 // ---------------------------------------------------------------- fix
 
-type FormMode = { action: CorrectionAction; fromSuggestion: boolean } | null;
+// What the form was opened against: a suggested fix is only linked to the exception as it was then.
+type FormMode = { action: CorrectionAction; fromSuggestion: boolean; exceptionId: Id<"exceptions">; evidenceKey: string; suggestion: string } | null;
 
 const DEFAULT_REASON: Record<CorrectionAction, string> = {
   add_in: "Missed the scan coming in. Confirmed with the worker.",
@@ -157,6 +158,16 @@ function Fix({ detail }: { detail: ExceptionDetail }) {
   const ex = detail.exception;
   const { tz, canEdit } = useSession();
   const [mode, setMode] = useState<FormMode>(null);
+  const [changedFor, setChangedFor] = useState<string | null>(null);
+  const open = (action: CorrectionAction, fromSuggestion: boolean) => {
+    setChangedFor(null);
+    setMode({ action, fromSuggestion, exceptionId: ex.exceptionId, evidenceKey: ex.evidenceKey, suggestion: JSON.stringify(ex.suggestion) });
+  };
+  if (mode && mode.exceptionId !== ex.exceptionId) setMode(null);
+  else if (mode?.fromSuggestion && (mode.evidenceKey !== ex.evidenceKey || mode.suggestion !== JSON.stringify(ex.suggestion))) {
+    setMode(null);
+    setChangedFor(ex.exceptionId);
+  }
   const setStatus = useMutation(api.exceptions.setStatus);
   const [note, setNote] = useState("");
   const [noteOpen, setNoteOpen] = useState<"reviewed" | "ignored" | null>(null);
@@ -206,10 +217,13 @@ function Fix({ detail }: { detail: ExceptionDetail }) {
 
   return (
     <div className="flex flex-col gap-3">
+      {changedFor === ex.exceptionId && (
+        <Notice tone="crit">This item changed while the fix was open, so it was closed. Open the fix again to see the latest.</Notice>
+      )}
       <p className="max-w-prose text-[15px] text-muted">{suggestionHelp(ex)}</p>
       <div className="flex flex-wrap gap-2">
         {label && (
-          <Button variant="primary" onClick={() => setMode({ action: ex.suggestion.action as CorrectionAction, fromSuggestion: true })}>
+          <Button variant="primary" onClick={() => open(ex.suggestion.action as CorrectionAction, true)}>
             {label}
           </Button>
         )}
@@ -220,7 +234,7 @@ function Fix({ detail }: { detail: ExceptionDetail }) {
           Ignore
         </Button>
         {ex.workerId && (
-          <Button variant="quiet" onClick={() => setMode({ action: "add_in", fromSuggestion: false })}>
+          <Button variant="quiet" onClick={() => open("add_in", false)}>
             Fix another way
           </Button>
         )}
@@ -277,8 +291,8 @@ function CorrectionForm({ detail, mode, onDone }: { detail: ExceptionDetail; mod
         occurredAt: action === "void" ? undefined : wallTimeToInstant(date, time, tz),
         punchId: action === "void" ? (punchId as Id<"punches">) : undefined,
         reason: reason.trim().slice(0, REASON_MAX),
-        exceptionId: linked ? ex.exceptionId : undefined,
-        exceptionEvidenceKey: linked ? ex.evidenceKey : undefined,
+        exceptionId: linked ? mode.exceptionId : undefined,
+        exceptionEvidenceKey: linked ? mode.evidenceKey : undefined,
       }).then(() => true),
     );
     if (ok) onDone();
