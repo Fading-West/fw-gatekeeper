@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
+import { readFileSync } from "node:fs";
 import { csvCell } from "./csv";
 import { canonicalJson, hashPin, isValidPin, pbkdf2Pin, sha256HexSync, verifyPin } from "./digest";
 import { judgePunchTime, kioskState } from "./kiosk";
@@ -66,6 +67,15 @@ describe("PIN hashing (CONTRACT 6.7)", () => {
     });
     expect(await verifyPin("482913", h)).toBe(true);
     expect(await verifyPin("482914", h)).toBe(false);
+  });
+  test("kiosk vector spec/fixtures/pin.json (written by the kiosk, Python hashlib) hashes and verifies the same", async () => {
+    const v = JSON.parse(readFileSync(new URL("../spec/fixtures/pin.json", import.meta.url), "utf8"));
+    expect(v.iterations).toBe(C.pin.iterations);
+    const h = await hashPin(v.pin, Uint8Array.from(Buffer.from(v.salt, "base64")));
+    expect(h).toEqual({ algorithm: v.algorithm, iterations: v.iterations, salt: v.salt, hash: v.hash });
+    expect(Buffer.from(h.hash, "base64").toString("hex")).toBe(v.hashHex);
+    expect(await verifyPin(v.pin, h)).toBe(true);
+    for (const wrong of v.wrongPins) expect(await verifyPin(wrong, h)).toBe(false);
   });
   test("PIN format", () => {
     expect(isValidPin("123456")).toBe(true);
