@@ -1,0 +1,162 @@
+{
+ "$comment": "Public-domain portraits for parity tests and the eval smoke test (CONTRACT 7.9). Works of US federal government employees (White House, Senate, State Department photographers) made in the course of their duties: public domain under 17 U.S.C. 105; license as tagged on each Wikimedia Commons page. Downloaded and SHA-256 checked by scripts/fetch-samples.py into gitignored eval/samples/. Never add worker faces.",
+ "maxSide": 640,
+ "galleryPerPerson": 3,
+ "politeDelaySeconds": 5,
+ "samples": [
+  {
+   "person": "biden",
+   "file": "biden-0.jpg",
+   "title": "File:Joe Biden official portrait.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Joe_Biden_official_portrait.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/9/97/Joe_Biden_official_portrait.jpg",
+   "sha256": "edff4a64c9f8f9b5406b7ab3e8e5afad70175fbe9576652ee6e3d5b281d4ac0e",
+   "license": "Public domain",
+   "author": "Andrew Cutraro, White House photographer.",
+   "date": "2009-08-13"
+  },
+  {
+   "person": "biden",
+   "file": "biden-1.jpg",
+   "title": "File:Joe Biden official portrait 2013.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Joe_Biden_official_portrait_2013.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/f/f4/Joe_Biden_official_portrait_2013.jpg",
+   "sha256": "ad176d4d368e0944c666bea12e6372347f27d1194837e6731766f878d254bdee",
+   "license": "Public domain",
+   "author": "David Lienemann",
+   "date": "2013-01-10"
+  },
+  {
+   "person": "biden",
+   "file": "biden-2.jpg",
+   "title": "File:Joe Biden presidential portrait.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Joe_Biden_presidential_portrait.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/6/68/Joe_Biden_presidential_portrait.jpg",
+   "sha256": "563f24c3a1a7392bb7f96831ba0ee8e7d53755ac9c053e9eeb520530542cc051",
+   "license": "Public domain",
+   "author": "Adam Schultz",
+   "date": "2021-03-03"
+  },
+  {
+   "person": "biden",
+   "file": "biden-3.jpg",
+   "title": "File:Joe Biden, official photo portrait 2.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Joe_Biden,_official_photo_portrait_2.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/f/f1/Joe_Biden%2C_official_photo_portrait_2.jpg",
+   "sha256": "23f116521ebf3ff91ffd96adabb9c651845f52277553d45cc9de32b39505fdbc",
+   "license": "Public domain",
+   "author": "United States Senate.",
+   "date": "2005-09-26"
+  },
+  {
+   "person": "biden",
+   "file": "biden-4.jpg",
+   "title": "File:Joe Biden, official photo portrait, 111th Congress.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Joe_Biden,_official_photo_portrait,_111th_Congress.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/3/3e/Joe_Biden%2C_official_photo_portrait%2C_111th_Congress.jpg",
+   "sha256": "44a434d2d3726355b0cdcb40eef8b86f8c9c4266296085df6e19589c720e300e",
+   "license": "Public domain",
+   "author": "United States Government",
+   "date": "circa 2008"
+  },
+  {
+   "person": "harris",
+   "file": "harris-0.jpg",
+   "title": "File:Kamala Harris Vice Presidential Portrait.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Kamala_Harris_Vice_Presidential_Portrait.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/4/41/Kamala_Harris_Vice_Presidential_Portrait.jpg",
+   "sha256": "69218c08f5834e8befba25bec00d83d70d68309cf0c96acaa436c034708882e0",
+   "license": "Public domain",
+   "author": "Lawrence Jackson",
+   "date": "2021-03-05"
+  },
+  {
+   "person": "harris",
+   "file": "harris-1.jpg",
+   "title": "File:Senator Kamala Harris Official Portrait.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Senator_Kamala_Harris_Official_Portrait.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/3/30/Senator_Kamala_Harris_Official_Portrait.jpg",
+   "sha256": "0b6bd423e58a202bd3d9cc2c2e6bdc2b72db484aab81438296e4a07b679eae78",
+   "license": "Public domain",
+   "author": "Renee Bouchard",
+   "date": "2017-05-12"
+  },
+  {
+   "person": "harris",
+   "file": "harris-2.jpg",
+   "title": "File:Vice President Kamala Harris 2024 (cropped).jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Vice_President_Kamala_Harris_2024_(cropped).jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/3/36/Vice_President_Kamala_Harris_2024_%28cropped%29.jpg",
+   "sha256": "8073fc2ded6fdec130f25d07be7fab9e0b56c16d8094509becb0f81c01ca8d08",
+   "license": "Public domain",
+   "author": "U.S. Department of State",
+   "date": "2024-05-24"
+  },
+  {
+   "person": "harris",
+   "file": "harris-3.jpg",
+   "title": "File:Kamala Harris official photo (1).jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Kamala_Harris_official_photo_(1).jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/7/7f/Kamala_Harris_official_photo_%281%29.jpg",
+   "sha256": "24b1e154c9819d50e5ac760e7039f070eeb1bb7f5317cc5280af114feb2594cc",
+   "license": "Public domain",
+   "author": "Office of Senator Kamala Harris",
+   "date": "2017-05-12"
+  },
+  {
+   "person": "pence",
+   "file": "pence-0.jpg",
+   "title": "File:Mike Pence official Vice Presidential portrait.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Mike_Pence_official_Vice_Presidential_portrait.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/b/b9/Mike_Pence_official_Vice_Presidential_portrait.jpg",
+   "sha256": "6c5524c7cbe5b5733031431fe9285b395d6e3f5952106ee638ee5b077b214207",
+   "license": "Public domain",
+   "author": "D. Myles Cullen",
+   "date": "2017-10-24"
+  },
+  {
+   "person": "pence",
+   "file": "pence-1.jpg",
+   "title": "File:Mike Pence, official portrait, 109th Congress.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Mike_Pence,_official_portrait,_109th_Congress.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/e/ea/Mike_Pence%2C_official_portrait%2C_109th_Congress.jpg",
+   "sha256": "3d25e6063416fa3374b3e4e7f6cd9a8cfb92c099926c7b1e0b1620fc7250b228",
+   "license": "Public domain",
+   "author": "U.S. Congress",
+   "date": "2005-06-28"
+  },
+  {
+   "person": "pence",
+   "file": "pence-2.jpg",
+   "title": "File:Mike Pence, official portrait, 112th Congress.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Mike_Pence,_official_portrait,_112th_Congress.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/c/c9/Mike_Pence%2C_official_portrait%2C_112th_Congress.jpg",
+   "sha256": "1ece06058fb7213b42f10d0335ea114e02494226b83ec8f3ebfce333665311ab",
+   "license": "Public domain",
+   "author": "United States Congress",
+   "date": "2010-06-11"
+  },
+  {
+   "person": "pence",
+   "file": "pence-3.jpg",
+   "title": "File:Mike Pence 107th Congress.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Mike_Pence_107th_Congress.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/7/7a/Mike_Pence_107th_Congress.jpg",
+   "sha256": "42784dda598832dc0cd87bac140954cd1c7deb05ce3632ee45f921ebc0b0bba1",
+   "license": "Public domain",
+   "author": "Congress of the United States",
+   "date": "2001-01"
+  },
+  {
+   "person": "obama",
+   "file": "obama-0.jpg",
+   "title": "File:President Barack Obama.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:President_Barack_Obama.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/8/8d/President_Barack_Obama.jpg",
+   "sha256": "744dd848fbb0584229169e01c4944664957c62495fb9e8af514a088ebca43e19",
+   "license": "Public domain",
+   "author": "Official White House Photo by Pete Souza",
+   "date": "Taken on 6"
+  }
+ ]
+}

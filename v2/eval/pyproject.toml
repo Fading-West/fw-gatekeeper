@@ -1,0 +1,12 @@
+# Recognition eval harness (builder B): `uv run python -m fwg_eval --gallery DIR --probes DIR` from v2/eval.
+[project]
+name = "fwg-eval"
+version = "2.0.0.dev0"
+requires-python = ">=3.11,<3.15"
+dependencies = ["fwg-face"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+fwg-face = { path = "../face/python", editable = true }
