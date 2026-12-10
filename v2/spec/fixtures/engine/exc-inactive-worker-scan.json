@@ -51,6 +51,14 @@
         "facts": {
           "deactivatedAt": "2026-12-09T10:00:00-06:00"
         }
+      },
+      {
+        "key": "2026-12-09:scan_sequence:w1:p:2",
+        "type": "scan_sequence"
+      },
+      {
+        "key": "2026-12-09:scan_sequence:w1:p:3",
+        "type": "scan_sequence"
       }
     ]
   }

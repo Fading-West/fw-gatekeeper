@@ -199,7 +199,8 @@ export function computeWorkerDay(input: WorkerDayInput): WorkerDayResult {
   const firstIn = day.find((p) => p.type === "in") ?? null;
   const outTimes = [...day.filter((p) => p.type === "out").map((p) => p.occurredAt), ...intervals.map((iv) => iv.outAt)];
   const openGroup = pairing.openAtEnd[0]?.factoryDate === date ? pairing.openAtEnd[0] : null;
-  const lastSeen = [...window].reverse().find((p) => p.occurredAt <= now);
+  // A later date's clock-in belongs to that date's presence, not this one (G1); its clock-outs still close ours.
+  const lastSeen = [...window].reverse().find((p) => p.occurredAt <= now && (p.factoryDate <= date || p.type === "out"));
   const presence: Presence =
     lastSeen?.type === "in" && now - lastSeen.occurredAt < MAX_SHIFT_MS ? "in" : day.length ? "out" : "none";
 
@@ -249,9 +250,10 @@ export function computeWorkerDay(input: WorkerDayInput): WorkerDayResult {
   };
   const lastDay = day.length ? day[day.length - 1] : null;
 
-  if (worker.active && membership !== "omit") {
+  // Roster checks need an active worker; arrival checks already do (arrival); punch checks never do (S9).
+  if (membership !== "omit") {
     // R-EXC-SCHED
-    if (assignment.kind === "ambiguous" || assignment.kind === "unsupported" || (assignment.kind === "none" && day.length)) {
+    if (worker.active && (assignment.kind === "ambiguous" || assignment.kind === "unsupported" || (assignment.kind === "none" && day.length))) {
       const type = assignment.kind === "ambiguous" ? "ambiguous_schedule"
         : assignment.kind === "unsupported" ? "unsupported_schedule" : "unassigned_schedule";
       exceptions.push({
@@ -295,7 +297,7 @@ export function computeWorkerDay(input: WorkerDayInput): WorkerDayResult {
         const inMin = wallMinutesOf(lastDay.occurredAt, tz);
         const startMin = wallTimeMinutes(schedule.start);
         const endMin = wallTimeMinutes(schedule.end);
-        const afterEnd = inMin >= endMin;
+        const afterEnd = inMin >= endMin || lastDay.occurredAt >= endAt; // instant check: repeated fall-back hour
         const couldEndNextDate = afterEnd || inMin + Math.max(endMin - startMin, C.shift.standardShiftMinutes) >= 24 * 60;
         const age = now - lastDay.occurredAt;
         const inProgress = !competing && couldEndNextDate && age >= 0 && age <= MAX_SHIFT_MS;

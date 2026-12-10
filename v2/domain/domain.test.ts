@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import { readFileSync } from "node:fs";
+import { validateCorrection } from "./corrections";
 import { csvCell } from "./csv";
 import { canonicalJson, hashPin, isValidPin, pbkdf2Pin, sha256HexSync, verifyPin } from "./digest";
 import { judgePunchTime, kioskState } from "./kiosk";
@@ -107,5 +108,14 @@ describe("kiosk clocks and health (R-CLOCK-*, R-KIOSK-*)", () => {
     expect(kioskState({ ...k, settings: { livenessRequired: true } }, now).warnings).toEqual(["device_fault"]);
     expect(kioskState({ ...k, health: { ...health, queuedPunches: 2 }, clock: { offsetMs: -C.clock.maxSkewMs - 1 } }, now).warnings)
       .toEqual(["queued_punches", "clock_skew"]);
+  });
+});
+
+describe("corrections (R-CORR-02)", () => {
+  test("a non-finite added-punch time is INVALID_ARGUMENT, not a crash", () => {
+    for (const occurredAt of [NaN, Infinity, -Infinity]) {
+      const v = validateCorrection({ action: "add_in", workerId: "w1", date: "2026-12-09", reason: "r", occurredAt, now: Date.now(), timezone: C.factory.defaultTimezone });
+      expect(v).toMatchObject({ ok: false, code: "INVALID_ARGUMENT" });
+    }
   });
 });
