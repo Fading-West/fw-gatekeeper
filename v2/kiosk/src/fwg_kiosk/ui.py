@@ -52,26 +52,28 @@ function tick(){$('clock').textContent=new Date().toLocaleTimeString([],{hour:'n
 setInterval(tick,1000);tick();
 async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json',
 'X-Session':tok||''},body:JSON.stringify(b||{})});return r.json()}
+function resetSup(){$('consent').checked=false;consentAt=0;for(const id of ['w','ew','nn','nd','ne'])$(id).value=''}
 function openPad(){$('pin').value='';$('pinmsg').textContent='';$('pad').style.display='flex'}
 function closePad(){$('pad').style.display='none'}
 async function sendPin(){const r=await post('/pin',{pin:$('pin').value});$('pin').value='';
 if(!r.ok){$('pinmsg').textContent=r.message;return}tok=r.token;closePad();$('supname').textContent='Supervisor: '+r.name;
 const ws=(await post('/workers')).workers||[];for(const s of [$('w'),$('ew')]){s.innerHTML='<option value="">Choose a worker</option>'+
 ws.map(w=>`<option value="${w.worker_id}">${w.name.replace(/</g,'&lt;')}${w.active?'':' (inactive)'}</option>`).join('')}
-$('supmsg').textContent='';$('sup').style.display='flex'}
+resetSup();$('supmsg').textContent='';$('sup').style.display='flex'}
 async function manual(t){if(!$('w').value){$('supmsg').textContent='Choose a worker first.';return}
 const r=await post('/manual',{workerId:$('w').value,type:t});$('supmsg').textContent=r.message}
 async function enroll(){if(!$('consent').checked){$('supmsg').textContent='Tick the consent box first.';return}
 const w=$('ew').value?{id:$('ew').value}:{new:{name:$('nn').value.trim(),department:$('nd').value.trim(),employeeId:$('ne').value.trim()||null}};
 if(!w.id&&(!w.new.name||!w.new.department)){$('supmsg').textContent='Choose a worker or type a name and department.';return}
 $('supmsg').textContent='Hold still and look at the camera…';
-const r=await post('/enroll/submit',{worker:w,consentAgeMs:Math.round(performance.now()-consentAt)});$('supmsg').textContent=r.message}
-async function leave(){await post('/exit');tok=null;$('sup').style.display='none'}
+const r=await post('/enroll/submit',{worker:w,consentAgeMs:Math.round(performance.now()-consentAt)});$('supmsg').textContent=r.message;
+if(r.ok)resetSup()}
+async function leave(){await post('/exit');tok=null;resetSup();$('sup').style.display='none'}
 new EventSource('/events').onmessage=ev=>{const d=JSON.parse(ev.data);document.body.className=d.kind;
 $('title').textContent=d.title;$('detail').textContent=d.detail;$('kiosk').textContent=d.kiosk;$('status').textContent=d.status;
 $('recent').innerHTML=d.recent.map(p=>`<li>${p.time} ${p.type==='in'?'in':'out'} · ${p.name.replace(/</g,'&lt;')}</li>`).join('');
 $('adm').textContent=`Waiting to upload: ${d.queued}. Refused by server: ${d.quarantined}.`+(d.clockStatus==='skewed'?' Clock is off; check the network time.':'');
-if(d.kind!=='supervisor'&&tok){tok=null;$('sup').style.display='none'}};
+if(d.kind!=='supervisor'&&tok){tok=null;resetSup();$('sup').style.display='none'}};
 </script></body></html>"""
 
 
