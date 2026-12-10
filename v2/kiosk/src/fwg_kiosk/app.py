@@ -65,7 +65,7 @@ class Kiosk:
         self.lock = threading.RLock()  # state, matcher, templates
         self.state = S.State()
         self.kit: FaceKit | None = None
-        self.matcher = None
+        self.matcher = None  # fwg_face.FreshFaceMatcher defines __len__ (0 between encounters): test "is None"
         self.templates: dict[str, bytes] = {}
         self.vectors: dict[str, np.ndarray] = {}
         self.pinpad = PinPad(self.store.supervisors, clock=clock)
@@ -150,7 +150,7 @@ class Kiosk:
 
     def _run(self, fx) -> list:
         if isinstance(fx, S.ResetMatcher):
-            if self.matcher:
+            if self.matcher is not None:
                 self.matcher.set_roster(self.vectors)
             return []
         if isinstance(fx, S.WriteAttempt):
@@ -188,7 +188,7 @@ class Kiosk:
         self.dispatch(S.Health(self.clock(), tuple(r for r in self.degraded() if r in blocking)))
         if frame is not None:
             self.latest = frame
-            if self.state.mode in S.SCANNING and self.kit and self.matcher:
+            if self.state.mode in S.SCANNING and self.kit and self.matcher is not None:
                 self.dispatch(self._analyse(frame))
         self.dispatch(S.Tick(self.clock()))
         if frame is None:
