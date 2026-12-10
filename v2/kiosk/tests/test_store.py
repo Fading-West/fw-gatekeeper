@@ -1,0 +1,165 @@
+"""SQLite outbox: write-time re-check, direction (R-PUNCH-05), debounce (R-PUNCH-06), retention."""
+
+import base64
+import threading
+
+from conftest import unit
+from fwg_kiosk.config import constants
+from fwg_kiosk.store import Store
+
+C = constants()
+MODEL = C["face"]["modelVersion"]
+HOUR, MIN = 3_600_000, 60_000
+T0 = 1_765_390_000_000
+
+
+def roster_row(wid, vec, active=True, seq=1, model=MODEL):
+    t = {"modelVersion": model, "embedding": base64.b64encode(vec.tobytes()).decode()} if vec is not None else None
+    return {"id": wid, "name": f"Worker {wid}", "employeeId": None, "department": "Paint", "active": active,
+            "sequence": seq, "template": t}
+
+
+def face(store, wid, at, direction="auto", template=None):
+    tmpl = template if template is not None else store.templates(MODEL)[wid]
+    return store.record_face_punch(
+        worker_id=wid, template=tmpl, direction=direction, occurred_at=at,
+        punch={"score": 0.7, "margin": 0.3, "liveness": "not_checked", "clockSynced": True, "modelVersion": MODEL},
+        attempt={"occurredAt": at, "decision": "accepted", "candidateWorkerId": wid, "bestScore": 0.7,
+                 "secondScore": 0.4, "margin": 0.3, "threshold": 0.45, "minMargin": 0.08,
+                 "modelVersion": MODEL, "liveness": "not_checked"})
+
+
+def test_face_punch_persists_punch_and_linked_attempt(store):
+    store.apply_roster("full", [roster_row("w1", unit(1))])
+    out = face(store, "w1", T0, "in")
+    assert (out.status, out.type, out.name) == ("created", "in", "Worker w1")
+    [p] = store.pending("outbox_punches", 100)
+    [a] = store.pending("outbox_attempts", 100)
+    assert p["key"] == out.key and p["source"] == "face" and p["supervisorId"] is None and p["score"] == 0.7
+    assert a["punchKey"] == out.key and a["decision"] == "accepted"
+    # durable: a fresh connection (as after a power cut) sees the row
+    assert Store(store.db.execute("PRAGMA database_list").fetchone()[2]).pending("outbox_punches", 9)[0] == p
+
+
+def test_write_time_recheck_discards_changed_or_inactive_worker(store):
+    old = unit(1)
+    store.apply_roster("full", [roster_row("w1", old)])
+    store.apply_roster("delta", [roster_row("w1", unit(2), seq=2)])  # re-enrolled during recognition
+    assert face(store, "w1", T0, template=old.tobytes()).status == "discarded"
+    store.apply_roster("delta", [roster_row("w1", None, active=False, seq=3)])
+    assert face(store, "w1", T0, template=unit(2).tobytes()).status == "discarded"
+    assert face(store, "nobody", T0, template=b"x").status == "discarded"
+    assert store.pending("outbox_punches", 9) == []
+
+
+def test_fixed_direction_kiosks(store):
+    store.apply_roster("full", [roster_row("w1", unit(1))])
+    assert face(store, "w1", T0, "out").type == "out"
+    assert face(store, "w1", T0 + HOUR, "in").type == "in"
+
+
+def test_auto_direction_r_punch_05(store):
+    stale = C["recognition"]["autoDirectionStaleHours"] * HOUR
+    store.apply_roster("full", [roster_row("w1", unit(1))])
+    assert face(store, "w1", T0).type == "in"  # no history
+    assert face(store, "w1", T0 + 8 * HOUR).type == "out"  # last was in, 8 h ago
+    assert face(store, "w1", T0 + 9 * HOUR).type == "in"  # last was out
+    assert face(store, "w1", T0 + 9 * HOUR + stale).type == "out"  # exactly 16 h still closes
+    assert face(store, "w1", T0 + 30 * HOUR).type == "in"
+    assert face(store, "w1", T0 + 30 * HOUR + stale + 1).type == "in"  # > 16 h: new clock-in
+
+
+def test_auto_direction_counts_manual_punches(store):
+    store.apply_roster("full", [roster_row("w1", unit(1))])
+    store.record_manual_punch(worker_id="w1", supervisor_id="m1", direction="auto", type=None,
+                              occurred_at=T0, clock_synced=True)
+    assert face(store, "w1", T0 + HOUR).type == "out"
+
+
+def test_debounce_r_punch_06(store):
+    debounce = C["recognition"]["debounceMinutes"] * MIN
+    store.apply_roster("full", [roster_row("w1", unit(1)), roster_row("w2", unit(2))])
+    assert face(store, "w1", T0).status == "created"
+    again = face(store, "w1", T0 + debounce - 1)
+    assert again.status == "debounced" and again.occurred_at == T0
+    assert face(store, "w2", T0 + 1).status == "created"  # other workers unaffected
+    assert face(store, "w1", T0 + debounce).status == "created"
+    assert len(store.pending("outbox_punches", 9)) == 3
+    attempts = store.pending("outbox_attempts", 9)
+    assert len(attempts) == 4 and sum(a["punchKey"] is None for a in attempts) == 1
+
+
+def test_debounce_and_direction_are_atomic_under_concurrency(store):
+    """Two threads approving the same worker at once: exactly one punch (BEGIN IMMEDIATE)."""
+    store.apply_roster("full", [roster_row("w1", unit(1))])
+    outs, barrier = [], threading.Barrier(8)
+
+    def go(i):
+        barrier.wait()
+        outs.append(face(store, "w1", T0 + i).status)
+
+    threads = [threading.Thread(target=go, args=(i,)) for i in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(outs) == ["created"] + ["debounced"] * 7
+
+
+def test_manual_punch_carries_supervisor_and_no_score(store):
+    store.apply_roster("full", [roster_row("w1", None, active=False)])  # deactivated still allowed
+    out = store.record_manual_punch(worker_id="w1", supervisor_id="m12", direction="in", type="out",
+                                    occurred_at=T0, clock_synced=False)
+    [p] = store.pending("outbox_punches", 9)
+    assert out.status == "created" and p["source"] == "manual" and p["supervisorId"] == "m12"
+    assert p["type"] == "out" and p["score"] is None and p["margin"] is None and p["modelVersion"] is None
+    assert p["clockSynced"] is False
+
+
+def test_results_per_row(store):
+    store.apply_roster("full", [roster_row("w1", unit(1))])
+    keys = [face(store, "w1", T0 + i * HOUR).key for i in range(4)]
+    store.apply_results("outbox_punches", [
+        {"key": keys[0], "status": "created"}, {"key": keys[1], "status": "duplicate"},
+        {"key": keys[2], "status": "rejected", "code": "IMPLAUSIBLE_TIME"}])  # keys[3]: no result
+    assert [p["key"] for p in store.pending("outbox_punches", 9)] == [keys[3]]
+    assert store.counts() == {"queuedPunches": 1, "queuedAttempts": 4, "quarantinedPunches": 1}
+    row = store.q("SELECT status, code FROM outbox_punches WHERE key=?", keys[2])[0]
+    assert (row["status"], row["code"]) == ("quarantined", "IMPLAUSIBLE_TIME")
+    # a later "created" for a quarantined row never revives it
+    store.apply_results("outbox_punches", [{"key": keys[2], "status": "created"}])
+    assert store.counts()["quarantinedPunches"] == 1
+
+
+def test_retention_synced_30_days_quarantined_90(store, wall):
+    store.apply_roster("full", [roster_row("w1", unit(1))])
+    k1, k2, k3 = (face(store, "w1", T0 + i * HOUR).key for i in range(3))
+    store.apply_results("outbox_punches", [{"key": k1, "status": "created"},
+                                           {"key": k2, "status": "rejected", "code": "UNKNOWN_WORKER"}])
+    day = 86_400_000
+    wall.ms += C["kioskProtocol"]["localHistoryRetentionDays"] * day
+    store.prune()
+    assert store.q("SELECT count(*) n FROM outbox_punches")[0]["n"] == 3  # exactly 30 days: kept
+    wall.ms += 1
+    store.prune()
+    assert {r["key"] for r in store.q("SELECT key FROM outbox_punches")} == {k2, k3}
+    wall.ms += (C["kioskProtocol"]["quarantineRetentionDays"] - 30) * day
+    store.prune()
+    assert {r["key"] for r in store.q("SELECT key FROM outbox_punches")} == {k3}  # pending never pruned
+
+
+def test_roster_apply_delta_full_and_inactive(store):
+    store.apply_roster("full", [roster_row("w1", unit(1)), roster_row("w2", unit(2))])
+    assert set(store.templates(MODEL)) == {"w1", "w2"}
+    store.apply_roster("delta", [roster_row("w3", unit(3), seq=2), roster_row("w1", unit(1), active=False, seq=3)])
+    assert set(store.templates(MODEL)) == {"w2", "w3"}
+    assert store.q("SELECT embedding FROM roster WHERE worker_id='w1'")[0]["embedding"] is None
+    store.apply_roster("full", [roster_row("w3", unit(3), seq=2)])
+    assert [w["worker_id"] for w in store.workers()] == ["w3"]
+    store.apply_roster("delta", [roster_row("w4", unit(4), seq=4, model="other-model")])
+    assert set(store.templates(MODEL)) == {"w3"}  # R-BIO-05: other model versions never match
+    assert store.meta("roster_applied") is True
+
+
+def test_no_image_columns(store):
+    cols = {r["name"] for t in ("roster", "outbox_punches", "outbox_attempts")
+            for r in store.q(f"PRAGMA table_info({t})")}
+    assert not cols & {"photo", "image", "jpeg", "frame"}

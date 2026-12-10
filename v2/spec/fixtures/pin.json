@@ -1,0 +1,16 @@
+{
+  "$comment": "PBKDF2 known-answer vector for kiosk supervisor PINs (CONTRACT 6.7, R-PIN-01). Written by builder C; the backend (A) must produce and accept the same hash. salt and hash are standard padded base64.",
+  "algorithm": "pbkdf2-sha256",
+  "pin": "482913",
+  "salt": "EBESExQVFhcYGRobHB0eHw==",
+  "iterations": 60000,
+  "dkLen": 32,
+  "hash": "sWZT99ztHmcdueqMtil0hFLTwDtz8TEwzPncwNrMsx4=",
+  "hashHex": "b16653f7dced1e671db9ea8cb629748452d3c03b73f13130ccf9dcc0daccb31e",
+  "wrongPins": [
+    "482914",
+    "48291",
+    "4829130",
+    "000000"
+  ]
+}
