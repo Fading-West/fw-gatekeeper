@@ -168,6 +168,18 @@ describe("closeout (R-CLOSE-*)", () => {
     expect((await w.sup.as.query(api.closeouts.get, { date: D })).signed).toMatchObject({ missing: 1, notYetDue: 0 });
   });
 
+  test("a worker created just before the scheduled start is not missed by a closeout before the next cron (S4)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T12:58:00Z"); // 06:58, before the 07:00 start
+    await addSchedule(t, { start: "07:00", end: "15:30" });
+    await w.sup.as.mutation(api.workers.create, { name: "New Hire", department: "" });
+    vi.setSystemTime(at("2026-12-09T13:02:00Z")); // 07:02, no cron tick since the worker was created
+    const view = await w.sup.as.query(api.closeouts.get, { date: D });
+    await expectCode(w.sup.as.mutation(api.closeouts.save, {
+      date: D, expectedRevision: view.revision, action: "complete", notes: "signed early", acknowledge: true, blockerDigest: view.blockerDigest,
+    }), "INVALID_ARGUMENT");
+  });
+
   test("an overnight next-day clock-out correction changes the signed evidence (R-CLOSE-06/07, R-CORR-07)", async () => {
     const t = setup();
     const w = await world(t, "2026-12-10T14:00:00Z"); // Dec 10, 08:00 factory time

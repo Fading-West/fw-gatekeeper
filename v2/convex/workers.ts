@@ -49,10 +49,13 @@ export async function recomputeWorkerForward(ctx: MutationCtx, workerId: Id<"wor
 export async function insertWorker(ctx: MutationCtx, a: { name: string; employeeId?: string | null; department: string }, joinedAt = Date.now()) {
   const employeeId = normalizeEmployeeId(a.employeeId);
   await assertEmployeeIdFree(ctx, employeeId);
-  return await ctx.db.insert("workers", {
+  const workerId = await ctx.db.insert("workers", {
     name: requireText(a.name, "Name"), employeeId, department: a.department.trim(), active: true, joinedAt, deactivatedAt: null,
     rosterSequence: await bumpRoster(ctx), template: null, biometricsPurgedAt: null, enrollRequestKey: null, legacyId: null,
   });
+  // S4: store today's row now, so a closeout before the next cron tick sees the new worker.
+  await recomputeWorkerForward(ctx, workerId);
+  return workerId;
 }
 
 /** R-ENROLL-02/03 + CONTRACT 5.4 checks, then store the mean template. Shared by the dashboard and kiosk enrollment. */
