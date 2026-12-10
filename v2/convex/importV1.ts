@@ -84,7 +84,9 @@ export const kiosks = run("kiosks", async (ctx, k, r) => {
 
 /** Rows carry kioskId already resolved to a v1 kiosk _id by the script (v1 accepted names and device ids too). */
 export const attendance = run("attendance", async (ctx, a, r, tz) => {
-  if (await byLegacy(ctx, "punches", a._id)) { r.existing++; return; }
+  const existing = await byLegacy(ctx, "punches", a._id);
+  // Existing rows are still reported, so a rerun after an interrupted import recomputes their dates.
+  if (existing) { r.existing++; r.touched.push({ workerId: existing.workerId, date: existing.factoryDate }); return; }
   const worker = await byLegacy(ctx, "workers", a.workerId);
   if (!worker) { r.skipped.push({ table: "attendance", id: a._id, reason: `unknown worker ${a.workerId}` }); return; }
   const type = a.eventType === "clock_in" ? "in" : a.eventType === "clock_out" ? "out" : null;
@@ -113,7 +115,8 @@ export const corrections = internalMutation({
     const r: Result = { created: 0, existing: 0, skipped: [], touched: [] };
     const skip = (id: string, reason: string) => r.skipped.push({ table: "attendanceCorrections", id, reason });
     for (const c of rows) {
-      if (await byLegacy(ctx, "corrections", c._id)) { r.existing++; continue; }
+      const existing = await byLegacy(ctx, "corrections", c._id);
+      if (existing) { r.existing++; r.touched.push({ workerId: existing.workerId, date: existing.factoryDate }); continue; }
       const worker = await byLegacy(ctx, "workers", c.workerId);
       if (!worker) { skip(c._id, `unknown worker ${c.workerId}`); continue; }
       const action = ACTIONS[String(c.action)];

@@ -66,6 +66,19 @@ describe("v1 importer", () => {
     expect(await t.run((ctx) => ctx.db.query("punches").collect())).toHaveLength(7);
   });
 
+  test("a rerun after an import stopped before its final recompute still recomputes the existing rows' dates (S13)", async () => {
+    const t = setup();
+    await addMember(t, "admin", { email: "admin@example.com" });
+    await runImport({ dir: DIR, actorEmail: "admin@example.com", call: callFor(t) });
+    await t.run(async (ctx) => { for (const s of await ctx.db.query("shifts").collect()) await ctx.db.delete(s._id); }); // as if interrupted
+    const again = await runImport({ dir: DIR, actorEmail: "admin@example.com", call: callFor(t) });
+    expect(again.counts.attendance.created).toBe(0);
+    expect(again.recomputed).toBeGreaterThan(0);
+    const ana = (await t.run((ctx) => ctx.db.query("workers").withIndex("by_legacy_id", (q) => q.eq("legacyId", "w_ana")).first()))!._id;
+    const shifts = await t.run((ctx) => ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", ana).eq("factoryDate", "2026-12-09")).collect());
+    expect(shifts).toEqual([expect.objectContaining({ hoursMs: 8.5 * 3_600_000 })]);
+  });
+
   test("dry run reads only; the importer needs an admin actor and a local target", async () => {
     const t = setup();
     const dry = await runImport({ dir: DIR, actorEmail: "nobody@example.com", dryRun: true, call: callFor(t) });

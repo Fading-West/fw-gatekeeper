@@ -72,7 +72,6 @@ describe("punches (CONTRACT 6.4)", () => {
     const { kioskId, post } = await kiosk(t);
     const workerId = await addWorker(t);
     const sup = await addMember(t, "supervisor");
-    const viewer = await addMember(t, "viewer");
     const now = Date.now();
     const good = punchRow(workerId, "in", now - 60_000);
     const rows = [
@@ -80,7 +79,7 @@ describe("punches (CONTRACT 6.4)", () => {
       { ...good }, // same key, same content: duplicate
       { ...good, type: "out" }, // same key, different content
       punchRow("jd7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "in", now),
-      punchRow(workerId, "in", now, { source: "manual", score: null, supervisorId: viewer.memberId }),
+      punchRow(workerId, "in", now, { source: "manual", score: null, supervisorId: "jd7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
       punchRow(workerId, "in", now + C.clock.rejectFutureMs + 60_000),
       punchRow(workerId, "in", C.clock.minPlausibleEpochMs - 1),
       punchRow(workerId, "in", now, { score: null }),
@@ -104,6 +103,16 @@ describe("punches (CONTRACT 6.4)", () => {
     expect(manual).toMatchObject({ supervisorId: sup.memberId, score: null, kioskId, factoryDate: factoryDateOf(now - 30_000, TZ) });
     const shift = await t.run((ctx) => ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId)).collect());
     expect(shift.find((s) => s.factoryDate === factoryDateOf(now, TZ))).toMatchObject({ punchCount: 2 });
+  });
+
+  test("an offline manual punch is kept after its supervisor is deactivated before upload (O2)", async () => {
+    const t = setup();
+    const { post } = await kiosk(t);
+    const workerId = await addWorker(t);
+    const sup = await addMember(t, "supervisor");
+    await t.run((ctx) => ctx.db.patch(sup.memberId, { active: false }));
+    const row = punchRow(workerId, "in", Date.now() - 60_000, { source: "manual", score: null, margin: null, supervisorId: sup.memberId });
+    expect((await post("/punches", { punches: [row] })).body.results[0]).toMatchObject({ status: "created" });
   });
 
   test("suspect punches are kept and open clock_suspect (R-CLOCK-02); deactivated scans open R-EXC-INACTIVE", async () => {
@@ -180,6 +189,19 @@ describe("roster (CONTRACT 6.2, R-BIO-03/04/05)", () => {
     expect((await post("/roster/ack", { receiptId: delta.body.receipt.id })).status).toBe(409);
     expect((await post("/roster/ack", { receiptId: again.body.receipt.id })).body).toEqual({ appliedSequence: 203 });
     expect((await t.run((ctx) => ctx.db.get(kioskId)))!.pendingReceipt).toBeNull();
+  });
+
+  test("an ack after a worker changed mid-sync is 409, so a skipped worker or purge is never certified (S2)", async () => {
+    const t = setup();
+    const { post } = await kiosk(t);
+    const workerId = await addWorker(t, { template: unit(3) });
+    const admin = await addMember(t, "admin");
+    const r1 = await post("/roster", { cursor: null });
+    await admin.as.mutation(api.workers.purgeBiometrics, { workerId, reason: "Asked to be removed" });
+    expect((await post("/roster/ack", { receiptId: r1.body.receipt.id })).body.error.code).toBe("RECEIPT_UNKNOWN");
+    const r2 = await post("/roster", { cursor: null });
+    expect(r2.body.workers).toEqual([expect.objectContaining({ id: workerId, template: null })]);
+    expect((await post("/roster/ack", { receiptId: r2.body.receipt.id })).body).toEqual({ appliedSequence: r2.body.receipt.sequence });
   });
 
   test("a kiosk that lost its roster asks for full and gets every worker, not a delta", async () => {
@@ -300,6 +322,25 @@ describe("enroll (CONTRACT 6.6, R-PIN-02/04)", () => {
     expect((await post("/enroll", body({ embeddings: ["AAAA"] }))).status).toBe(400);
     const audit = await t.run((ctx) => ctx.db.query("auditLog").collect());
     expect(audit.filter((a) => a.action === "workers.saveTemplate" && a.actorKind === "kiosk")).toHaveLength(2);
+  });
+
+  test("replays need the PIN and the same kiosk; bad consent creates no worker; a vanished supervisor is 403 (S11)", async () => {
+    const { t, post, workerId, body, sup } = await enrollSetup();
+    const b = body();
+    expect((await post("/enroll", b)).status).toBe(200);
+    expect((await post("/enroll", { ...b, supervisorPin: "000000" })).body.error.code).toBe("PIN_INVALID");
+    const other = kioskFetch(t, (await addKiosk(t)).token);
+    const elsewhere = await other("/enroll", { ...b, worker: { new: { name: "Copy", employeeId: null, department: "" } } });
+    expect(elsewhere.body.workerId).not.toBe(workerId);
+    const before = (await t.run((ctx) => ctx.db.query("workers").collect())).length;
+    const noConsent = await post("/enroll", body({ worker: { new: { name: "Nobody", department: "" } }, consentAgeMs: undefined }));
+    expect(noConsent.status).toBe(400);
+    expect((await t.run((ctx) => ctx.db.query("workers").collect())).length).toBe(before);
+    await t.run((ctx) => ctx.db.patch(sup.memberId, { active: false }));
+    const gone = await t.mutation(internal.kioskApi.enrollFinish, {
+      tokenHash: (await t.run((ctx) => ctx.db.query("kiosks").first()))!.credentialHash!, clockMs: Date.now(), body: body(), pinOk: true, embeddings: [],
+    });
+    expect(gone).toMatchObject({ status: 403, body: { error: { code: "PIN_INVALID" } } });
   });
 
   test("wrong PINs: 403, then 429 lockout after 5 that blocks even the right PIN until it expires", async () => {

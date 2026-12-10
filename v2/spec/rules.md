@@ -37,7 +37,7 @@ v1: `convex/scheduleTimes.ts:12-29` (first occurrence; v1 compared wall text in 
 v1: `convex/localDate.ts:1`.
 
 **R-TZ-02 Time zone is locked once punches exist.** Because factory dates are fixed at arrival, the
-time zone can only be changed before the first punch. **CHANGED**: v1 had no setting.
+time zone can only be changed before the first punch or correction. **CHANGED**: v1 had no setting.
 
 ## 2. Kiosk clocks
 
@@ -152,7 +152,8 @@ applies, the worker is "unscheduled". If more than one applies, nothing is picke
 schedule-based checks are switched off for that worker-day. v1: `convex/scheduleAssignment.ts:22-24`.
 
 **R-SCHED-04 Edits apply forward.** Editing or removing a schedule recomputes today and later dates;
-past days keep what was computed then (until an admin runs a recompute for them). **CHANGED**: v1
+past days keep the schedules they were computed with, even when a late punch, a correction or the
+5-minute recompute recomputes them (until an admin runs a recompute for them). **CHANGED**: v1
 computed everything at read time, so schedule edits silently rewrote past days.
 
 ## 7. Who is expected, present, late, missing
@@ -310,7 +311,9 @@ The acknowledgement is tied to the exact blockers seen; if they change, it no lo
 be given again. v1: `convex/shiftCloseouts.ts:431-453`, `:643-655`.
 
 **R-CLOSE-04 Complete.** Completing stores the day's counts and an evidence fingerprint (R-CLOSE-06)
-and a history entry with who and when. Completing an already completed day does nothing.
+and a history entry with who and when. Completing an already completed day does nothing. Completing
+today or yesterday is refused for a few minutes after a scheduled start or end passes, until the
+recompute (R-EXC-02) has caught up, so the stored counts never predate a missing arrival.
 v1: `convex/shiftCloseouts.ts:612-616`, `:657-699`.
 
 **R-CLOSE-05 Reopen.** Only a completed day can be reopened; this clears the acknowledgement and adds

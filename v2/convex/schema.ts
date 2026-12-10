@@ -320,6 +320,10 @@ export default defineSchema({
     lastOutAt: nullable(v.number()),
     punchCount: v.number(),
     scheduleId: nullable(v.id("schedules")),
+    /** R-SCHED-04: schedule candidates this row was computed with; past dates reuse them. Absent on older rows. */
+    scheduleCandidates: v.optional(v.array(v.object({
+      id: v.id("schedules"), name: v.string(), days: v.array(v.number()), start: v.string(), end: v.string(), department: nullable(v.string()),
+    }))),
     assignment: v.union(v.literal("unique"), v.literal("none"), v.literal("ambiguous"), v.literal("unsupported")),
     arrival: arrivalStatus,
     minutesLate: nullable(v.number()),

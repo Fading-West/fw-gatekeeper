@@ -287,6 +287,30 @@
       "expect": {
         "code": "INVALID_ARGUMENT"
       }
+    },
+    {
+      "name": "an empty note clears a saved note",
+      "existing": {
+        "status": "open",
+        "revision": 1,
+        "notes": "draft",
+        "acknowledged": false,
+        "blockerDigest": null
+      },
+      "args": {
+        "expectedRevision": 1,
+        "action": "save",
+        "notes": ""
+      },
+      "current": {
+        "total": 0,
+        "digest": "d0"
+      },
+      "expect": {
+        "status": "open",
+        "revision": 2,
+        "notes": null
+      }
     }
   ]
 }

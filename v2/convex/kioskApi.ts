@@ -155,6 +155,8 @@ export const rosterAck = internalMutation({
     if (!s) return UNAUTHORIZED;
     const r = s.kiosk.pendingReceipt;
     if (!r || a.body?.receiptId !== r.id) return err(409, "RECEIPT_UNKNOWN", "Roster receipt is not current; start again.");
+    // A worker edited during paging moves past receipt.sequence and may have been skipped: never certify that roster.
+    if ((await rosterCounter(ctx)).value > r.sequence) return err(409, "RECEIPT_UNKNOWN", "The roster changed while it was sent; start again.");
     const appliedSequence = Math.max(s.kiosk.rosterAppliedSequence ?? 0, r.sequence);
     await ctx.db.patch(s.kiosk._id, { rosterAppliedSequence: appliedSequence, pendingReceipt: null });
     return ok({ appliedSequence });
@@ -213,9 +215,9 @@ export const punches = internalMutation({
       if (!workerId || !(await ctx.db.get(workerId))) { results.push(reject(key, "UNKNOWN_WORKER", "Worker is not known.")); continue; }
       let supervisorId: Id<"members"> | null = null;
       if (r.source === "manual" || r.supervisorId !== null) {
-        const sup = await activeSupervisor(ctx, r.supervisorId);
-        if (!sup) { results.push(reject(key, "UNKNOWN_SUPERVISOR", "Supervisor is not active.")); continue; }
-        supervisorId = sup._id;
+        // Any known member: an offline manual punch stays valid if its supervisor was deactivated before upload.
+        supervisorId = ctx.db.normalizeId("members", r.supervisorId);
+        if (!supervisorId || !(await ctx.db.get(supervisorId))) { results.push(reject(key, "UNKNOWN_SUPERVISOR", "Supervisor is not known.")); continue; }
       }
       const verdict = judgePunchTime(r.occurredAt, s.now, s.offsetMs, r.clockSynced);
       if (!verdict.ok) { results.push(reject(key, "IMPLAUSIBLE_TIME", "Punch time is impossible.")); continue; }
@@ -286,7 +288,7 @@ export const attempts = internalMutation({
 
 // ------------------------------------------------------------------ 6.6 enroll (two steps around the PIN check in http.ts)
 
-/** Step 1: auth, idempotent replay, supervisor + lockout check. Returns the stored PIN hash to verify. */
+/** Step 1: auth, supervisor + lockout check. Returns the stored PIN hash to verify. */
 export const enrollBegin = internalMutation({
   args: routeArgs,
   handler: async (ctx, a): Promise<HttpResult | { status: 0; pin: { iterations: number; salt: string; hash: string } }> => {
@@ -294,8 +296,6 @@ export const enrollBegin = internalMutation({
     if (!s) return UNAUTHORIZED;
     const b = a.body;
     if (!isStr(b?.requestKey) || !isStr(b?.supervisorPin, 16) || !b?.worker || typeof b.worker !== "object") return INVALID("enroll request is not valid");
-    const prior = await ctx.db.query("workers").withIndex("by_enroll_request_key", (q) => q.eq("enrollRequestKey", b.requestKey)).first();
-    if (prior?.template) return ok({ workerId: prior._id, templateUpdatedAt: prior.template.updatedAt, rosterSequence: prior.rosterSequence });
     const sup = await activeSupervisor(ctx, b.supervisorId);
     if (!sup || !sup.kioskPin) return err(403, "PIN_INVALID", "Supervisor PIN is not correct.");
     if ((sup.pinFailures?.lockedUntil ?? 0) > s.now) return err(429, "PIN_LOCKED", "Too many wrong PINs. Try again in 5 minutes.");
@@ -303,14 +303,15 @@ export const enrollBegin = internalMutation({
   },
 });
 
-/** Step 2: record the PIN result (R-PIN-02/04); on success create/update the worker template. Throws ConvexError on template errors. */
+/** Step 2: record the PIN result (R-PIN-02/04); on success replay or create/update the worker template. Throws ConvexError on template errors. */
 export const enrollFinish = internalMutation({
   args: { ...routeArgs, pinOk: v.boolean(), embeddings: v.array(v.array(v.float64())) },
   handler: async (ctx, a): Promise<HttpResult> => {
     const s = await begin(ctx, a);
     if (!s) return UNAUTHORIZED;
     const b = a.body;
-    const sup = (await activeSupervisor(ctx, b.supervisorId))!;
+    const sup = await activeSupervisor(ctx, b.supervisorId);
+    if (!sup) return err(403, "PIN_INVALID", "Supervisor PIN is not correct.");
     if ((sup.pinFailures?.lockedUntil ?? 0) > s.now) return err(429, "PIN_LOCKED", "Too many wrong PINs. Try again in 5 minutes.");
     if (!a.pinOk) {
       const count = (sup.pinFailures?.lockedUntil ? 0 : sup.pinFailures?.count ?? 0) + 1;
@@ -319,6 +320,11 @@ export const enrollFinish = internalMutation({
       return locked ? err(429, "PIN_LOCKED", "Too many wrong PINs. Try again in 5 minutes.") : err(403, "PIN_INVALID", "Supervisor PIN is not correct.");
     }
     if (sup.pinFailures) await ctx.db.patch(sup._id, { pinFailures: null });
+    // Idempotent replay, checked after the PIN and in the writing mutation, for this kiosk only.
+    const prior = (await ctx.db.query("workers").withIndex("by_enroll_request_key", (q) => q.eq("enrollRequestKey", b.requestKey)).collect())
+      .find((w) => w.template?.kioskId === s.kiosk._id);
+    if (prior?.template) return ok({ workerId: prior._id, templateUpdatedAt: prior.template.updatedAt, rosterSequence: prior.rosterSequence });
+    if (!isNum(b.consentAgeMs) || typeof b.modelVersion !== "string") return INVALID("consentAgeMs and modelVersion are required");
     let worker: Doc<"workers"> | null;
     if (b.worker.new) {
       const n = b.worker.new;
@@ -331,7 +337,6 @@ export const enrollFinish = internalMutation({
       worker = id ? await ctx.db.get(id) : null;
       if (!worker) return INVALID("worker is not known");
     }
-    if (!isNum(b.consentAgeMs) || typeof b.modelVersion !== "string") return INVALID("consentAgeMs and modelVersion are required");
     const r = await storeTemplate(ctx, worker!, {
       modelVersion: b.modelVersion, embeddings: a.embeddings, consentAgeMs: b.consentAgeMs, via: "kiosk",
       consentBy: sup._id, kioskId: s.kiosk._id, enrollRequestKey: b.requestKey,

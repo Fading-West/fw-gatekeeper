@@ -59,10 +59,14 @@ export function resolveSchedule(department: string, schedules: ScheduleDef[], da
   const today = schedules.filter((s) => s.active && s.days.includes(day));
   const key = departmentKey(department);
   const dept = key ? today.filter((s) => departmentKey(s.department) === key) : [];
-  const tier = dept.length ? "department" : "default";
-  const candidates = (dept.length ? dept : today.filter((s) => !departmentKey(s.department)))
-    .sort((a, b) => (a._id < b._id ? -1 : a._id > b._id ? 1 : 0));
+  return assignmentOf(dept.length ? dept : today.filter((s) => !departmentKey(s.department)));
+}
+
+/** R-SCHED-03 over an already chosen candidate list (also used for frozen past-day candidates, R-SCHED-04). */
+export function assignmentOf(list: ScheduleDef[]): ReturnType<typeof resolveSchedule> {
+  const candidates = [...list].sort((a, b) => (a._id < b._id ? -1 : a._id > b._id ? 1 : 0));
   if (!candidates.length) return { kind: "none", tier: null, schedule: null, candidates: [] };
+  const tier = departmentKey(candidates[0].department) ? "department" : "default";
   if (candidates.length > 1) return { kind: "ambiguous", tier, schedule: null, candidates };
   const schedule = candidates[0];
   return { kind: isSupportedSchedule(schedule) ? "unique" : "unsupported", tier, schedule, candidates };
@@ -154,11 +158,15 @@ export interface WorkerDayInput {
   punches: EffectivePunch[];
   /** All active schedules. */
   schedules: ScheduleDef[];
+  /** R-SCHED-04: candidates a past date was computed with; used instead of resolving `schedules`. */
+  frozenCandidates?: ScheduleDef[];
 }
 
 export interface WorkerDayResult {
   shift: Omit<Shift, "_id" | "workerId" | "factoryDate" | "computedAt">;
   exceptions: ComputedException[];
+  /** The schedule candidates used (stored so past dates keep them, R-SCHED-04). */
+  scheduleCandidates: ScheduleDef[];
 }
 
 const WITHHELD_ORDER: WithheldReason[] = ["orphan_out", "repeated_in", "unclosed_in", "overlong"];
@@ -199,12 +207,14 @@ export function computeWorkerDay(input: WorkerDayInput): WorkerDayResult {
   const firstIn = day.find((p) => p.type === "in") ?? null;
   const outTimes = [...day.filter((p) => p.type === "out").map((p) => p.occurredAt), ...intervals.map((iv) => iv.outAt)];
   const openGroup = pairing.openAtEnd[0]?.factoryDate === date ? pairing.openAtEnd[0] : null;
-  const lastSeen = [...window].reverse().find((p) => p.occurredAt <= now);
+  // A later date's clock-in belongs to that date's presence, not this one (G1); its clock-outs still close ours.
+  const lastSeen = [...window].reverse().find((p) => p.occurredAt <= now && (p.factoryDate <= date || p.type === "out"));
   const presence: Presence =
     lastSeen?.type === "in" && now - lastSeen.occurredAt < MAX_SHIFT_MS ? "in" : day.length ? "out" : "none";
 
   // ---- schedule and arrival (R-SCHED-*, R-ROSTER-01, R-ATT-*)
-  const assignment = resolveSchedule(worker.department, input.schedules, date);
+  const assignment = input.frozenCandidates
+    ? assignmentOf(input.frozenCandidates) : resolveSchedule(worker.department, input.schedules, date);
   const schedule = assignment.kind === "unique" ? assignment.schedule : null;
   const startAt = schedule ? wallTimeToInstant(date, schedule.start, tz) : null;
   const endAt = schedule ? wallTimeToInstant(date, schedule.end, tz) : null;
@@ -249,9 +259,10 @@ export function computeWorkerDay(input: WorkerDayInput): WorkerDayResult {
   };
   const lastDay = day.length ? day[day.length - 1] : null;
 
-  if (worker.active && membership !== "omit") {
+  // Roster checks need an active worker; arrival checks already do (arrival); punch checks never do (S9).
+  if (membership !== "omit") {
     // R-EXC-SCHED
-    if (assignment.kind === "ambiguous" || assignment.kind === "unsupported" || (assignment.kind === "none" && day.length)) {
+    if (worker.active && (assignment.kind === "ambiguous" || assignment.kind === "unsupported" || (assignment.kind === "none" && day.length))) {
       const type = assignment.kind === "ambiguous" ? "ambiguous_schedule"
         : assignment.kind === "unsupported" ? "unsupported_schedule" : "unassigned_schedule";
       exceptions.push({
@@ -295,7 +306,7 @@ export function computeWorkerDay(input: WorkerDayInput): WorkerDayResult {
         const inMin = wallMinutesOf(lastDay.occurredAt, tz);
         const startMin = wallTimeMinutes(schedule.start);
         const endMin = wallTimeMinutes(schedule.end);
-        const afterEnd = inMin >= endMin;
+        const afterEnd = inMin >= endMin || lastDay.occurredAt >= endAt; // instant check: repeated fall-back hour
         const couldEndNextDate = afterEnd || inMin + Math.max(endMin - startMin, C.shift.standardShiftMinutes) >= 24 * 60;
         const age = now - lastDay.occurredAt;
         const inProgress = !competing && couldEndNextDate && age >= 0 && age <= MAX_SHIFT_MS;
@@ -368,7 +379,7 @@ export function computeWorkerDay(input: WorkerDayInput): WorkerDayResult {
     }
   }
 
-  return { shift, exceptions };
+  return { shift, exceptions, scheduleCandidates: assignment.candidates };
 }
 
 /** Whether the engine's worker-day result deserves a stored shifts row (CONTRACT 4). */

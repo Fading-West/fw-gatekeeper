@@ -9,7 +9,7 @@ import { ALL, fail, requireDate, requireMember } from "./lib";
 export const punches = query({
   args: { date: v.string(), workerId: v.optional(v.id("workers")) },
   handler: async (ctx, { date, workerId }): Promise<PunchRow[]> => {
-    await requireMember(ctx, ALL);
+    const showActor = (await requireMember(ctx, ALL)).role !== "viewer"; // same redaction as corrections.ts
     requireDate(date);
     const raw = workerId
       ? await ctx.db.query("punches").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).eq("factoryDate", date)).collect()
@@ -30,7 +30,7 @@ export const punches = query({
       rows.push({
         ref: `p:${p._id}`, punchId: p._id, correctionId: null, workerId: p.workerId, workerName: w?.name ?? "", employeeId: w?.employeeId ?? null,
         department: w?.department ?? "", type: p.type, occurredAt: p.occurredAt, factoryDate: p.factoryDate, source: p.source,
-        kioskName: (await load<Doc<"kiosks">>(p.kioskId))?.name ?? null, supervisorName: (await load<Doc<"members">>(p.supervisorId))?.name ?? null,
+        kioskName: (await load<Doc<"kiosks">>(p.kioskId))?.name ?? null, supervisorName: showActor ? (await load<Doc<"members">>(p.supervisorId))?.name ?? null : null,
         score: p.score, liveness: p.liveness, voided: voided.has(p._id), clockSuspect: p.clockTrust === "suspect",
       });
     }
@@ -40,7 +40,7 @@ export const punches = query({
       rows.push({
         ref: `c:${c._id}`, punchId: null, correctionId: c._id, workerId: c.workerId, workerName: w?.name ?? "", employeeId: w?.employeeId ?? null,
         department: w?.department ?? "", type: c.action === "add_in" ? "in" : "out", occurredAt: c.occurredAt, factoryDate: c.factoryDate,
-        source: "correction", kioskName: null, supervisorName: (await load<Doc<"members">>(c.actorId))?.name ?? null,
+        source: "correction", kioskName: null, supervisorName: showActor ? (await load<Doc<"members">>(c.actorId))?.name ?? null : null,
         score: null, liveness: null, voided: c.reversal !== null, clockSuspect: false,
       });
     }

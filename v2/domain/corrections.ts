@@ -33,7 +33,7 @@ export function validateCorrection(c: CorrectionCheck): CorrectionVerdict {
     }
     if (c.activeVoidExists) return { ok: false, code: "CORRECTION_CONFLICT", message: "This punch is already voided." };
   } else {
-    if (c.occurredAt === undefined || c.punchId !== undefined) return bad("Choose the time for the added punch.");
+    if (c.occurredAt === undefined || !Number.isFinite(c.occurredAt) || c.punchId !== undefined) return bad("Choose the time for the added punch.");
     if (factoryDateOf(c.occurredAt, c.timezone) !== c.date) return bad("The time must be on the selected date.");
     if (c.occurredAt > c.now + C.corrections.futureToleranceMs) return bad("The time cannot be in the future.");
   }

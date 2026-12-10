@@ -89,6 +89,25 @@ describe("stable exception ids (R-EXC-01/04)", () => {
     ]);
   });
 
+  test("viewers do not see who supervised a manual punch, added a correction, or reviewed an exception (S12)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T15:00:00Z");
+    await addSchedule(t, { start: "07:00", end: "15:30" });
+    const workerId = await addWorker(t);
+    await kioskFetch(t, (await addKiosk(t)).token)("/punches", {
+      punches: [punchRow(workerId, "in", at("2026-12-09T13:10:00Z"), { source: "manual", score: null, margin: null, supervisorId: w.sup.memberId })],
+    });
+    await w.sup.as.mutation(api.corrections.create, { workerId, date: D, action: "add_out", occurredAt: at("2026-12-09T14:00:00Z"), reason: "left early" });
+    const [late] = await listFor(t, w.sup.as);
+    await w.sup.as.mutation(api.exceptions.setStatus, { exceptionId: late.exceptionId, evidenceKey: late.evidenceKey, status: "reviewed" });
+    const viewer = await addMember(t, "viewer");
+    expect((await viewer.as.query(api.records.punches, { date: D })).map((p) => p.supervisorName)).toEqual([null, null]);
+    expect((await w.sup.as.query(api.records.punches, { date: D })).every((p) => p.supervisorName)).toBe(true);
+    expect((await listFor(t, viewer.as))[0]).toMatchObject({ status: "reviewed", reviewedByName: null });
+    expect((await viewer.as.query(api.exceptions.get, { exceptionId: late.exceptionId })).exception.reviewedByName).toBeNull();
+    expect((await listFor(t, w.sup.as))[0].reviewedByName).toBeTruthy();
+  });
+
   test("void: once while active (R-CORR-03)", async () => {
     const t = setup();
     const w = await world(t, "2026-12-09T15:00:00Z");
@@ -128,6 +147,25 @@ describe("closeout (R-CLOSE-*)", () => {
     const done = await w.admin.as.query(api.closeouts.get, { date: D });
     expect(done).toMatchObject({ status: "completed", signed: { missing: 2 }, evidence: { status: "unchanged" }, history: [expect.objectContaining({ action: "complete", notes: "Ana is sick" })] });
     expect((await w.admin.as.query(api.closeouts.list, { from: "2026-12-08", to: D })).map((r) => r.status)).toEqual(["none", "completed"]);
+  });
+
+  test("completing is refused while rows predate a scheduled start that has passed, until the cron catches up (S4)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T12:50:00Z"); // 06:50, before the 07:00 start
+    await addSchedule(t, { start: "07:00", end: "15:30" });
+    await addWorker(t);
+    await t.mutation(internal.engine.recomputeBatch, { dates: [D], cursor: null }); // not yet due
+    vi.setSystemTime(at("2026-12-09T13:02:00Z")); // 07:02: the worker is missing, but the stored row still says not yet due
+    const complete = async () => {
+      const view = await w.sup.as.query(api.closeouts.get, { date: D });
+      return w.sup.as.mutation(api.closeouts.save, {
+        date: D, expectedRevision: view.revision, action: "complete", notes: "signed early", acknowledge: true, blockerDigest: view.blockerDigest,
+      });
+    };
+    await expectCode(complete(), "INVALID_ARGUMENT");
+    await t.mutation(internal.engine.recomputeBatch, { dates: [D], cursor: null }); // the next cron
+    expect(await complete()).toEqual({ revision: 1, status: "completed" });
+    expect((await w.sup.as.query(api.closeouts.get, { date: D })).signed).toMatchObject({ missing: 1, notYetDue: 0 });
   });
 
   test("an overnight next-day clock-out correction changes the signed evidence (R-CLOSE-06/07, R-CORR-07)", async () => {
@@ -181,6 +219,23 @@ describe("recompute rules (R-SCHED-04, R-EXC-02)", () => {
     const today = await w.admin.as.query(api.today.get, { date: D });
     expect(today.counts).toMatchObject({ expected: workers.length, notYetDue: workers.length, missing: 0 });
     expect(today.departments).toEqual([expect.objectContaining({ status: "not_yet_due", expected: workers.length })]);
+  });
+
+  test("the 5-minute cron and late punches keep a past day's schedule after it is removed (R-SCHED-04)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T15:00:00Z"); // Dec 9, 09:00
+    const scheduleId = await addSchedule(t, { start: "07:00", end: "15:30" });
+    const idle = await addWorker(t);
+    const late = await addWorker(t);
+    await t.mutation(internal.engine.recomputeBatch, { dates: ["2026-12-08"], cursor: null });
+    await w.admin.as.mutation(api.schedules.remove, { scheduleId });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    await t.mutation(internal.engine.recomputeBatch, { dates: ["2026-12-08", D], cursor: null }); // the cron
+    await w.punch(late, "in", "2026-12-08T13:20:00Z"); // late upload for Dec 8, 07:20
+    const rows = await t.run((ctx) => ctx.db.query("shifts").withIndex("by_date", (q) => q.eq("factoryDate", "2026-12-08")).collect());
+    expect(rows.find((s) => s.workerId === idle)).toMatchObject({ arrival: "missing", scheduleId });
+    expect(rows.find((s) => s.workerId === late)).toMatchObject({ arrival: "late", minutesLate: 20, scheduleId });
+    expect(await t.run((ctx) => ctx.db.query("shifts").withIndex("by_date", (q) => q.eq("factoryDate", D)).collect())).toEqual([]);
   });
 
   test("kiosk status cron marks silent kiosks stale then offline (R-KIOSK-01)", async () => {

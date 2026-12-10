@@ -4,7 +4,7 @@ import type { BlockerView, CloseoutListRow, CloseoutView, EvidenceComparison } f
 import { closeoutBlockers, decideCloseout, signedEvidence } from "../domain/closeout";
 import { C } from "../domain/constants";
 import { EXPECTED_ARRIVALS } from "../domain/engine";
-import { addDays, daySpan, factoryDateOf } from "../domain/time";
+import { addDays, daySpan, factoryDateOf, wallTimeToInstant } from "../domain/time";
 import type { BlockerId, CloseoutSnapshot, SignedEvidence } from "../domain/types";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type QueryCtx } from "./_generated/server";
@@ -52,6 +52,25 @@ export async function currentEvidence(ctx: QueryCtx, date: string, state?: Await
     .filter((iv) => factoryDateOf(iv.outAt, timezone) > date)
     .map((iv) => ({ workerId: sh.workerId, inRef: iv.inRef, outRef: iv.outRef, outAt: iv.outAt })));
   return signedEvidence({ punches, corrections: s.corrections, crossDay });
+}
+
+/**
+ * S4: a row of an active worker computed at or before a scheduled start/end that has since passed is stale
+ * until the engine cron reaches it (today and yesterday only; older days were refreshed while they were recent).
+ */
+async function hasStaleRows(ctx: QueryCtx, date: string, shifts: Doc<"shifts">[], now: number): Promise<boolean> {
+  const { timezone } = await getSettings(ctx);
+  if (date < addDays(factoryDateOf(now, timezone), -1)) return false;
+  for (const s of shifts) {
+    const sch = s.assignment !== "unique" ? null : s.scheduleCandidates?.[0] ?? (s.scheduleId && await ctx.db.get(s.scheduleId));
+    if (!sch) continue;
+    const passed = [sch.start, sch.end].some((time) => {
+      const at = wallTimeToInstant(date, time, timezone);
+      return s.computedAt <= at && at < now;
+    });
+    if (passed && (await ctx.db.get(s.workerId))?.active) return true;
+  }
+  return false;
 }
 
 const BLOCKER_HREF = (id: BlockerId, date: string, exceptionId?: string) =>
@@ -121,6 +140,9 @@ export const save = mutation({
     if (d.noop) return { revision: d.revision, status: d.status };
     const now = Date.now();
     const complete = a.action === "complete";
+    if (complete && await hasStaleRows(ctx, a.date, state.shifts, now)) {
+      fail("INVALID_ARGUMENT", `Attendance for this day is still updating after a shift start or end. Try again in ${C.engine.recomputeCronMinutes} minutes.`);
+    }
     const evidence = complete ? await currentEvidence(ctx, a.date, state) : row?.evidence ?? null;
     const fields = {
       ...d.next, evidence,

@@ -74,14 +74,18 @@ export async function recomputeWorker(ctx: MutationCtx, workerId: Id<"workers">,
   const today = factoryDateOf(now, timezone);
   for (const date of sorted) {
     const window = effective.filter((p: EffectivePunch) => p.factoryDate >= addDays(date, -1) && p.factoryDate <= addDays(date, 1));
+    const existing = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).eq("factoryDate", date)).unique();
+    // R-SCHED-04: a past date keeps the schedule candidates it was computed with.
+    const frozen = date < today ? existing?.scheduleCandidates : undefined;
     const result = computeWorkerDay({
       worker: { id: workerId, department: worker.department, active: worker.active, joinedAt: worker.joinedAt, deactivatedAt: worker.deactivatedAt },
       date, timezone, now, punches: window, schedules,
+      frozenCandidates: frozen?.map(({ id, ...s }) => ({ _id: id, ...s, active: true })),
     });
-    const existing = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).eq("factoryDate", date)).unique();
     const store = shouldStoreShift(result) && (date <= today || result.shift.punchCount > 0);
     if (store) {
-      const row = { workerId, factoryDate: date, ...result.shift, computedAt: now };
+      const scheduleCandidates = result.scheduleCandidates.map(({ _id, name, days, start, end, department }) => ({ id: _id, name, days, start, end, department }));
+      const row = { workerId, factoryDate: date, ...result.shift, scheduleCandidates, computedAt: now };
       if (existing) await ctx.db.patch(existing._id, row);
       else await ctx.db.insert("shifts", row);
     } else if (existing) {

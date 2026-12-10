@@ -205,4 +205,13 @@ describe("accounts (R-AUTH-*, R-PIN-01)", () => {
     await expectCode(admin.as.mutation(api.settings.update, { timezone: "America/Chicago" }), "TIMEZONE_LOCKED");
     expect(await admin.as.query(api.settings.get, {})).toMatchObject({ timezoneEditable: false });
   });
+
+  test("settings: a correction alone also locks the time zone (R-TZ-02, O9)", async () => {
+    const t = setup();
+    const admin = await addMember(t, "admin");
+    const workerId = await addWorker(t);
+    await admin.as.mutation(api.corrections.create, { workerId, date: "2026-12-01", action: "add_in", occurredAt: Date.parse("2026-12-01T14:00:00Z"), reason: "paper sheet" });
+    expect(await admin.as.query(api.settings.get, {})).toMatchObject({ timezoneEditable: false });
+    await expectCode(admin.as.mutation(api.settings.update, { timezone: "America/Denver" }), "TIMEZONE_LOCKED");
+  });
 });
