@@ -1,0 +1,8 @@
+# /etc/fwg-kiosk/config.toml — direction, threshold, liveness and time zone come from the server.
+server_url = "http://127.0.0.1:3211"           # CONVEX_SITE_URL
+credential_file = "/etc/fwg-kiosk/credential"  # 0600, the gkd2_ token only
+data_dir = "/var/lib/fwg-kiosk"
+model_dir = "/var/lib/fwg-kiosk/models"
+camera = "v4l2:0"                              # or "file:/path/clip.mp4" | "image:/path/face.png"
+camera_size = [640, 480]
+ui_port = 5555
