@@ -1,0 +1,617 @@
+{
+ "$comment": "Shared R-ENROLL-01/02 cases for fwg_face (Python) and face/web (TS); both test suites load this file. Each embedding is sparse [index, weight] pairs of a 512-d vector, L2-normalized by the test. Ported from v1 face-service/test_encode_quality.py and test_quality_boundaries.py; defaults (minPairwise, minGood, competing ratio, minFacePx) come from spec/constants.json.",
+ "consistency": [
+  {
+   "name": "three agreeing frames are all kept",
+   "embeddings": [
+    [
+     [
+      0,
+      1
+     ]
+    ],
+    [
+     [
+      0,
+      1
+     ],
+     [
+      1,
+      0.1
+     ]
+    ],
+    [
+     [
+      0,
+      1
+     ],
+     [
+      2,
+      0.15
+     ]
+    ]
+   ],
+   "expect": {
+    "ok": true,
+    "kept": [
+     0,
+     1,
+     2
+    ],
+    "disagreeing": []
+   }
+  },
+  {
+   "name": "single outlier is dropped and reported",
+   "embeddings": [
+    [
+     [
+      0,
+      1
+     ]
+    ],
+    [
+     [
+      5,
+      1
+     ]
+    ],
+    [
+     [
+      0,
+      1
+     ],
+     [
+      1,
+      0.1
+     ]
+    ]
+   ],
+   "expect": {
+    "ok": true,
+    "kept": [
+     0,
+     2
+    ],
+    "disagreeing": [
+     [
+      0,
+      1,
+      0.0
+     ],
+     [
+      1,
+      2,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "name": "mutually disagreeing frames keep nothing",
+   "embeddings": [
+    [
+     [
+      0,
+      1
+     ]
+    ],
+    [
+     [
+      1,
+      1
+     ]
+    ],
+    [
+     [
+      2,
+      1
+     ]
+    ]
+   ],
+   "expect": {
+    "ok": false,
+    "kept": [],
+    "disagreeing": [
+     [
+      0,
+      1,
+      0.0
+     ],
+     [
+      0,
+      2,
+      0.0
+     ],
+     [
+      1,
+      2,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "name": "0.707 pair passes the default 0.6 threshold",
+   "embeddings": [
+    [
+     [
+      0,
+      1
+     ]
+    ],
+    [
+     [
+      0,
+      1
+     ],
+     [
+      1,
+      1
+     ]
+    ]
+   ],
+   "expect": {
+    "ok": true,
+    "kept": [
+     0,
+     1
+    ],
+    "disagreeing": []
+   }
+  },
+  {
+   "name": "0.707 pair fails a 0.9 threshold and one frame is too few",
+   "embeddings": [
+    [
+     [
+      0,
+      1
+     ]
+    ],
+    [
+     [
+      0,
+      1
+     ],
+     [
+      1,
+      1
+     ]
+    ]
+   ],
+   "minPairwise": 0.9,
+   "expect": {
+    "ok": false,
+    "kept": [],
+    "disagreeing": [
+     [
+      0,
+      1,
+      0.7071
+     ]
+    ]
+   }
+  },
+  {
+   "name": "empty input",
+   "embeddings": [],
+   "expect": {
+    "ok": false,
+    "kept": [],
+    "disagreeing": []
+   }
+  },
+  {
+   "name": "a single frame is below minGoodFrames",
+   "embeddings": [
+    [
+     [
+      0,
+      1
+     ]
+    ]
+   ],
+   "expect": {
+    "ok": false,
+    "kept": [],
+    "disagreeing": []
+   }
+  },
+  {
+   "name": "tied outliers drop the later frame",
+   "embeddings": [
+    [
+     [
+      0,
+      1
+     ]
+    ],
+    [
+     [
+      1,
+      1
+     ]
+    ],
+    [
+     [
+      0,
+      1
+     ],
+     [
+      1,
+      1
+     ]
+    ]
+   ],
+   "expect": {
+    "ok": true,
+    "kept": [
+     0,
+     2
+    ],
+    "disagreeing": [
+     [
+      0,
+      1,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "name": "two disagreeing frames leave one, below minGoodFrames",
+   "embeddings": [
+    [
+     [
+      0,
+      1
+     ]
+    ],
+    [
+     [
+      1,
+      1
+     ]
+    ]
+   ],
+   "expect": {
+    "ok": false,
+    "kept": [],
+    "disagreeing": [
+     [
+      0,
+      1,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "name": "minGood 3 with one outlier fails",
+   "embeddings": [
+    [
+     [
+      0,
+      1
+     ]
+    ],
+    [
+     [
+      5,
+      1
+     ]
+    ],
+    [
+     [
+      0,
+      1
+     ],
+     [
+      1,
+      0.1
+     ]
+    ]
+   ],
+   "minGood": 3,
+   "expect": {
+    "ok": false,
+    "kept": [],
+    "disagreeing": [
+     [
+      0,
+      1,
+      0.0
+     ],
+     [
+      1,
+      2,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "name": "five agreeing frames",
+   "embeddings": [
+    [
+     [
+      0,
+      1
+     ]
+    ],
+    [
+     [
+      0,
+      1
+     ],
+     [
+      1,
+      0.2
+     ]
+    ],
+    [
+     [
+      0,
+      1
+     ],
+     [
+      2,
+      0.2
+     ]
+    ],
+    [
+     [
+      0,
+      1
+     ],
+     [
+      3,
+      0.2
+     ]
+    ],
+    [
+     [
+      0,
+      1
+     ],
+     [
+      4,
+      0.2
+     ]
+    ]
+   ],
+   "expect": {
+    "ok": true,
+    "kept": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "disagreeing": []
+   }
+  },
+  {
+   "name": "pairs still disagree after dropping the worst frame",
+   "embeddings": [
+    [
+     [
+      0,
+      1
+     ]
+    ],
+    [
+     [
+      1,
+      1
+     ]
+    ],
+    [
+     [
+      2,
+      1
+     ]
+    ],
+    [
+     [
+      0,
+      1
+     ],
+     [
+      1,
+      1
+     ]
+    ]
+   ],
+   "expect": {
+    "ok": false,
+    "kept": [],
+    "disagreeing": [
+     [
+      0,
+      1,
+      0.0
+     ],
+     [
+      0,
+      2,
+      0.0
+     ],
+     [
+      1,
+      2,
+      0.0
+     ],
+     [
+      2,
+      3,
+      0.0
+     ]
+    ]
+   }
+  }
+ ],
+ "quality": [
+  {
+   "name": "no detections",
+   "boxes": [],
+   "expect": "no_face",
+   "primary": null
+  },
+  {
+   "name": "one large face",
+   "boxes": [
+    [
+     0,
+     0,
+     100,
+     100
+    ]
+   ],
+   "expect": null,
+   "primary": 0
+  },
+  {
+   "name": "small secondary detection is ignored",
+   "boxes": [
+    [
+     0,
+     0,
+     100,
+     100
+    ],
+    [
+     0,
+     0,
+     30,
+     30
+    ]
+   ],
+   "expect": null,
+   "primary": 0
+  },
+  {
+   "name": "comparable secondary face competes",
+   "boxes": [
+    [
+     0,
+     0,
+     100,
+     100
+    ],
+    [
+     200,
+     0,
+     270,
+     70
+    ]
+   ],
+   "expect": "multiple_faces",
+   "primary": 0
+  },
+  {
+   "name": "secondary exactly 40% of the largest competes",
+   "boxes": [
+    [
+     0,
+     0,
+     100,
+     100
+    ],
+    [
+     200,
+     0,
+     240,
+     100
+    ]
+   ],
+   "expect": "multiple_faces",
+   "primary": 0
+  },
+  {
+   "name": "secondary just under 40% is ignored",
+   "boxes": [
+    [
+     0,
+     0,
+     100,
+     100
+    ],
+    [
+     200,
+     0,
+     239.9,
+     100
+    ]
+   ],
+   "expect": null,
+   "primary": 0
+  },
+  {
+   "name": "primary is the largest box, not the first",
+   "boxes": [
+    [
+     0,
+     0,
+     30,
+     30
+    ],
+    [
+     10,
+     10,
+     110,
+     110
+    ]
+   ],
+   "expect": null,
+   "primary": 1
+  },
+  {
+   "name": "face narrower than minFacePx",
+   "boxes": [
+    [
+     0,
+     0,
+     79.9,
+     200
+    ]
+   ],
+   "expect": "face_too_small",
+   "primary": 0
+  },
+  {
+   "name": "face exactly minFacePx passes",
+   "boxes": [
+    [
+     10,
+     10,
+     90,
+     90
+    ]
+   ],
+   "expect": null,
+   "primary": 0
+  },
+  {
+   "name": "multiple faces is reported before too small",
+   "boxes": [
+    [
+     0,
+     0,
+     50,
+     50
+    ],
+    [
+     100,
+     0,
+     150,
+     50
+    ]
+   ],
+   "expect": "multiple_faces",
+   "primary": 0
+  }
+ ]
+}
