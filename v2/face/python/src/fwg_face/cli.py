@@ -81,13 +81,22 @@ def cmd_enroll(pipe: FacePipeline, args: argparse.Namespace) -> int:
 
 def cmd_parity(pipe: FacePipeline, args: argparse.Namespace) -> int:
     """Write raw RGB8 copies (<rgb-dir>/<name>.rgb + .json) and Python reference results."""
+    inputs: dict[str, Path] = {}
+    for path in map(Path, args.images):
+        name = f"{path.parent.name}-{path.stem}" if args.prefix_parent else path.stem
+        if name in inputs:
+            raise SystemExit(
+                f"fwg-face: duplicate parity case name {name!r} for {inputs[name]} and {path}; "
+                "use unique filenames or parent prefixes"
+            )
+        inputs[name] = path
+
     rgb_dir = Path(args.rgb_dir)
     rgb_dir.mkdir(parents=True, exist_ok=True)
     cases = []
-    for path in args.images:
-        bgr = read_bgr(path)
+    for name, path in inputs.items():
+        bgr = read_bgr(str(path))
         rgb = np.ascontiguousarray(bgr[:, :, ::-1])
-        name = Path(path).stem if not args.prefix_parent else f"{Path(path).parent.name}-{Path(path).stem}"
         h, w = rgb.shape[:2]
         data = rgb.tobytes()
         (rgb_dir / f"{name}.rgb").write_bytes(data)
