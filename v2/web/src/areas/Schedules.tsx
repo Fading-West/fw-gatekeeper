@@ -1,6 +1,6 @@
 // Schedules (R-SCHED-*): same-day shifts, by department or default. Admins edit; others read.
 import { useMutation, useQuery } from "convex/react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { ScheduleRow } from "../../../domain";
 import { api } from "../convex";
 import { useSession } from "../lib/session";
@@ -81,6 +81,15 @@ function ScheduleForm({ initial, onClose }: { initial: ScheduleRow | null; onClo
   const [start, setStart] = useState(initial?.start ?? "07:00");
   const [end, setEnd] = useState(initial?.end ?? "15:30");
   const { run, busy, error, setError } = useRun();
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => { closed.current = true; };
+  }, []);
+  const close = () => {
+    closed.current = true;
+    onClose();
+  };
   const toggle = (d: number) => setDays((cur) => (cur.includes(d) ? cur.filter((x) => x !== d) : [...cur, d].sort((a, b) => a - b)));
 
   const submit = async (e: FormEvent) => {
@@ -89,11 +98,11 @@ function ScheduleForm({ initial, onClose }: { initial: ScheduleRow | null; onClo
     if (problem) return setError(problem);
     const fields = { name: name.trim(), days, start, end, department: department.trim() || null };
     const ok = await run(() => (initial ? update({ scheduleId: initial.scheduleId, ...fields }) : create(fields)).then(() => true));
-    if (ok) onClose();
+    if (ok && !closed.current) close();
   };
 
   return (
-    <Dialog open onClose={onClose} title={initial ? "Edit schedule" : "Add a schedule"}>
+    <Dialog open onClose={close} title={initial ? "Edit schedule" : "Add a schedule"}>
       <form onSubmit={submit} className="flex flex-col gap-4">
         <TextInput label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Day shift" required />
         <TextInput
@@ -125,7 +134,7 @@ function ScheduleForm({ initial, onClose }: { initial: ScheduleRow | null; onClo
         <p className="text-[13px] text-muted">Shifts must start and end on the same day.</p>
         {error && <Notice tone="crit">{error}</Notice>}
         <div className="flex justify-end gap-2">
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={close}>Cancel</Button>
           <Button type="submit" variant="primary" busy={busy}>
             {initial ? "Save schedule" : "Add schedule"}
           </Button>
