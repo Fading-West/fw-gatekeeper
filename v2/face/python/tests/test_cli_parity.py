@@ -1,6 +1,5 @@
 """The parity reference must address one RGB sidecar per input."""
 
-import argparse
 import hashlib
 import json
 from types import SimpleNamespace
@@ -9,7 +8,7 @@ import cv2
 import numpy as np
 import pytest
 
-from fwg_face.cli import cmd_parity
+from fwg_face import cli
 
 
 class FakePipeline:
@@ -20,35 +19,34 @@ class FakePipeline:
 
 
 @pytest.mark.parametrize("prefix_parent", [False, True])
-def test_duplicate_case_names_cannot_overwrite_parity_sidecars(tmp_path, prefix_parent):
+def test_duplicate_case_names_are_rejected_before_model_loading(tmp_path, prefix_parent, monkeypatch):
     paths = [tmp_path / "gallery" / "ada" / "1.png", tmp_path / "probes" / "ada" / "1.png"]
-    for i, path in enumerate(paths):
-        path.parent.mkdir(parents=True)
-        assert cv2.imwrite(str(path), np.full((2, 2, 3), i + 1, dtype=np.uint8))
     reference = tmp_path / "parity.json"
     rgb = tmp_path / "rgb"
-    args = argparse.Namespace(
-        out=str(reference), rgb_dir=str(rgb), prefix_parent=prefix_parent, images=[str(p) for p in paths]
-    )
+    flags = ["--prefix-parent"] if prefix_parent else []
 
-    with pytest.raises(SystemExit, match="duplicate parity case name"):
-        cmd_parity(FakePipeline(), args)
+    def unexpected_model_load(_model_dir):
+        pytest.fail("duplicate inputs initialized the face pipeline")
+
+    monkeypatch.setattr(cli, "FacePipeline", unexpected_model_load)
+    with pytest.raises(SystemExit, match="duplicate parity case name") as exc:
+        cli.main(["parity", "--out", str(reference), "--rgb-dir", str(rgb), *flags, *map(str, paths)])
+    assert all(str(path) in str(exc.value) for path in paths)
     assert not reference.exists()
     assert not rgb.exists()
 
 
-def test_unique_case_names_keep_their_own_pixels(tmp_path):
+def test_unique_case_names_keep_their_own_pixels(tmp_path, monkeypatch):
     paths = [tmp_path / "ada" / "1.png", tmp_path / "bea" / "1.png"]
     for i, path in enumerate(paths):
         path.parent.mkdir()
         assert cv2.imwrite(str(path), np.full((2, 2, 3), i + 1, dtype=np.uint8))
     reference = tmp_path / "parity.json"
     rgb = tmp_path / "rgb"
-    args = argparse.Namespace(
-        out=str(reference), rgb_dir=str(rgb), prefix_parent=True, images=[str(p) for p in paths]
-    )
-
-    assert cmd_parity(FakePipeline(), args) == 0
+    monkeypatch.setattr(cli, "FacePipeline", lambda _model_dir: FakePipeline())
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["parity", "--out", str(reference), "--rgb-dir", str(rgb), "--prefix-parent", *map(str, paths)])
+    assert exc.value.code == 0
     cases = json.loads(reference.read_text())["cases"]
     assert [case["name"] for case in cases] == ["ada-1", "bea-1"]
     for i, case in enumerate(cases):
