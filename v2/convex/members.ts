@@ -1,5 +1,4 @@
 // Portal accounts, passwords and kiosk PINs (CONTRACT 5.1, R-AUTH-*, R-PIN-01). Owner: builder A.
-import { createAccount, modifyAccountCredentials, retrieveAccount } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import type { MemberRow, MeView } from "../domain/api";
 import { C } from "../domain/constants";
@@ -94,13 +93,32 @@ export async function createMemberAccount(
   const name = requireText(a.name, "Name");
   checkPassword(a.password);
   if (await ctx.runQuery(internal.members.emailTaken, { email })) fail("INVALID_ARGUMENT", "An account with this email already exists.");
-  const { user } = await createAccount(ctx, {
-    provider: "password", account: { id: email, secret: a.password }, profile: { email, name },
-  });
-  return await ctx.runMutation(internal.members.insertMember, {
-    userId: user._id as Id<"users">, email, name, role: a.role, mustChangePassword: a.mustChangePassword, actorId: a.actorId,
-  });
+  return await ctx.runMutation(internal.members.createAccountAtomic, { email, name, role: a.role, password: a.password, mustChangePassword: a.mustChangePassword, actorId: a.actorId });
 }
+
+/** Commit authorization, account, membership and audit together. */
+export const createAccountAtomic = internalMutation({
+  args: { email: v.string(), name: v.string(), role, password: v.string(), mustChangePassword: v.boolean(), actorId: v.union(v.id("members"), v.null()) },
+  handler: async (ctx, a): Promise<Id<"members">> => {
+    if (a.actorId !== null) {
+      const actor = await requireMember(ctx, A);
+      if (actor._id !== a.actorId) fail("FORBIDDEN", "Your account cannot do this.");
+    } else {
+      if (process.env.FWG_DEV_TOOLS !== "1") fail("FORBIDDEN", "Dev tools are off.");
+      if (await ctx.db.query("members").withIndex("by_active_and_role", q => q.eq("active", true).eq("role", "admin")).first()) fail("INVALID_ARGUMENT", "An administrator already exists.");
+    }
+    const email = normalizeEmail(a.email);
+    checkPassword(a.password);
+    if (await ctx.db.query("members").withIndex("by_email", q => q.eq("email", email)).first()) fail("INVALID_ARGUMENT", "An account with this email already exists.");
+    const created = await ctx.runMutation(internal.auth.store, { args: {
+      type: "createAccountFromCredentials", provider: "password", account: { id: email, secret: a.password }, profile: { email, name: a.name },
+    } });
+    if (!created || typeof created !== "object" || !("user" in created)) throw new Error("Account creation failed");
+    return await ctx.runMutation(internal.members.insertMember, {
+      userId: created.user._id, email, name: a.name, role: a.role, mustChangePassword: a.mustChangePassword, actorId: a.actorId,
+    });
+  },
+});
 
 export const create = action({
   args: { email: v.string(), name: v.string(), role, temporaryPassword: v.string() },
@@ -132,36 +150,44 @@ export const update = mutation({
   },
 });
 
-export const afterPasswordWrite = internalMutation({
-  args: { memberId: v.id("members"), actorId: v.id("members"), mustChangePassword: v.boolean(), action: v.string() },
-  handler: async (ctx, a) => {
-    await ctx.db.patch(a.memberId, { mustChangePassword: a.mustChangePassword });
-    await revokeSessions(ctx, a.memberId);
-    await audit(ctx, { actor: { kind: "member", id: a.actorId }, action: a.action, targetTable: "members", targetId: a.memberId });
-    return null;
-  },
-});
-
 export const memberEmail = internalQuery({
   args: { memberId: v.id("members") },
   handler: async (ctx, { memberId }) => (await ctx.db.get(memberId))?.email ?? null,
 });
 
+/** Password verification and all writes share one transaction. Failures are returned
+ * so the auth provider's failed-attempt accounting is committed. */
+export const writePassword = internalMutation({
+  args: { memberId: v.optional(v.id("members")), currentPassword: v.optional(v.string()), password: v.string() },
+  handler: async (ctx, a): Promise<string | null> => {
+    const reset = a.memberId !== undefined;
+    const actor = await requireMember(ctx, reset ? A : ["admin", "supervisor", "viewer"], { allowPasswordChange: !reset });
+    const target = reset ? await ctx.db.get(a.memberId!) : actor;
+    if (!target) fail("NOT_FOUND", "Account not found.");
+    checkPassword(a.password);
+    if (!reset) {
+      if (typeof a.currentPassword !== "string") fail("INVALID_ARGUMENT", "Your current password is required.");
+      const result = await ctx.runMutation(internal.auth.store, { args: {
+        type: "retrieveAccountWithCredentials", provider: "password",
+        account: { id: target.email, secret: a.currentPassword },
+      } });
+      if (typeof result === "string") return result;
+      if (a.password === a.currentPassword) fail("INVALID_ARGUMENT", "Choose a new password that differs from the current one.");
+    }
+    await ctx.runMutation(internal.auth.store, { args: {
+      type: "modifyAccount", provider: "password", account: { id: target.email, secret: a.password },
+    } });
+    await ctx.db.patch(target._id, { mustChangePassword: reset });
+    await revokeSessions(ctx, target._id);
+    await audit(ctx, { actor: memberActor(actor), action: reset ? "members.resetPassword" : "members.changePassword", targetTable: "members", targetId: target._id });
+    return null;
+  },
+});
+
 export const resetPassword = action({
   args: { memberId: v.id("members"), temporaryPassword: v.string() },
   handler: async (ctx, a): Promise<null> => {
-    const actor = await authorizeAction(ctx, A);
-    checkPassword(a.temporaryPassword);
-    const email = await ctx.runQuery(internal.members.memberEmail, { memberId: a.memberId });
-    if (!email) fail("NOT_FOUND", "Account not found.");
-    try {
-      await modifyAccountCredentials(ctx, { provider: "password", account: { id: email, secret: a.temporaryPassword } });
-    } catch {
-      fail("NOT_FOUND", "This account has no password sign-in.");
-    }
-    await ctx.runMutation(internal.members.afterPasswordWrite, {
-      memberId: a.memberId, actorId: actor.memberId, mustChangePassword: true, action: "members.resetPassword",
-    });
+    await ctx.runMutation(internal.members.writePassword, { memberId: a.memberId, password: a.temporaryPassword });
     return null;
   },
 });
@@ -169,19 +195,9 @@ export const resetPassword = action({
 export const changePassword = action({
   args: { currentPassword: v.string(), newPassword: v.string() },
   handler: async (ctx, a): Promise<null> => {
-    const self = await authorizeAction(ctx, ["admin", "supervisor", "viewer"], true);
-    checkPassword(a.newPassword);
-    if (a.newPassword === a.currentPassword) fail("INVALID_ARGUMENT", "Choose a new password that differs from the current one.");
-    try {
-      await retrieveAccount(ctx, { provider: "password", account: { id: self.email, secret: a.currentPassword } });
-    } catch (e) {
-      if (String((e as Error).message).includes("TooManyFailedAttempts")) fail("RATE_LIMITED", "Too many wrong passwords. Try again in an hour.");
-      fail("INVALID_ARGUMENT", "Your current password is not correct.");
-    }
-    await modifyAccountCredentials(ctx, { provider: "password", account: { id: self.email, secret: a.newPassword } });
-    await ctx.runMutation(internal.members.afterPasswordWrite, {
-      memberId: self.memberId, actorId: self.memberId, mustChangePassword: false, action: "members.changePassword",
-    });
+    const result = await ctx.runMutation(internal.members.writePassword, { currentPassword: a.currentPassword, password: a.newPassword });
+    if (result === "TooManyFailedAttempts") fail("RATE_LIMITED", "Too many wrong passwords. Try again in an hour.");
+    if (result !== null) fail("INVALID_ARGUMENT", "Your current password is not correct.");
     return null;
   },
 });
@@ -189,6 +205,8 @@ export const changePassword = action({
 export const storeKioskPin = internalMutation({
   args: { memberId: v.id("members"), salt: v.string(), hash: v.string(), iterations: v.number() },
   handler: async (ctx, a) => {
+    const actor = await requireMember(ctx, AS);
+    if (actor._id !== a.memberId) fail("FORBIDDEN", "Your account cannot do this.");
     await ctx.db.patch(a.memberId, {
       kioskPin: { algorithm: "pbkdf2-sha256", iterations: a.iterations, salt: a.salt, hash: a.hash, setAt: Date.now() },
       pinFailures: null,
