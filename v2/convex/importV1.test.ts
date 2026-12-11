@@ -2,6 +2,7 @@
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import { localDeployment, runImport, type Call } from "../scripts/import-v1";
+import { parseV1Timestamp } from "../domain/v1";
 import type { FunctionReference } from "convex/server";
 import { internal } from "./_generated/api";
 import { addMember, setup, type T } from "./test.helpers";
@@ -66,7 +67,7 @@ describe("v1 importer", () => {
     expect(await t.run((ctx) => ctx.db.query("punches").collect())).toHaveLength(7);
   });
 
-  test("reports invalid timestamps instead of saving normalized attendance evidence", async () => {
+  test.each(["attendance", "corrections"] as const)("validates timestamps before saving imported %s", async (table) => {
     const t = setup();
     const actorEmail = "admin@example.com";
     await addMember(t, "admin", { email: actorEmail });
@@ -79,20 +80,29 @@ describe("v1 importer", () => {
       { _id: "bad-offset-date", timestamp: "2026-02-30T08:00:00-06:00" },
       { _id: "bad-seconds", timestamp: "2026-12-08 08:00:60" },
       { _id: "bad-wall-hour", timestamp: "2026-12-08 24:00" },
-      { _id: "good-local", timestamp: "2024-02-29 08:00:30.12" },
-      { _id: "good-offset", timestamp: "2024-02-29 08:00:30.123456-0600" },
-    ].map((r) => ({ ...r, workerId: "w", eventType: "clock_in", _creationTime: Date.parse("2026-12-09T00:00:00Z") }));
+      { _id: "bad-offset-minutes", timestamp: "2026-09-01 12:00:00+0560" },
+      { _id: "bad-offset-hours", timestamp: "2026-09-01 12:00:00+24:00" },
+      { _id: "good-local", timestamp: "2024-02-29 08:00:30.123456" },
+      { _id: "good-offset", timestamp: "2024-02-29t08:00:30.123456-0600" },
+    ].map((r) => ({
+      ...r, workerId: "w", eventType: "clock_in", action: "add_clock_in", correctedTimestamp: r.timestamp,
+      _creationTime: Date.parse("2026-12-09T00:00:00Z"),
+    }));
 
-    const report = await t.mutation(internal.importV1.attendance, { actorEmail, rows });
+    const report = await t.mutation(internal.importV1[table], { actorEmail, rows });
     expect(report.created).toBe(2);
     expect(report.skipped.map((row) => row.id)).toEqual([
-      "bad-wall-date", "bad-offset-date", "bad-seconds", "bad-wall-hour",
+      "bad-wall-date", "bad-offset-date", "bad-seconds", "bad-wall-hour", "bad-offset-minutes", "bad-offset-hours",
     ]);
-    const punches = await t.run(async (ctx) => ctx.db.query("punches").take(rows.length));
-    expect(punches.map(({ legacyId, occurredAt, factoryDate }) => ({ legacyId, occurredAt, factoryDate }))).toEqual([
-      { legacyId: "good-local", occurredAt: Date.parse("2024-02-29T14:00:30.120Z"), factoryDate: "2024-02-29" },
+    const saved = await t.run(async (ctx) => ctx.db.query(table === "attendance" ? "punches" : "corrections").take(rows.length));
+    expect(saved.map(({ legacyId, occurredAt, factoryDate }) => ({ legacyId, occurredAt, factoryDate }))).toEqual([
+      { legacyId: "good-local", occurredAt: Date.parse("2024-02-29T14:00:30.123Z"), factoryDate: "2024-02-29" },
       { legacyId: "good-offset", occurredAt: Date.parse("2024-02-29T14:00:30.123Z"), factoryDate: "2024-02-29" },
     ]);
+  });
+
+  test("rejects a wall timestamp on a skipped civil date", () => {
+    expect(parseV1Timestamp("2011-12-30T00:00:00", "Pacific/Apia")).toMatchObject({ ok: false });
   });
 
   test("a rerun after an import stopped before its final recompute still recomputes the existing rows' dates (S13)", async () => {
