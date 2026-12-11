@@ -66,6 +66,35 @@ describe("v1 importer", () => {
     expect(await t.run((ctx) => ctx.db.query("punches").collect())).toHaveLength(7);
   });
 
+  test("reports invalid timestamps instead of saving normalized attendance evidence", async () => {
+    const t = setup();
+    const actorEmail = "admin@example.com";
+    await addMember(t, "admin", { email: actorEmail });
+    await t.mutation(internal.importV1.workers, {
+      actorEmail,
+      rows: [{ _id: "w", name: "Ana", active: true, _creationTime: Date.parse("2024-01-01T00:00:00Z") }],
+    });
+    const rows = [
+      { _id: "bad-wall-date", timestamp: "2026-02-30T08:00:00" },
+      { _id: "bad-offset-date", timestamp: "2026-02-30T08:00:00-06:00" },
+      { _id: "bad-seconds", timestamp: "2026-12-08 08:00:60" },
+      { _id: "bad-wall-hour", timestamp: "2026-12-08 24:00" },
+      { _id: "good-local", timestamp: "2024-02-29 08:00:30.12" },
+      { _id: "good-offset", timestamp: "2024-02-29 08:00:30.123456-0600" },
+    ].map((r) => ({ ...r, workerId: "w", eventType: "clock_in", _creationTime: Date.parse("2026-12-09T00:00:00Z") }));
+
+    const report = await t.mutation(internal.importV1.attendance, { actorEmail, rows });
+    expect(report.created).toBe(2);
+    expect(report.skipped.map((row) => row.id)).toEqual([
+      "bad-wall-date", "bad-offset-date", "bad-seconds", "bad-wall-hour",
+    ]);
+    const punches = await t.run(async (ctx) => ctx.db.query("punches").take(rows.length));
+    expect(punches.map(({ legacyId, occurredAt, factoryDate }) => ({ legacyId, occurredAt, factoryDate }))).toEqual([
+      { legacyId: "good-local", occurredAt: Date.parse("2024-02-29T14:00:30.120Z"), factoryDate: "2024-02-29" },
+      { legacyId: "good-offset", occurredAt: Date.parse("2024-02-29T14:00:30.123Z"), factoryDate: "2024-02-29" },
+    ]);
+  });
+
   test("a rerun after an import stopped before its final recompute still recomputes the existing rows' dates (S13)", async () => {
     const t = setup();
     await addMember(t, "admin", { email: "admin@example.com" });
