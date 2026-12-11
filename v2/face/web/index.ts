@@ -124,8 +124,24 @@ export async function loadFaceEngine(options: LoadOptions = {}): Promise<FaceEng
   if (!engine) {
     // Single-threaded wasm: works without COOP/COEP headers (CONTRACT 7.8).
     ort.env.wasm.numThreads = 1;
-    engine = Promise.all([loadSession(base, C.face.detector, verify), loadSession(base, C.face.recognizer, verify)]).then(
+    let failed = false;
+    const loaded: ort.InferenceSession[] = [];
+    const release = (session: ort.InferenceSession) => {
+      // Cleanup must not replace or delay the original load failure.
+      try { void session.release().catch(() => {}); } catch { /* preserve load error */ }
+    };
+    const trackedLoad = async (spec: { file: string; sha256: string }) => {
+      const session = await loadSession(base, spec, verify);
+      if (failed) release(session); else loaded.push(session);
+      return session;
+    };
+    engine = Promise.all([trackedLoad(C.face.detector), trackedLoad(C.face.recognizer)]).then(
       ([det, rec]) => new Engine(det, rec, () => engines.delete(key)),
+      (error: unknown) => {
+        failed = true;
+        loaded.forEach(release);
+        throw error;
+      },
     );
     engines.set(key, engine);
     engine.catch(() => engines.delete(key));
