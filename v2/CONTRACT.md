@@ -585,10 +585,21 @@ crons (`engine` 5 min, `kiosks.refreshStatus` 5 min, `alerts.check` 15 min, `acc
 1 min), `alerts.ts` (Resend email; env `RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`,
 `SITE_URL`; unset → log only), `importV1.ts`, `devtools.ts`.
 
-**v1 importer** (`node scripts/import-v1.ts --export DIR --actor-email E [--dry-run]`): reads an
-unzipped `npx convex export` (`<table>/documents.jsonl`) and calls internal mutations in batches of
-≤100 via `npx convex run`. Refuses to run unless the target is local (`CONVEX_DEPLOYMENT` starts with
-`anonymous:` or `local:`). Imports `workers` (no templates; `joinedAt = _creationTime`;
+**v1 importer** (`npm run import:v1 -- --export DIR --actor-email E [--dry-run] [--report FILE]
+[--url URL --confirm-target HOST]`): reads an unzipped `npx convex export` (`<table>/documents.jsonl`)
+and calls internal mutations in batches of ≤100.
+- **Target.** The default is the local backend via `npx convex run`; this is refused unless
+  `CONVEX_DEPLOYMENT` starts with `anonymous:` or `local:` and no cloud key is set. `--url` targets a
+  deployment through the admin HTTP API. The key comes from env `CONVEX_DEPLOY_KEY` only. A host other
+  than localhost also needs https, `--confirm-target <host>`, and a key that names that host.
+- **`--dry-run`.** Runs the same mutations, which throw at the end to roll back (`importV1:dryRun`).
+  The rows a batch depends on are sent as `context`.
+- **Rerun.** v1 is authoritative. Changed worker fields (name, employee ID, department, active) and
+  schedule fields are updated, and new punches and corrections are added. A v1 reversal of an imported
+  correction is applied. Edited v1 punches are reported, not applied. Kiosks are created once. Rows
+  without a `legacyId` are listed, never changed. An identical rerun changes nothing.
+
+Imports `workers` (no templates; `joinedAt = _creationTime`;
 inactive → `deactivatedAt = updatedAt`), `schedules` (`days` JSON-parsed; `supported` per R-SCHED-01),
 `kiosks` (type entry/exit/auto → in/out/auto; no credentials), `attendance` → `punches`
 (`source:"import"`, key `v1:<_id>`, `receivedAt = _creationTime`, `score = confidence` except
@@ -596,9 +607,14 @@ inactive → `deactivatedAt = updatedAt`), `schedules` (`days` JSON-parsed; `sup
 repeated hours; gap times are skipped and reported), `attendanceCorrections` (+ reversals inline;
 actor = the `--actor-email` member; original actor kept in `reason` suffix `[v1 actor <id>]`).
 Not imported: photos, templates, exception reviews, closeouts, recognition attempts, audit log
-(v1 stays as a read-only archive). Idempotent via `legacyId`. Ends with recompute of every imported
-date and a JSON report (counts + skipped rows with reasons). Tested only on
+(v1 stays as a read-only archive). Matched via `legacyId`. Ends with a recompute of every touched
+date, and a JSON report: counts, every change, skipped rows with reasons, v2-only rows, and an export
+preflight. The preflight covers unsupported schedules with affected active workers, punch pairs that
+cross midnight, duplicate employee IDs, unknown kiosks and event types, and the time zone. Tested only on
 `spec/fixtures/v1-export/` (synthetic names; never real data).
+
+**First admin in production** (`members:createFirstAdmin {email, name, temporaryPassword}`):
+an internal action, refused once any member exists. The admin must change the password at first sign-in.
 
 **devtools** (internal functions, refuse unless deployment env `FWG_DEV_TOOLS=1`):
 `devtools:bootstrapAdmin {email,password,name}`, `devtools:seedE2E {workerName, embedding}` →
