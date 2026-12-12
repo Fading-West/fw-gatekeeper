@@ -12,6 +12,12 @@ describe("router helpers", () => {
     expect(matchPath("/review", "/review/")).toEqual({});
   });
 
+  it("treats an invalid encoded path segment as a route miss", () => {
+    expect(matchPath("/people/:id", "/people/worker%")).toBeNull();
+    expect(matchPath("/people/:id", "/people/%E2%82")).toBeNull();
+    expect(matchPath("/people/:id", "/people/worker%25")).toEqual({ id: "worker%" });
+  });
+
   it("parses and edits query strings", () => {
     const { path, query } = parseHref("/review?date=2026-12-09&exception=x1");
     expect(path).toBe("/review");
