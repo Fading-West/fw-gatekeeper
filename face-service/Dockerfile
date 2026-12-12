@@ -1,4 +1,4 @@
-FROM python:3.11-slim@sha256:e88e9763f943ec1834f992a4b51e0f24500486803e8bc534e5767af9ea65f6ce
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     HOME=/home/face-service \
