@@ -120,6 +120,8 @@ export default defineSchema({
     timezone: v.string(), // IANA, default constants.factory.defaultTimezone
     // Set while the forward recompute after a schedule edit runs; closeout completion waits for it.
     scheduleRecompute: v.optional(nullable(v.string())),
+    // Per-worker forward recompute chains (engine.recomputeWorkerLater) still running; closeout completion waits for 0.
+    forwardJobs: v.optional(v.number()),
   }).index("by_key", ["key"]),
 
   /** Singleton key "roster". Incremented in the same transaction as every worker write (R-BIO-03). */
@@ -141,7 +143,9 @@ export default defineSchema({
     at: v.number(),
   })
     .index("by_target", ["targetTable", "targetId", "at"])
-    .index("by_at", ["at"]),
+    .index("by_at", ["at"])
+    // Activity feed (CONTRACT 6.8): one bounded scan per allowlisted action.
+    .index("by_table_action", ["targetTable", "action", "at"]),
 
   // ------------------------------------------------------------ people
   workers: defineTable({
@@ -163,7 +167,7 @@ export default defineSchema({
       kioskId: nullable(v.id("kiosks")),
     })),
     biometricsPurgedAt: nullable(v.number()),
-    /** Kiosk enrollment idempotency (R-KIOSK-ENROLL). */
+    /** Unused since kiosk enrollments need approval (the requestKey lives on pendingEnrollments); kept so older rows validate. */
     enrollRequestKey: nullable(v.string()),
     legacyId: nullable(v.string()),
   })
@@ -172,6 +176,26 @@ export default defineSchema({
     .index("by_roster_sequence", ["rosterSequence"])
     .index("by_enroll_request_key", ["enrollRequestKey"])
     .index("by_legacy_id", ["legacyId"]),
+
+  /** A kiosk enrollment waiting for a second member's approval (R-PIN-04). Not in the roster, never matched. */
+  pendingEnrollments: defineTable({
+    kioskId: v.id("kiosks"),
+    requestKey: v.string(),
+    /** The member whose PIN was used at the kiosk; also the consent witness. */
+    supervisorId: v.id("members"),
+    /** Re-enroll target; for a new worker, set on approval. */
+    workerId: nullable(v.id("workers")),
+    newWorker: nullable(v.object({ name: v.string(), employeeId: nullable(v.string()), department: v.string() })),
+    /** Mean template; null once decided (approval moves it to the worker). */
+    template: nullable(v.object({ embedding: v.array(v.float64()), modelVersion: v.string(), consentAt: v.number(), kept: v.array(v.number()) })),
+    status: v.union(v.literal("pending"), v.literal("approved"), v.literal("rejected"), v.literal("expired")),
+    submittedAt: v.number(),
+    expiresAt: v.number(),
+    decidedAt: nullable(v.number()),
+    decidedBy: nullable(v.id("members")),
+  })
+    .index("by_kiosk_request_key", ["kioskId", "requestKey"])
+    .index("by_status_expires", ["status", "expiresAt"]),
 
   schedules: defineTable({
     name: v.string(),
@@ -245,6 +269,20 @@ export default defineSchema({
   })
     .index("by_kiosk_condition", ["kioskId", "condition", "resolvedAt"])
     .index("by_resolved", ["resolvedAt"]),
+
+  /** Alert email outbox (R-ALERT-03): one row per email, retried until delivered or given up. */
+  alertEmails: defineTable({
+    subject: v.string(),
+    text: v.string(),
+    status: v.union(v.literal("pending"), v.literal("delivered"), v.literal("failed")),
+    attempts: v.number(),
+    nextAttemptAt: v.number(),
+    lastError: nullable(v.string()),
+    createdAt: v.number(),
+    finishedAt: nullable(v.number()),
+  })
+    .index("by_status_next", ["status", "nextAttemptAt"])
+    .index("by_status_created", ["status", "createdAt"]),
 
   // ------------------------------------------------------------ evidence
   punches: defineTable({

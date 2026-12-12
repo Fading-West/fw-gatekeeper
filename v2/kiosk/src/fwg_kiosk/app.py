@@ -37,6 +37,9 @@ ENROLL_ERRORS = {
     "NETWORK": "Enrollment needs the network. Try again when the kiosk is online.",
 }
 
+ENROLL_PENDING = ("Face saved. It waits for approval: another supervisor or an admin must approve it "
+                  "in the dashboard before it works at the door.")
+
 
 def ntp_synced() -> bool:
     if not shutil.which("timedatectl"):
@@ -294,10 +297,12 @@ class Kiosk:
                 "modelVersion": self.kit.pipeline.model_version,
                 "consentAgeMs": int(consent_age_ms + (self.clock() - t0) * 1000)}
         try:
-            self.api.post("/enroll", body)
+            r = self.api.post("/enroll", body)
         except ApiError as e:
             return {"ok": False, "message": ENROLL_ERRORS.get(e.code if e.status else "NETWORK",
                                                               "Enrollment failed. Try again.")}
+        if r.get("status") == "pending":  # R-PIN-04: another supervisor or an admin approves it in the dashboard
+            return {"ok": True, "message": ENROLL_PENDING}
         self.sync.wake()
         return {"ok": True, "message": "Face saved. It works at this door after the next update (a few seconds)."}
 

@@ -19,7 +19,7 @@ import pytest
 from conftest import Clock, unit
 from fake_server import TOKEN, supervisor, worker
 from fwg_kiosk import state as S
-from fwg_kiosk.app import Kiosk
+from fwg_kiosk.app import ENROLL_PENDING, Kiosk
 from fwg_kiosk.camera import FileCamera
 from fwg_kiosk.config import Config, load_config
 from fwg_kiosk.fake_face import embedding_for
@@ -121,10 +121,14 @@ def test_display_supervisor_manual_punch_and_enroll(tmp_path, fake, face_png):
         r = post(port, "/manual", {"workerId": "w2", "type": "in"}, tok)
         assert r["ok"] and r["message"].startswith("Clocked in Bo Chen at ")
         r = post(port, "/enroll/submit", {"worker": {"id": "w2"}, "consentAgeMs": 1000}, tok)
-        assert r["ok"], r
+        assert r == {"ok": True, "message": ENROLL_PENDING}
+        assert "approv" in ENROLL_PENDING and "dashboard" in ENROLL_PENDING
         [(_, body, _)] = [x for x in fake.requests if x[0] == "/enroll"]
         assert body["supervisorId"] == "m1" and body["supervisorPin"] == PIN and body["worker"] == {"id": "w2"}
         assert len(body["embeddings"]) == 3 and body["consentAgeMs"] >= 1000
+        fake.r_enroll = lambda b: (200, {"workerId": "w2", "templateUpdatedAt": 1, "rosterSequence": 1})  # older server
+        r = post(port, "/enroll/submit", {"worker": {"id": "w2"}, "consentAgeMs": 1}, tok)
+        assert r["ok"] and r["message"].startswith("Face saved. It works at this door")
         fake.fail["/enroll"] = [403]
         assert post(port, "/enroll/submit", {"worker": {"id": "w2"}, "consentAgeMs": 1}, tok)["message"] == \
             "Your PIN was not accepted by the server."

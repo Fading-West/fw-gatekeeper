@@ -1,0 +1,39 @@
+// Hours reconciliation helper (docs/CUTOVER.md): v1 hours CSV parsing and the worker-day comparison. Synthetic data only.
+import { describe, expect, test } from "vitest";
+import { compareHours, parseCsv, readV1Csv, toCsv, type V2Hours } from "./compare-hours";
+
+// Shaped like v1 buildHoursExportCSV (src/lib/attendance-export.ts), including a formula-guarded name.
+const V1 = [
+  "Worker,Department,First In,Last Out,Hours,Note,Worker ID,Employee ID",
+  "Ana Testa,Framing,2026-12-09T07:00:00,2026-12-09T15:30:00,8.50,,w_ana,E100",
+  '"Ben, Sample",Paint,2026-12-09T07:00:00,,,"repeated clock-in before clock-out",w_ben,E101',
+  "'=Cy,Framing,2026-12-09T07:00:00,2026-12-09T15:00:00,8.00,,w_cy,",
+  "Dee Duplicate,Paint,2026-12-09T07:00:00,2026-12-09T11:00:00,4.00,,w_dee,",
+].join("\n");
+
+const v2 = (legacyId: string | null, hours: number | null, withheld: string[] = []): V2Hours => ({
+  factoryDate: "2026-12-09", workerId: `id_${legacyId ?? "x"}`, legacyId, name: legacyId ?? "Vee Only", employeeId: null,
+  hoursMs: hours === null ? null : hours * 3_600_000, withheld,
+});
+
+describe("compare-hours", () => {
+  test("parses quoted CSV cells and v1's formula guard", () => {
+    expect(parseCsv('a,"b ""q"", c"\r\n1,2\n')).toEqual([["a", 'b "q", c'], ["1", "2"]]);
+    const rows = readV1Csv(V1, "2026-12-09");
+    expect(rows.map((r) => [r.workerId, r.name, r.hours])).toEqual([["w_ana", "Ana Testa", 8.5], ["w_ben", "Ben, Sample", null], ["w_cy", "=Cy", 8], ["w_dee", "Dee Duplicate", 4]]);
+    expect(() => readV1Csv("Worker,Hours\n", "2026-12-09")).toThrow(/Note/);
+  });
+
+  test("matches worker-days by v1 id and flags every difference", () => {
+    const rows = compareHours(readV1Csv(V1, "2026-12-09"), [
+      v2("w_ana", 8.5), v2("w_ben", null, ["repeated_in"]), v2("w_cy", 8.25), v2(null, 3),
+    ]);
+    const by = Object.fromEntries(rows.map((r) => [r.name, r]));
+    expect(by["Ana Testa"]).toMatchObject({ status: "match", diff: 0 });
+    expect(by["Ben, Sample"]).toMatchObject({ status: "match", v1: null, v2: null, note: "v1: repeated clock-in before clock-out; v2 withheld: repeated_in" });
+    expect(by["=Cy"]).toMatchObject({ status: "differs", diff: 0.25 });
+    expect(by["Dee Duplicate"]).toMatchObject({ status: "only in v1", v1: 4 });
+    expect(by["Vee Only"]).toMatchObject({ status: "only in v2", v2: 3 });
+    expect(toCsv(rows).split("\n")[0]).toBe("Date,Worker,Employee ID,v1 hours,v2 hours,v2 - v1,Status,Note");
+  });
+});
