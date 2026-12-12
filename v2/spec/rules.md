@@ -407,8 +407,10 @@ for enrollment and a different detector at the door (audit finding).
 
 ## 14. People and access
 
-**R-AUTH-01 Roles.** Admin (everything), supervisor (review, correct, close out, enroll, edit
-workers), viewer (read only). **CHANGED** name: v1 "enrollment" role is v2 "supervisor"
+**R-AUTH-01 Roles.** Admin (everything), supervisor (review, correct, close out, add workers,
+enroll faces), viewer (read only). Only an admin can change an existing worker's name, employee ID
+or department; a supervisor's save that leaves all three unchanged is accepted.
+v1: `convex/workers.ts:336-342`. **CHANGED** name: v1 "enrollment" role is v2 "supervisor"
 (same permissions, `convex/shiftCloseouts.ts:586`).
 
 **R-AUTH-02 Accounts are invite only.** Only an admin creates accounts, with a temporary password

@@ -147,11 +147,15 @@ export const update = mutation({
     const actor = await requireMember(ctx, AS);
     const w = await getWorker(ctx, a.workerId);
     const employeeId = a.employeeId === undefined ? w.employeeId : normalizeEmployeeId(a.employeeId);
-    if (employeeId !== w.employeeId) await assertEmployeeIdFree(ctx, employeeId, w._id);
     const next = {
       name: a.name === undefined ? w.name : requireText(a.name, "Name"),
       employeeId, department: a.department === undefined ? w.department : a.department.trim(),
     };
+    // R-AUTH-01 (v1 convex/workers.ts:336-342): only an admin changes identity or department; an unchanged value is fine.
+    if (actor.role !== "admin" && (next.name !== w.name || next.employeeId !== w.employeeId || next.department !== w.department)) {
+      fail("FORBIDDEN", "Only an admin can change a worker's name, employee ID or department.");
+    }
+    if (employeeId !== w.employeeId) await assertEmployeeIdFree(ctx, employeeId, w._id);
     await ctx.db.patch(w._id, { ...next, rosterSequence: await bumpRoster(ctx) });
     if (next.department !== w.department) await recomputeWorkerForward(ctx, w._id);
     await audit(ctx, {

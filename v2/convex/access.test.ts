@@ -67,7 +67,7 @@ const MATRIX: Array<[string, Role[], (as: Caller, c: Ctx) => Promise<unknown>]> 
   ["workers.get", ALL, (as, c) => as.query(api.workers.get, { workerId: c.workerId, date: DATE })],
   ["workers.shifts", ALL, (as, c) => as.query(api.workers.shifts, { workerId: c.workerId, from: "2026-12-01", to: DATE })],
   ["workers.create", AS, (as) => as.mutation(api.workers.create, { name: "Nia", department: "Paint" })],
-  ["workers.update", AS, (as, c) => as.mutation(api.workers.update, { workerId: c.workerId, name: "Renamed" })],
+  ["workers.update", A, (as, c) => as.mutation(api.workers.update, { workerId: c.workerId, name: "Renamed" })], // S: unchanged values only, below
   ["workers.setActive", A, (as, c) => as.mutation(api.workers.setActive, { workerId: c.workerId, active: false })],
   ["workers.saveTemplate", AS, (as, c) => as.mutation(api.workers.saveTemplate, {
     workerId: c.workerId, modelVersion: "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512", embeddings: [unit(1), unit(1, 0.1), unit(1, 0.05)], consentAgeMs: 1000,
@@ -144,6 +144,22 @@ describe("accounts (R-AUTH-*, R-PIN-01)", () => {
     await expectCode(sup.as.query(api.today.get, { date: DATE }), "UNAUTHENTICATED");
     const audit = await t.run((ctx) => ctx.db.query("auditLog").collect());
     expect(audit.map((a) => a.action)).toEqual(expect.arrayContaining(["members.create", "members.update"]));
+  });
+
+  test("workers.update: only an admin changes name, employee ID or department; a supervisor's unchanged save passes (R-AUTH-01)", async () => {
+    const t = setup();
+    const admin = await addMember(t, "admin");
+    const sup = await addMember(t, "supervisor");
+    const workerId = await addWorker(t, { name: "Ana Ruiz", department: "Framing" });
+    await expectCode(admin.as.mutation(api.workers.update, { workerId, name: "Ana Ruiz-Lopez", employeeId: "e7", department: "Paint" }), "ok");
+    expect(await t.run((ctx) => ctx.db.get(workerId))).toMatchObject({ name: "Ana Ruiz-Lopez", employeeId: "E7", department: "Paint" });
+    for (const change of [{ name: "Someone Else" }, { employeeId: "E8" }, { employeeId: null }, { department: "Yard" }]) {
+      await expectCode(sup.as.mutation(api.workers.update, { workerId, ...change }), "FORBIDDEN");
+    }
+    // Same values as stored (after trimming / uppercasing) are not a change.
+    await expectCode(sup.as.mutation(api.workers.update, { workerId, name: " Ana Ruiz-Lopez ", employeeId: "e7", department: "Paint " }), "ok");
+    await expectCode(sup.as.mutation(api.workers.create, { name: "Nia", department: "Paint" }), "ok");
+    expect(await t.run((ctx) => ctx.db.get(workerId))).toMatchObject({ name: "Ana Ruiz-Lopez", employeeId: "E7", department: "Paint" });
   });
 
   test("a session created before sessionRevokedAt is rejected (R-AUTH-03)", async () => {
