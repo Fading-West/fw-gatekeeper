@@ -43,6 +43,7 @@ export const check = internalMutation({
     const unresolved = await ctx.db.query("alertEpisodes").withIndex("by_resolved", (q) => q.eq("resolvedAt", null)).collect();
     for (const k of await ctx.db.query("kiosks").withIndex("by_active", (q) => q.eq("active", true)).collect()) {
       const active = new Set(alertConditions(k, now));
+      const offline = active.has("offline");
       const open = unresolved.filter((e) => e.kioskId === k._id);
       for (const e of open) {
         if (active.has(e.condition)) {
@@ -53,7 +54,10 @@ export const check = internalMutation({
           active.delete(e.condition);
         } else {
           await ctx.db.patch(e._id, { resolvedAt: now });
-          messages.push(`Back to normal: ${k.name} (it ${TEXT[e.condition]} earlier).`);
+          // A longer silence escalates stale to offline; no check-in proved recovery.
+          if (!(e.condition === "stale" && offline)) {
+            messages.push(`Back to normal: ${k.name} (it ${TEXT[e.condition]} earlier).`);
+          }
         }
       }
       for (const condition of active) {
