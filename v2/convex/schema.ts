@@ -141,7 +141,9 @@ export default defineSchema({
     at: v.number(),
   })
     .index("by_target", ["targetTable", "targetId", "at"])
-    .index("by_at", ["at"]),
+    .index("by_at", ["at"])
+    // Activity feed (CONTRACT 6.8): one bounded scan per allowlisted action.
+    .index("by_table_action", ["targetTable", "action", "at"]),
 
   // ------------------------------------------------------------ people
   workers: defineTable({

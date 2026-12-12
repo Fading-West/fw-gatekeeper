@@ -9,6 +9,7 @@
  */
 
 import type * as access from "../access.js";
+import type * as activity from "../activity.js";
 import type * as alerts from "../alerts.js";
 import type * as auth from "../auth.js";
 import type * as closeouts from "../closeouts.js";
@@ -37,6 +38,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   access: typeof access;
+  activity: typeof activity;
   alerts: typeof alerts;
   auth: typeof auth;
   closeouts: typeof closeouts;
