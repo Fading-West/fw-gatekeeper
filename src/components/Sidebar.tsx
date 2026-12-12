@@ -208,9 +208,9 @@ export default function Sidebar() {
   return (
     <>
       {/* Desktop sidebar */}
-      <aside className="hidden md:flex flex-col w-[260px] bg-navy-900/70 backdrop-blur-xl border-r border-navy-600/40 min-h-screen fixed left-0 top-0 z-30">
+      <aside className="hidden md:flex flex-col w-[260px] bg-navy-900/70 backdrop-blur-xl border-r border-navy-600/40 fixed inset-y-0 left-0 z-30">
         {/* Logo */}
-        <div className="px-6 py-5 border-b border-navy-600/40">
+        <div className="shrink-0 px-6 py-5 border-b border-navy-600/40">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-gold/10 border border-gold/20 flex items-center justify-center">
               <svg className="w-5 h-5 text-gold" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
@@ -266,7 +266,7 @@ export default function Sidebar() {
         </nav>
 
         {/* Account controls */}
-        <div className="p-3 border-t border-navy-600/40">
+        <div className="shrink-0 p-3 border-t border-navy-600/40">
           <Link href="/change-password" className="block px-3 py-2.5 text-sm text-slate-300 hover:text-gold">Change password</Link>
           {logoutError && (
             <p role="alert" className="px-3 pb-2 text-xs text-red-400">
