@@ -149,4 +149,22 @@ describe("alert email outbox (R-ALERT-03)", () => {
     expect(rows.map((r) => [r.status, r.createdAt])).toEqual([["delivered", NOW - 1000], ["delivered", NOW - 3_600_000]]);
     expect(sends).toHaveLength(1);
   });
+
+  test("a delayed original run racing its recovery run sends once and counts one attempt", async () => {
+    const t = setup();
+    configure();
+    resend(503);
+    const id = await t.run((ctx) => ctx.db.insert("alertEmails", {
+      subject: "s", text: "t", status: "pending", attempts: 0, nextAttemptAt: NOW - 3_600_000, lastError: null, createdAt: NOW - 3_600_000, finishedAt: null,
+    }));
+    await t.mutation(internal.alerts.check, {}); // the cron sees a stuck row and schedules a recovery run
+    vi.runOnlyPendingTimers();
+    await Promise.all([t.action(internal.alerts.deliver, { id }), t.finishInProgressScheduledFunctions()]); // the original run arrives late
+    await t.action(internal.alerts.deliver, { id }); // and once more, before the retry is due
+    expect(sends).toHaveLength(1);
+    const row = (await t.run((ctx) => ctx.db.get(id)))!;
+    expect(row).toMatchObject({ status: "pending", attempts: 1, nextAttemptAt: NOW + retryDelayMs(1) });
+    const jobs = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+    expect(jobs.filter((j) => j.state.kind === "pending")).toHaveLength(1);
+  });
 });

@@ -139,6 +139,15 @@ describe("activity feed content", () => {
     for (const bad of ["PRIVATE", "Secret Dept", "Private Department", "FACE", "consent", "reason", "details", "late punch", "employeeId"]) expect(text).not.toContain(bad);
   });
 
+  test("an unchanged worker save writes no feed item and does not move the roster", async () => {
+    const { t, actor, workerId } = await world();
+    const seq = async () => (await t.run((ctx) => ctx.db.get(workerId)))!.rosterSequence;
+    const before = await seq();
+    await actor.as.mutation(api.workers.update, { workerId, name: " Sample Worker ", department: "Private Department", employeeId: null });
+    expect(await seq()).toBe(before);
+    expect((await feed(t)).items).toEqual([]);
+  });
+
   test("100 items at most, hasMore, 30-day window, nothing from the future", async () => {
     const { t, actor, workerId } = await world();
     const ids: string[] = [];

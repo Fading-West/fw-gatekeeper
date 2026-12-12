@@ -393,6 +393,21 @@ describe("enroll (CONTRACT 6.6, R-PIN-02/04)", () => {
     ]);
   });
 
+  test("a biometric purge cancels pending kiosk enrollments; after reactivation the old one still cannot be approved", async () => {
+    const { t, post, workerId, body, admin, pendingRow } = await enrollSetup(unit(3));
+    const pendingId = (await post("/enroll", body())).body.pendingId as Id<"pendingEnrollments">;
+    await admin.as.mutation(api.workers.purgeBiometrics, { workerId, reason: "Asked for deletion" });
+    expect(await pendingRow(pendingId)).toMatchObject({ status: "rejected", template: null, decidedBy: admin.memberId });
+    expect(await admin.as.query(api.kioskEnrollments.list, {})).toEqual([]);
+    const audit = await t.run((ctx) => ctx.db.query("auditLog").collect());
+    expect(audit.find((a) => a.action === "kioskEnrollments.cancel")).toMatchObject({ actorMemberId: admin.memberId, targetId: pendingId });
+
+    await admin.as.mutation(api.workers.setActive, { workerId, active: true });
+    const other = await addMember(t, "admin");
+    await expectCode(other.as.mutation(api.kioskEnrollments.approve, { pendingId }), "INVALID_ARGUMENT");
+    expect((await t.run((ctx) => ctx.db.get(workerId)))!.template).toBeNull();
+  });
+
   test("expired enrollments cannot be approved and the cron discards them", async () => {
     const { t, post, body, admin, pendingRow } = await enrollSetup();
     const pendingId = (await post("/enroll", body())).body.pendingId as Id<"pendingEnrollments">;

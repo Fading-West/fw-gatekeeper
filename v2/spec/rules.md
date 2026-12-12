@@ -373,8 +373,10 @@ was made with. **No photos are stored anywhere** and nothing is ever sent to kio
 raises one shared counter in the same step. v1: `convex/rosterSequence.ts:16-30`.
 
 **R-BIO-04 Purge.** An admin can purge a worker's face data with a reason. The template is deleted,
-the worker is deactivated, and it is audited. The purge is "confirmed" only when every active kiosk
-has acknowledged a roster that includes it. v1: `convex/workers.ts:437-490`, `RETENTION.md`.
+the worker is deactivated, and it is audited. Kiosk enrollments for the worker that are still waiting
+for approval (R-PIN-04) are cancelled in the same step: their face scans are deleted, each cancellation
+is audited, and they can never be approved, even after the worker is reactivated. The purge is
+"confirmed" only when every active kiosk has acknowledged a roster that includes it. v1: `convex/workers.ts:437-490`, `RETENTION.md`.
 
 **R-BIO-05 Model versions never mix.** A template made with a different model version is never used
 for matching; that worker shows "needs re-enrollment". v1: `pi-kiosk/embeddings.py:5`.

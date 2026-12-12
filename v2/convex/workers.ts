@@ -157,6 +157,8 @@ export const update = mutation({
       name: a.name === undefined ? w.name : requireText(a.name, "Name"),
       employeeId, department: a.department === undefined ? w.department : a.department.trim(),
     };
+    // An unchanged save writes nothing: no roster bump, no audit, no feed item (v1 convex/workers.ts:397-403).
+    if (next.name === w.name && next.employeeId === w.employeeId && next.department === w.department) return null;
     // R-AUTH-01 (v1 convex/workers.ts:336-342): only an admin changes identity or department; an unchanged value is fine.
     if (actor.role !== "admin" && (next.name !== w.name || next.employeeId !== w.employeeId || next.department !== w.department)) {
       fail("FORBIDDEN", "Only an admin can change a worker's name, employee ID or department.");
@@ -210,6 +212,15 @@ export const purgeBiometrics = mutation({
     });
     if (w.active) await recomputeWorkerForward(ctx, w._id);
     await audit(ctx, { actor: memberActor(actor), action: "workers.purgeBiometrics", targetTable: "workers", targetId: w._id, reason });
+    // R-BIO-04: kiosk re-enrollments waiting for approval hold face scans too; discard them so none can be approved later.
+    const pending = await ctx.db.query("pendingEnrollments").withIndex("by_status_expires", (q) => q.eq("status", "pending")).collect();
+    for (const p of pending.filter((p) => p.workerId === w._id)) {
+      await ctx.db.patch(p._id, { status: "rejected", template: null, decidedAt: now, decidedBy: actor._id });
+      await audit(ctx, {
+        actor: memberActor(actor), action: "kioskEnrollments.cancel", targetTable: "pendingEnrollments", targetId: p._id,
+        details: { kioskId: p.kioskId, supervisorId: p.supervisorId, workerId: p.workerId, purge: true },
+      });
+    }
     return { purgedAt: now };
   },
 });

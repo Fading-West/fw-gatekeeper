@@ -206,7 +206,8 @@ A purged worker can be re-enrolled only after `setActive(true)`.
 (`joinedAt` = approval time; employee ID checked again), then the template is stored exactly as
 `saveTemplate` does but with `via:"kiosk"`, `consentAt`/`consentBy` from the kiosk, and the kiosk id;
 the roster counter moves. Approve, reject and the hourly expiry (`enrollment.kioskApprovalDays`)
-each clear the pending row's `template` and audit (`kioskEnrollments.*`).
+each clear the pending row's `template` and audit (`kioskEnrollments.*`); `purgeBiometrics` sets the
+worker's pending rows to `rejected` the same way (audit `kioskEnrollments.cancel`, R-BIO-04).
 
 ### 5.5 Kiosks and records
 

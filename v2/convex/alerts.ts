@@ -4,7 +4,7 @@ import { C } from "../domain/constants";
 import { alertConditions, type AlertCondition } from "../domain/kiosk";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { internalAction, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
+import { internalAction, internalMutation, type MutationCtx } from "./_generated/server";
 
 const TEXT: Record<AlertCondition, string> = {
   offline: "is offline", never_synced: "has never connected", device_fault: "cannot scan faces", stale: "has not checked in recently",
@@ -16,6 +16,8 @@ export const MAX_ATTEMPTS = 8;
 const RETRY_BASE_MS = 60_000;
 const RETRY_MAX_MS = 3_600_000;
 const SEND_TIMEOUT_MS = 10_000;
+/** A claimed attempt keeps its row not due this long, so an overlapping run cannot send it again (well over SEND_TIMEOUT_MS). */
+const CLAIM_MS = 60_000;
 /** A pending row this far past its due time lost its scheduled run (e.g. the action crashed); the cron reschedules it. */
 const STUCK_MS = 5 * 60_000;
 /** Delivered and failed rows are deleted after this long, a bounded batch per cron run. */
@@ -92,23 +94,33 @@ async function tendOutbox(ctx: MutationCtx, now: number) {
   }
 }
 
-export const pendingEmail = internalQuery({
+/**
+ * Claim the due attempt: only a pending row whose next attempt is due may be claimed. The claim counts the attempt
+ * (its number is the new `attempts`) and holds the row for CLAIM_MS; a claim that never reports is due again after
+ * that and the cron recovers it once it is STUCK_MS late.
+ */
+export const claim = internalMutation({
   args: { id: v.id("alertEmails") },
   handler: async (ctx, { id }) => {
     const e = await ctx.db.get(id);
-    return e?.status === "pending" ? e : null;
+    const now = Date.now();
+    if (e?.status !== "pending" || e.nextAttemptAt > now) return null;
+    const attempt = e.attempts + 1;
+    await ctx.db.patch(id, { attempts: attempt, nextAttemptAt: now + CLAIM_MS });
+    return { subject: e.subject, text: e.text, attempt };
   },
 });
 
 export const deliver = internalAction({
   args: { id: v.id("alertEmails") },
   handler: async (ctx, { id }) => {
-    const e = await ctx.runQuery(internal.alerts.pendingEmail, { id });
+    const e = await ctx.runMutation(internal.alerts.claim, { id });
     if (!e) return null;
+    const attempt = e.attempt;
     const config = emailConfig();
     if (!config) {
       console.log(`[alerts] email not configured; would send:\n${e.text}`);
-      await ctx.runMutation(internal.alerts.recordAttempt, { id, outcome: "failed", error: "email not configured" });
+      await ctx.runMutation(internal.alerts.recordAttempt, { id, attempt, outcome: "failed", error: "email not configured" });
       return null;
     }
     let outcome: "delivered" | "retry" | "failed";
@@ -128,24 +140,25 @@ export const deliver = internalAction({
       error = `network error: ${String(err)}`;
       outcome = "retry";
     }
-    await ctx.runMutation(internal.alerts.recordAttempt, { id, outcome, error });
+    await ctx.runMutation(internal.alerts.recordAttempt, { id, attempt, outcome, error });
     return null;
   },
 });
 
 export const recordAttempt = internalMutation({
-  args: { id: v.id("alertEmails"), outcome: v.union(v.literal("delivered"), v.literal("retry"), v.literal("failed")), error: v.union(v.string(), v.null()) },
-  handler: async (ctx, { id, outcome, error }) => {
+  args: { id: v.id("alertEmails"), attempt: v.number(), outcome: v.union(v.literal("delivered"), v.literal("retry"), v.literal("failed")), error: v.union(v.string(), v.null()) },
+  handler: async (ctx, { id, attempt, outcome, error }) => {
     const e = await ctx.db.get(id);
     if (!e || e.status === "delivered") return null;
     const now = Date.now();
-    const attempts = e.attempts + 1;
-    // Delivered wins even over a row already given up on (a duplicate run raced it).
+    // Delivered wins even over a later claim or a row already given up on: the email went out.
     if (outcome === "delivered") {
-      await ctx.db.patch(id, { status: "delivered", attempts, lastError: null, finishedAt: now });
+      await ctx.db.patch(id, { status: "delivered", lastError: null, finishedAt: now });
       return null;
     }
-    if (e.status !== "pending") return null;
+    // Any other result counts only for the current claim; a stale run must not reschedule or fail the row.
+    if (e.status !== "pending" || e.attempts !== attempt) return null;
+    const attempts = attempt;
     if (outcome === "retry" && attempts < MAX_ATTEMPTS) {
       const delay = retryDelayMs(attempts);
       await ctx.db.patch(id, { attempts, lastError: error, nextAttemptAt: now + delay });
