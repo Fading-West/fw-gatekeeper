@@ -223,13 +223,13 @@ export const appGuides: AppGuide[] = [
     ],
     stepsByRole: {
       enrollment: [
-        'Review the active schedules and select the relevant department.',
+        'Review the active schedules and find the ones for the relevant department; a schedule with no department badge is the fallback for departments without their own schedule that day.',
         'Confirm the scheduled days, start time, end time, and department.',
         'Document any missing, overlapping, or incorrect coverage.',
         'Ask an administrator to make the change, then verify it in Briefing.',
       ],
       viewer: [
-        'Review the active schedules and select the relevant department.',
+        'Review the active schedules and find the ones for the relevant department; a schedule with no department badge is the fallback for departments without their own schedule that day.',
         'Confirm the scheduled days, start time, end time, and department.',
         'Document any missing, overlapping, or incorrect coverage.',
         'Ask an administrator to make the change, then verify it in Briefing.',
