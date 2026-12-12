@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { C } from "../domain/constants";
 import { alertConditions, type AlertCondition } from "../domain/kiosk";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, type MutationCtx } from "./_generated/server";
 
 const TEXT: Record<AlertCondition, string> = {
@@ -94,10 +94,16 @@ async function tendOutbox(ctx: MutationCtx, now: number) {
   }
 }
 
+/** Give up on a row: mark it failed and log the alert text, so it is not lost (R-ALERT-03). */
+async function giveUp(ctx: MutationCtx, e: Doc<"alertEmails">, attempts: number, error: string | null, now: number) {
+  await ctx.db.patch(e._id, { status: "failed", attempts, lastError: error, finishedAt: now });
+  console.error(`[alerts] email not delivered after ${attempts} attempt(s) (${error}):\n${e.text}`);
+}
+
 /**
  * Claim the due attempt: only a pending row whose next attempt is due may be claimed. The claim counts the attempt
  * (its number is the new `attempts`) and holds the row for CLAIM_MS; a claim that never reports is due again after
- * that and the cron recovers it once it is STUCK_MS late.
+ * that and the cron recovers it once it is STUCK_MS late. A row whose last allowed attempt never reported is given up.
  */
 export const claim = internalMutation({
   args: { id: v.id("alertEmails") },
@@ -105,6 +111,10 @@ export const claim = internalMutation({
     const e = await ctx.db.get(id);
     const now = Date.now();
     if (e?.status !== "pending" || e.nextAttemptAt > now) return null;
+    if (e.attempts >= MAX_ATTEMPTS) {
+      await giveUp(ctx, e, e.attempts, `attempt ${e.attempts} did not finish`, now);
+      return null;
+    }
     const attempt = e.attempts + 1;
     await ctx.db.patch(id, { attempts: attempt, nextAttemptAt: now + CLAIM_MS });
     return { subject: e.subject, text: e.text, attempt };
@@ -165,8 +175,7 @@ export const recordAttempt = internalMutation({
       await ctx.scheduler.runAfter(delay, internal.alerts.deliver, { id });
       return null;
     }
-    await ctx.db.patch(id, { status: "failed", attempts, lastError: error, finishedAt: now });
-    console.error(`[alerts] email not delivered after ${attempts} attempt(s) (${error}):\n${e.text}`);
+    await giveUp(ctx, e, attempts, error, now);
     return null;
   },
 });

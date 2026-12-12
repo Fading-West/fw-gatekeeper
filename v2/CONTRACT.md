@@ -658,10 +658,11 @@ actor = the `--actor-email` member; original actor kept in `reason` suffix `[v1 
 Not imported: photos, templates, exception reviews, closeouts, recognition attempts, audit log
 (v1 stays as a read-only archive). Matched via `legacyId`. Each batch recomputes D-1..D+1 of every
 (worker, D) whose punches or corrections it changed, in the same transaction. Ends with a JSON report:
-counts, every change, skipped rows with reasons, v2-only rows, and an export preflight. The preflight
-covers unsupported schedules with affected active workers, punch pairs that cross midnight (paired by
-the engine's `pairPunches`), duplicate employee IDs, unknown kiosks and event types, and the time
-zone. Tested only on `spec/fixtures/v1-export/` (synthetic names; never real data).
+counts, every change, skipped rows (not imported) and warnings (imported or kept) with reasons,
+v2-only rows, and an export preflight. The preflight covers unsupported schedules with affected active
+workers, punch pairs that cross midnight (paired by the engine's `pairPunches`), punches of one worker
+at the same instant (ambiguous order; no overnight pair is reported across them), duplicate employee
+IDs, unknown kiosks and event types, and the time zone. Tested only on `spec/fixtures/v1-export/` (synthetic names; never real data).
 
 **First admin in production** (`members:createFirstAdmin {email, name, temporaryPassword}`):
 an internal action, refused once any member exists. The admin must change the password at first sign-in.

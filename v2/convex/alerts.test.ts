@@ -107,6 +107,25 @@ describe("alert email outbox (R-ALERT-03)", () => {
     expect(errors).toHaveBeenCalledTimes(1);
   });
 
+  test("a last attempt that crashed before reporting is not retried: the cron recovery fails the row and logs the alert", async () => {
+    const t = setup();
+    configure();
+    resend(500);
+    // Attempt MAX_ATTEMPTS was claimed, then its run crashed before recordAttempt; the claim hold ran out long ago.
+    const id = await t.run((ctx) => ctx.db.insert("alertEmails", {
+      subject: "s", text: "Problem: Gate has never connected.", status: "pending", attempts: MAX_ATTEMPTS, nextAttemptAt: NOW - 3_600_000,
+      lastError: "Resend responded 500", createdAt: NOW - 7_200_000, finishedAt: null,
+    }));
+    await t.mutation(internal.alerts.check, {}); // the cron sees a stuck row and schedules a recovery run
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(sends).toHaveLength(0);
+    expect(await t.run((ctx) => ctx.db.get(id))).toMatchObject({
+      status: "failed", attempts: MAX_ATTEMPTS, lastError: `attempt ${MAX_ATTEMPTS} did not finish`, finishedAt: NOW,
+    });
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(String(errors.mock.calls[0][0])).toContain("Problem: Gate has never connected.");
+  });
+
   test("not configured: logs the alert, sends nothing, stores no rows", async () => {
     const t = setup();
     vi.stubEnv("RESEND_API_KEY", "");

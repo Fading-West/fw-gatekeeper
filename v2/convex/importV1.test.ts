@@ -78,20 +78,24 @@ describe("v1 importer", () => {
     const { t, call } = await fresh();
     const report = await runImport({ dir: DIR, actorEmail: ADMIN, call });
     expect(report.counts).toEqual({
-      workers: { rows: 4, created: 4, updated: 0, unchanged: 0, skipped: 2 },
-      schedules: { rows: 2, created: 2, updated: 0, unchanged: 0, skipped: 1 },
-      kiosks: { rows: 3, created: 2, updated: 0, unchanged: 0, skipped: 1 },
-      attendance: { rows: 9, created: 7, updated: 0, unchanged: 0, skipped: 2 },
-      corrections: { rows: 3, created: 3, updated: 0, unchanged: 0, skipped: 0 },
+      workers: { rows: 4, created: 4, updated: 0, unchanged: 0, skipped: 0, warnings: 2 },
+      schedules: { rows: 2, created: 2, updated: 0, unchanged: 0, skipped: 0, warnings: 1 },
+      kiosks: { rows: 3, created: 2, updated: 0, unchanged: 0, skipped: 1, warnings: 0 },
+      attendance: { rows: 9, created: 7, updated: 0, unchanged: 0, skipped: 2, warnings: 0 },
+      corrections: { rows: 3, created: 3, updated: 0, unchanged: 0, skipped: 0, warnings: 0 },
     });
-    expect(report.skipped).toEqual(expect.arrayContaining([
+    // The cutover reconciliation (docs/CUTOVER.md gate 7): warnings are rows already counted as imported.
+    for (const c of Object.values(report.counts)) expect(c.created + c.updated + c.unchanged + c.skipped).toBe(c.rows);
+    expect(report.skipped).toEqual([
+      { table: "kiosks", id: "k_odd", reason: "unknown kiosk type turnstile" },
       { table: "attendance", id: "a4", reason: expect.stringContaining("daylight saving gap") },
       { table: "attendance", id: "a6", reason: "unknown worker w_ghost" },
-      { table: "kiosks", id: "k_odd", reason: "unknown kiosk type turnstile" },
+    ]);
+    expect(report.warnings).toEqual([
       { table: "workers", id: "w_ana", reason: "employee ID E100 already used by worker w_dee in v1; imported without an employee ID" },
       { table: "workers", id: "w_dee", reason: "employee ID E100 already used by worker w_ana in v1; imported without an employee ID" },
       { table: "schedules", id: "s_night", reason: expect.stringContaining("not a same-day schedule") },
-    ]));
+    ]);
     expect(report.changes.filter((c) => c.action === "created")).toHaveLength(18);
     expect(report.recomputed).toBeGreaterThan(0);
 
@@ -126,7 +130,7 @@ describe("v1 importer", () => {
     const before = await snapshot(t);
     const again = await runImport({ dir: DIR, actorEmail: ADMIN, call });
     expect(Object.values(again.counts).map((c) => [c.created, c.updated])).toEqual([[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]);
-    expect(again.counts.attendance).toEqual({ rows: 9, created: 0, updated: 0, unchanged: 7, skipped: 2 });
+    expect(again.counts.attendance).toEqual({ rows: 9, created: 0, updated: 0, unchanged: 7, skipped: 2, warnings: 0 });
     expect(again.changes).toEqual([]);
     expect(await snapshot(t)).toEqual(before);
   });
@@ -178,12 +182,13 @@ describe("v1 importer", () => {
     const report = await runImport({ dir, actorEmail: ADMIN, call });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     expect(report.counts).toEqual({
-      workers: { rows: 5, created: 1, updated: 3, unchanged: 1, skipped: 2 },
-      schedules: { rows: 2, created: 0, updated: 1, unchanged: 1, skipped: 1 },
-      kiosks: { rows: 3, created: 0, updated: 0, unchanged: 2, skipped: 1 },
-      attendance: { rows: 12, created: 2, updated: 0, unchanged: 7, skipped: 3 },
-      corrections: { rows: 4, created: 1, updated: 1, unchanged: 2, skipped: 0 },
+      workers: { rows: 5, created: 1, updated: 3, unchanged: 1, skipped: 0, warnings: 2 },
+      schedules: { rows: 2, created: 0, updated: 1, unchanged: 1, skipped: 0, warnings: 1 },
+      kiosks: { rows: 3, created: 0, updated: 0, unchanged: 2, skipped: 1, warnings: 0 },
+      attendance: { rows: 12, created: 2, updated: 0, unchanged: 7, skipped: 3, warnings: 0 },
+      corrections: { rows: 4, created: 1, updated: 1, unchanged: 2, skipped: 0, warnings: 0 },
     });
+    for (const c of Object.values(report.counts)) expect(c.created + c.updated + c.unchanged + c.skipped).toBe(c.rows);
     const updated = Object.fromEntries(report.changes.filter((c) => c.action === "updated").map((c) => [`${c.table}:${c.id}`, c.fields]));
     expect(updated).toEqual({
       "workers:w_ana": { name: { from: "Ana Testa", to: "Ana Testa-Renamed" }, department: { from: "Framing", to: "Paint" } },
@@ -278,20 +283,20 @@ describe("v1 importer", () => {
         { table: "workers", id: "w_ana", action: "updated", fields: { employeeId: { from: "1", to: "2" } } },
         { table: "workers", id: "w_ben", action: "updated", fields: { employeeId: { from: "2", to: "3" } } },
       ]));
-      expect(transfer.report.counts.workers).toMatchObject({ updated: 2, unchanged: 2, skipped: 1 });
-      expect(transfer.report.skipped.filter((s) => s.table === "workers"))
+      expect(transfer.report.counts.workers).toMatchObject({ updated: 2, unchanged: 2, skipped: 0, warnings: 1 });
+      expect(transfer.report.warnings.filter((s) => s.table === "workers"))
         .toEqual([{ table: "workers", id: "w_cy", reason: "employee ID 9 already used by a v2-only worker; imported without an employee ID" }]);
       expect(swap.ids).toEqual({ w_ana: "3", w_ben: "2", w_cy: null, w_dee: "7", "Vee Only": "9" });
       expect(swap.report.changes.filter((c) => c.table === "workers")).toEqual(expect.arrayContaining([
         { table: "workers", id: "w_ana", action: "updated", fields: { employeeId: { from: "2", to: "3" } } },
         { table: "workers", id: "w_ben", action: "updated", fields: { employeeId: { from: "3", to: "2" } } },
       ]));
-      expect(swap.report.counts.workers).toMatchObject({ updated: 2, skipped: 0 });
+      expect(swap.report.counts.workers).toMatchObject({ updated: 2, skipped: 0, warnings: 0 });
       expect(again.ids).toEqual(swap.ids);
       expect(again.report.changes).toEqual([]);
       expect(taken.ids).toEqual(swap.ids);
       expect(taken.report.changes).toEqual([]);
-      expect(taken.report.skipped.filter((s) => s.table === "workers"))
+      expect(taken.report.warnings.filter((s) => s.table === "workers"))
         .toEqual([{ table: "workers", id: "w_dee", reason: "employee ID 2 already used by worker w_ben; kept 7" }]);
     }
     const sorted = (steps: typeof forward) => steps.map((s) => [...s.report.changes].sort((a, b) => a.id.localeCompare(b.id)));
@@ -335,6 +340,47 @@ describe("v1 importer", () => {
     expect(report.v2Only.corrections).toHaveLength(2);
   });
 
+  test("each batch stays well under Convex's 4,096 index ranges per transaction, dry run and real run alike", async () => {
+    // convex-test enforces the limit itself; half of it leaves margin. Worst shapes: a void for each of N workers
+    // (a dry run replays each worker and punch first), and new punches right after every worker changed department
+    // (a dry run replays each worker's department change, which recomputes that worker forward).
+    const N = 150;
+    const workers = (department: string) => Array.from({ length: N }, (_, i) =>
+      ({ _id: `wx${i}`, _creationTime: 1790000000000, name: `Worker ${i}`, employeeId: `X${i}`, department, active: true }));
+    const punches = Array.from({ length: N }, (_, i) => punch(`ax${i}`, `wx${i}`, "clock_in", "2026-12-01T07:00:00"));
+    const voids = Array.from({ length: N }, (_, i) => ({
+      _id: `cx${i}`, _creationTime: 1796000000000, date: "2026-12-01", workerId: `wx${i}`, action: "void_event", originalAttendanceId: `ax${i}`,
+      reason: "double scan", actorUserId: "u1", createdAt: "2026-12-02T15:00:00.000Z",
+    }));
+    const exportOf = (department: string, attendance: Tables[string], corrections: Tables[string]) => editedExport((x) => {
+      x.workers = workers(department);
+      x.attendance = attendance;
+      x.attendanceCorrections = corrections;
+      x.attendanceCorrectionReversals = [];
+    });
+    const limited = async () => {
+      const t = setup({ transactionLimits: { databaseQueries: 2048 } });
+      await addMember(t, "admin", { email: ADMIN });
+      return callFor(t);
+    };
+    const shapes = [
+      { before: null, after: exportOf("Framing", punches, voids) },
+      { before: exportOf("Framing", [], []), after: exportOf("Paint", punches, []) },
+    ];
+    for (const { before, after } of shapes) {
+      const reports = [];
+      for (const dryRun of [true, false]) {
+        const call = await limited();
+        if (before) await runImport({ dir: before, actorEmail: ADMIN, call });
+        reports.push(await runImport({ dir: after, actorEmail: ADMIN, dryRun, call }));
+      }
+      const [dry, real] = reports;
+      expect(real.counts.attendance.created).toBe(N);
+      expect(dry.counts).toEqual(real.counts);
+      expect(dry.recomputed).toBe(real.recomputed);
+    }
+  }, 120_000);
+
   test("preflight overnight pairs use the engine's pairing: first clock-in of a group, 16-hour maximum", () => {
     const dir = editedExport((x) => x.attendance.push(
       punch("a40", "w_ben", "clock_in", "2026-12-02T20:00:00"),
@@ -349,6 +395,22 @@ describe("v1 importer", () => {
     }]);
   });
 
+  test("preflight reports punches at the same instant as an ambiguous tie, never as a confident overnight pair", () => {
+    // By v1 ids the 06:00 out sorts first and closes the 22:00 in (8 hours). v2 orders the same instant by its own
+    // generated ids, so it may put the 06:00 in first, which leaves the 22:00 in unclosed (R-PAIR-03) and withholds.
+    const dir = editedExport((x) => x.attendance.push(
+      punch("a50", "w_ben", "clock_in", "2026-12-02T22:00:00"),
+      punch("a51", "w_ben", "clock_out", "2026-12-03T06:00:00"),
+      punch("a52", "w_ben", "clock_in", "2026-12-03T06:00:00"),
+    ));
+    const p = preflight(dir, "America/Chicago");
+    expect(p.overnightPairs).toEqual([]);
+    expect(p.timestampTies).toEqual([{
+      workerId: "w_ben", name: "Ben Sample", at: "2026-12-03 06:00", date: "2026-12-03",
+      punches: [{ id: "a51", type: "out" }, { id: "a52", type: "in" }],
+    }]);
+  });
+
   test("a dry run runs the backend checks, reports what a real run would do, and writes nothing", async () => {
     const { t, call } = await fresh();
     const empty = await snapshot(t);
@@ -358,6 +420,7 @@ describe("v1 importer", () => {
     const real = await runImport({ dir: DIR, actorEmail: ADMIN, call });
     expect(dry.counts).toEqual(real.counts); // attendance and corrections found their workers and punches via context
     expect(dry.skipped).toEqual(real.skipped);
+    expect(dry.warnings).toEqual(real.warnings);
     expect(dry.changes).toEqual(real.changes);
     expect(dry.recomputed).toBe(real.recomputed);
 

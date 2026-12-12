@@ -1,7 +1,8 @@
-// v1 import and re-import (CONTRACT 10, docs/CUTOVER.md). Internal functions called in batches of <= 100 by
+// v1 import and re-import (CONTRACT 10, docs/CUTOVER.md). Internal functions called in batches of <= 25 rows by
 // scripts/import-v1.ts. Matched to earlier imports via legacyId; v1 is authoritative for the fields it owns, so a
 // rerun updates changed workers and schedules, adds new punches and corrections, and never deletes v2-only data.
-// Each batch returns counts, every change, and skipped rows with reasons. Owner: builder A.
+// Each batch returns counts, every change, skipped rows (not imported) and warnings (rows imported or kept with a
+// note), each with a reason. Owner: builder A.
 import { ConvexError, v } from "convex/values";
 import { canonicalJson } from "../domain/digest";
 import { isSupportedSchedule } from "../domain/engine";
@@ -19,7 +20,8 @@ import { recomputeWorkerForward } from "./workers";
 type Skipped = { table: string; id: string; reason: string };
 type Change = { table: string; id: string; action: "created" | "updated"; fields?: Record<string, { from: any; to: any }> };
 type Result = {
-  created: number; updated: number; unchanged: number; skipped: Skipped[]; changes: Change[];
+  /** skipped: rows not imported. warnings: rows imported (or kept) but reported; they also count as created/updated/unchanged. */
+  created: number; updated: number; unchanged: number; skipped: Skipped[]; warnings: Skipped[]; changes: Change[];
   touched: Array<{ workerId: Id<"workers">; date: string }>;
 };
 /** `released`: legacyId -> the employee ID it gives up to another imported worker (see scripts/import-v1.ts). */
@@ -44,7 +46,7 @@ const batchArgs = {
   release: v.optional(v.record(v.string(), v.string())),
 };
 
-const emptyResult = (): Result => ({ created: 0, updated: 0, unchanged: 0, skipped: [], changes: [], touched: [] });
+const emptyResult = (): Result => ({ created: 0, updated: 0, unchanged: 0, skipped: [], warnings: [], changes: [], touched: [] });
 
 async function actor(ctx: MutationCtx, email: string) {
   const m = await ctx.db.query("members").withIndex("by_email", (q) => q.eq("email", email.trim().toLowerCase())).first();
@@ -117,7 +119,7 @@ const importWorker: Each = async (ctx, w, r, { released }) => {
     const holder = await ctx.db.query("workers").withIndex("by_employee_id", (q) => q.eq("employeeId", wanted)).first();
     if (holder && holder._id !== existing?._id) {
       employeeId = stored ? stored.employeeId : null;
-      r.skipped.push({ table: "workers", id: w._id, reason: `employee ID ${wanted} already used; ${stored ? `kept ${stored.employeeId ?? "none"}` : "imported without it"}` });
+      r.warnings.push({ table: "workers", id: w._id, reason: `employee ID ${wanted} already used; ${stored ? `kept ${stored.employeeId ?? "none"}` : "imported without it"}` });
     }
   }
   const updatedAt = Date.parse(w.updatedAt ?? "");
@@ -148,8 +150,8 @@ const importSchedule: Each = async (ctx, s, r) => {
   const days = parseV1Days(s.days);
   const times = { start: String(s.startTime ?? ""), end: String(s.endTime ?? "") };
   const supported = isSupportedSchedule(times);
-  if (!days.length) r.skipped.push({ table: "schedules", id: s._id, reason: "no valid days; imported without days" });
-  if (!supported) r.skipped.push({ table: "schedules", id: s._id, reason: `${times.start}-${times.end} is not a same-day schedule; imported with a warning` });
+  if (!days.length) r.warnings.push({ table: "schedules", id: s._id, reason: "no valid days; imported without days" });
+  if (!supported) r.warnings.push({ table: "schedules", id: s._id, reason: `${times.start}-${times.end} is not a same-day schedule; imported with a warning` });
   const next = {
     name: String(s.name ?? "").trim() || "Schedule", days, ...times, department: String(s.department ?? "").trim() || null,
     active: s.active === true, supported,
@@ -182,6 +184,7 @@ const importKiosk: Each = async (ctx, k, r) => {
 /** Rows carry kioskId already resolved to a v1 kiosk _id by the script (v1 accepted names and device ids too). */
 const importAttendance: Each = async (ctx, a, r, { tz }) => {
   const skip = (reason: string) => r.skipped.push({ table: "attendance", id: a._id, reason });
+  const warn = (reason: string) => r.warnings.push({ table: "attendance", id: a._id, reason });
   const worker = await byLegacy(ctx, "workers", a.workerId);
   const type = a.eventType === "clock_in" ? "in" : a.eventType === "clock_out" ? "out" : null;
   const t = parseV1Timestamp(a.timestamp, tz);
@@ -189,7 +192,7 @@ const importAttendance: Each = async (ctx, a, r, { tz }) => {
   if (existing) {
     // v2 punches are immutable: a v1 row edited after import is reported, not applied.
     if (worker?._id !== existing.workerId || type !== existing.type || !t.ok || t.ms !== existing.occurredAt) {
-      skip("changed in v1 after it was imported; v2 punches are immutable, so the imported punch is kept");
+      warn("changed in v1 after it was imported; v2 punches are immutable, so the imported punch is kept");
     }
     r.unchanged++;
     return;
@@ -224,6 +227,7 @@ function reversalOf(c: any, me: Doc<"members">) {
 /** Rows are v1 attendanceCorrections, each with an optional inline `reversal` (from attendanceCorrectionReversals). */
 const importCorrection: Each = async (ctx, c, r, { tz, me }) => {
   const skip = (reason: string) => r.skipped.push({ table: "attendanceCorrections", id: c._id, reason });
+  const warn = (reason: string) => r.warnings.push({ table: "attendanceCorrections", id: c._id, reason });
   const existing = await byLegacy(ctx, "corrections", c._id);
   if (existing) {
     const reversal = reversalOf(c, me);
@@ -235,7 +239,7 @@ const importCorrection: Each = async (ctx, c, r, { tz, me }) => {
       r.touched.push({ workerId: existing.workerId, date: existing.factoryDate });
       return;
     }
-    if (!reversal && existing.reversal) skip("reversed in v2 but not in v1; the v2 reversal is kept");
+    if (!reversal && existing.reversal) warn("reversed in v2 but not in v1; the v2 reversal is kept");
     r.unchanged++;
     return;
   }
@@ -259,7 +263,7 @@ const importCorrection: Each = async (ctx, c, r, { tz, me }) => {
     if (!t.ok) { skip(t.reason); return; }
     occurredAt = t.ms;
     factoryDate = factoryDateOf(t.ms, tz);
-    if (isFactoryDate(String(c.date)) && c.date !== factoryDate) skip(`time falls on ${factoryDate}, not ${c.date}; imported on ${factoryDate}`);
+    if (isFactoryDate(String(c.date)) && c.date !== factoryDate) warn(`time falls on ${factoryDate}, not ${c.date}; imported on ${factoryDate}`);
   }
   const createdAt = Date.parse(c.createdAt ?? "");
   await ctx.db.insert("corrections", {
@@ -298,7 +302,7 @@ function batch(of: Table) {
       if (r.created || r.updated) {
         await audit(ctx, {
           actor: { kind: "member", id: me._id }, action: `importV1.${of}`, targetTable: AUDIT_TABLE[of], targetId: "batch",
-          details: { created: r.created, updated: r.updated, unchanged: r.unchanged, skipped: r.skipped.length },
+          details: { created: r.created, updated: r.updated, unchanged: r.unchanged, skipped: r.skipped.length, warnings: r.warnings.length },
         });
       }
       if (dryRun) {

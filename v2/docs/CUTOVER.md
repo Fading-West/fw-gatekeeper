@@ -111,6 +111,9 @@ and (if the feed is in use) the Command Center accepts staging's feed.
      split it into same-day schedules in v1 now, or accept the exceptions.
    - **Punch pairs that cross midnight.** These are real night work, paired exactly as the v2 engine
      pairs them (R-PAIR-*), but without a schedule. Make sure they are expected.
+   - **Punches of one worker at the same time.** v2 may order them differently from v1, so their
+     pairing is not certain, and an overnight pair that spans them is listed here, not above. Check
+     each one by hand, and fix it in v1 if needed.
    - **Duplicate employee IDs.** Fix them in v1. Otherwise each worker claiming the same ID keeps the
      ID it already has in v2 (none on a first import), and the report lists them.
    - **Unknown kiosks and event types.** Rows that will import without a kiosk, or not at all.
@@ -201,8 +204,12 @@ worker is either enrolled or on the manual fallback list.
 4. **Confirm nothing more is arriving.** The v1 attendance count is unchanged over 10 minutes.
 5. **Freeze.** Announce it. From now on, no corrections or worker edits in v1.
 6. **Final export** of v1, then a final re-import into production: dry run, then real.
-   - Reconcile counts: for each table, the report's rows equal created + updated + unchanged +
-     skipped, and the attendance rows equal v1's attendance count. Explain every skipped row.
+   - Reconcile counts: for each table, the report's `rows` equal created + updated + unchanged +
+     skipped, and the attendance rows equal v1's attendance count. `skipped` counts only rows that were
+     not imported. `warnings` (for example a worker imported without its employee ID) are rows already
+     counted as created, updated or unchanged, so never add them again. For example, the synthetic
+     export's 4 workers reconcile as 4 created + 0 skipped = 4 rows, with 2 employee ID warnings.
+     Explain every skipped row and every warning.
    - Compare today and yesterday with `compare:hours`.
 7. **Enable v2 capture**, only now. Turn v1 kiosks off, but do not wipe them. Install or point v2
    kiosks at production with fresh credentials. Every kiosk shows online, and the roster is applied.
@@ -220,15 +227,31 @@ Check: every door works, and today's attendance in v2 is complete.
 Use this only if v2 cannot run the factory. Decide within the first payroll period. Until gate 9, keep
 v1 intact: its deployment, kiosks, env and accounts.
 
-1. **Drain v2.** Stop new v2 punches: put up a notice and cover or disconnect each v2 kiosk's camera,
-   but leave the kiosks online until every one shows an empty queue in Kiosks. Then turn them off.
+1. **Drain v2.** For each v2 kiosk, in this order:
+   1. **Stop capture first.** Put up a notice, cover or disconnect the camera, and make no supervisor
+      PIN punches. Note the time. Leave the kiosk powered and online.
+   2. **Wait for a heartbeat after the stop.** In Kiosks, the kiosk's last contact must be newer than
+      the stop time, and that heartbeat must show 0 scans waiting to upload. A heartbeat from before
+      the stop does not count, because scans taken after it may still be queued.
+   3. **Reconcile refused scans.** If Kiosks shows refused scans for the kiosk, the server rejected
+      them, so they are not in v2 and not in the importer report. List them on the kiosk:
+      ```sh
+      sudo python3 -c "import sqlite3; db = sqlite3.connect('/var/lib/fwg-kiosk/kiosk.db')
+      for row in db.execute(\"select key, code, payload from outbox_punches where status = 'quarantined'\"): print(row)"
+      ```
+      Decide each one with the owner: replay a genuine punch in v1 as an add correction in step 3, or
+      write down why it is dropped.
+   4. Only then turn the kiosk off.
 2. Turn the v1 kiosks back on. Point users back to the v1 dashboard.
 3. **Recover what v2 recorded.** Run the importer **dry run** against production with the final v1
    export from gate 7. Its report has, for each v2-only row, the worker's v1 id (`workerLegacyId`)
    and employee ID. Workers in `v2Only.workers` have no v1 id: add them in v1 first.
 
    Replay in v1 only the changes that are effective since cutover, each with the reason `v2 rollback`
-   so they can be traced:
+   so they can be traced. Order matters: first reverse in v1 the imported corrections that v2 reversed
+   (the last item below), because v1 refuses a new void of a punch while an earlier void of it is
+   still active. Then replay the voids, added punches and add corrections in time order, oldest first
+   (`occurredAt` for punches, `createdAt` for corrections).
    - **Added punches.** Each `v2Only.attendance` punch becomes an add clock-in or add clock-out
      correction at its `occurredAt`, unless an unreversed v2 void targets it (then skip it).
    - **Add corrections.** Each unreversed `add_in` or `add_out` in `v2Only.corrections` becomes the
@@ -236,8 +259,8 @@ v1 intact: its deployment, kiosks, env and accounts.
    - **Voids.** Each unreversed `void` becomes a v1 void of `targetPunch.legacyId` (the v1 attendance
      id). A void whose target has no `legacyId` targets a v2-only punch, which you are not replaying.
    - **Reversed corrections** (`reversed: true`) are skipped.
-   - **Imported corrections reversed in v2** appear in the report's skipped rows ("reversed in v2 but
-     not in v1"). Reverse them in v1.
+   - **Imported corrections reversed in v2** appear in the report's warnings ("reversed in v2 but not
+     in v1"). Reverse them in v1, before everything else above.
 4. Run v1's hours CSV for the v2 period, and check it against v2 Records → hours CSV for the same
    dates.
 5. Leave v2 production as it is, as a record of the attempt.

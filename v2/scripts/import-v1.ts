@@ -18,7 +18,13 @@ import { parseV1Days, parseV1Timestamp, V1_KIOSK_DIRECTION } from "../domain/v1"
 export type Call = (fn: string, args: Record<string, unknown>) => Promise<any>;
 type Row = Record<string, any>;
 
-const MAX_ROWS = 100;
+/**
+ * Rows per batch, the same for a dry run and a real run so their results agree. Bounded by the work a row causes,
+ * not its size: each row recomputes D-1..D+1 for its worker, and a dry run also replays its worker, kiosk and punch
+ * first (a department change recomputes that worker forward). Measured worst case is about 50 index ranges per row
+ * (a dry-run punch after a department change), so 25 rows use about 1,300 of Convex's 4,096 per transaction.
+ */
+const MAX_ROWS = 25;
 const MAX_BYTES = 90_000; // stays under the OS limit for one `npx convex run` argument
 const TABLES = ["workers", "schedules", "kiosks", "attendance", "corrections"] as const;
 type Table = (typeof TABLES)[number];
@@ -90,11 +96,10 @@ function dependencies(table: Table, data: Record<Table, Row[]>): (row: Row) => D
 const size = (x: unknown) => JSON.stringify(x).length;
 
 /**
- * Batches of <= 100 rows and <= MAX_BYTES (rows plus dry-run context). A dry run sends each small table
- * (workers, schedules, kiosks) in as few batches as fit, so checks across rows (employee ID collisions) still see each other.
+ * Batches of <= MAX_ROWS rows and <= MAX_BYTES (rows plus dry-run context). Employee ID collisions are planned
+ * across the whole export (planEmployeeIds), so worker batches do not need to see each other.
  */
 function* batches(table: Table, data: Record<Table, Row[]>, dryRun: boolean): Generator<{ rows: Row[]; context?: Record<string, Row[]> }> {
-  const maxRows = dryRun && (table === "workers" || table === "schedules" || table === "kiosks") ? Infinity : MAX_ROWS;
   const depsOf = dryRun ? dependencies(table, data) : () => [];
   let rows: Row[] = [];
   let context: Context = { workers: new Map(), kiosks: new Map(), attendance: new Map() };
@@ -105,7 +110,7 @@ function* batches(table: Table, data: Record<Table, Row[]>, dryRun: boolean): Ge
   for (const row of data[table]) {
     const deps = depsOf(row);
     const cost = () => size(row) + deps.filter(([k, d]) => !context[k].has(d._id)).reduce((n, [, d]) => n + size(d), 0);
-    if (rows.length && (rows.length >= maxRows || bytes + cost() > MAX_BYTES)) {
+    if (rows.length && (rows.length >= MAX_ROWS || bytes + cost() > MAX_BYTES)) {
       yield out();
       rows = [];
       context = { workers: new Map(), kiosks: new Map(), attendance: new Map() };
@@ -127,7 +132,8 @@ export interface EmployeeIdPlan {
   final: Map<string, string | null>;
   /** v1 worker id -> the ID it gives up to another imported worker; released before any ID is assigned. */
   release: Record<string, string>;
-  skipped: Array<{ table: string; id: string; reason: string }>;
+  /** Workers imported without their v1 ID (kept their v2 ID, or none): imported rows, so warnings, not skipped. */
+  warnings: Array<{ table: string; id: string; reason: string }>;
 }
 
 /**
@@ -167,15 +173,20 @@ export function planEmployeeIds(workers: Row[], holders: Array<{ legacyId: strin
   }
   const taken = claims();
   const release = Object.fromEntries([...old].filter(([w, id]) => final.get(w) !== id && taken.has(id)));
-  const skipped = [...reasons].sort(([a], [b]) => a.localeCompare(b)).map(([id, reason]) => ({
+  const warnings = [...reasons].sort(([a], [b]) => a.localeCompare(b)).map(([id, reason]) => ({
     table: "workers", id, reason: `${reason}; ${old.has(id) ? `kept ${old.get(id)}` : "imported without an employee ID"}`,
   }));
-  return { final, release, skipped };
+  return { final, release, warnings };
 }
 
 export interface Preflight {
   unsupportedSchedules: Array<{ id: string; name: string; days: string; start: string; end: string; department: string | null; active: boolean; activeWorkers: Array<{ id: string; name: string }> }>;
   overnightPairs: Array<{ workerId: string; name: string; inId: string; outId: string; inAt: string; outAt: string; inDate: string; outDate: string; hours: number }>;
+  /**
+   * Punches of one worker at the same instant. v2 orders them by its own generated ids, not v1's, so their pairing
+   * (and any overnight pair spanning them, which overnightPairs leaves out) is ambiguous: check these by hand.
+   */
+  timestampTies: Array<{ workerId: string; name: string; at: string; date: string; punches: Array<{ id: string; type: "in" | "out" }> }>;
   duplicateEmployeeIds: Array<{ employeeId: string; workers: Array<{ id: string; name: string; active: boolean }> }>;
   unknownKioskRefs: Array<{ ref: string; problem: "unknown" | "ambiguous"; rows: number; examples: string[] }>;
   unknownKioskTypes: Array<{ id: string; name: string; type: unknown }>;
@@ -252,9 +263,20 @@ export function preflight(dir: string, tz: string): Preflight {
     if (type && t.ok && !reversed.has(c._id)) add(`c:${c._id}`, c.workerId, type, t.ms, "correction");
   }
   const overnightPairs: Preflight["overnightPairs"] = [];
+  const timestampTies: Preflight["timestampTies"] = [];
   for (const workerId of [...effective.keys()].sort()) {
-    for (const { start, end } of pairPunches(effective.get(workerId)!.sort(comparePunches)).intervals) {
+    const punches = effective.get(workerId)!.sort(comparePunches);
+    const tied = [...new Set(punches.filter((p, i) => i > 0 && p.occurredAt === punches[i - 1].occurredAt).map((p) => p.occurredAt))];
+    for (const at of tied) {
+      const group = punches.filter((p) => p.occurredAt === at);
+      timestampTies.push({
+        workerId, name: nameOf.get(workerId) ?? "", at: `${group[0].factoryDate} ${wallTimeOf(at, tz)}`, date: group[0].factoryDate,
+        punches: group.map((p) => ({ id: p.ref.slice(2), type: p.type })),
+      });
+    }
+    for (const { start, end } of pairPunches(punches).intervals) {
       if (start.factoryDate === end.factoryDate) continue;
+      if (tied.some((at) => at >= start.occurredAt && at <= end.occurredAt)) continue; // ambiguous: in timestampTies
       overnightPairs.push({
         workerId, name: nameOf.get(workerId) ?? "", inId: start.ref.slice(2), outId: end.ref.slice(2),
         inAt: `${start.factoryDate} ${wallTimeOf(start.occurredAt, tz)}`, outAt: `${end.factoryDate} ${wallTimeOf(end.occurredAt, tz)}`,
@@ -264,7 +286,7 @@ export function preflight(dir: string, tz: string): Preflight {
   }
 
   return {
-    unsupportedSchedules, overnightPairs, duplicateEmployeeIds,
+    unsupportedSchedules, overnightPairs, timestampTies, duplicateEmployeeIds,
     unknownKioskRefs: [...refs.values()],
     unknownKioskTypes: kiosks.filter((k) => !V1_KIOSK_DIRECTION[String(k.type)]).map((k) => ({ id: k._id, name: String(k.name ?? ""), type: k.type ?? null })),
     unknownEventTypes: [...events.values()],
@@ -273,7 +295,8 @@ export function preflight(dir: string, tz: string): Preflight {
 
 // ------------------------------------------------------------------ import
 
-type Counts = { rows: number; created: number; updated: number; unchanged: number; skipped: number };
+/** rows = created + updated + unchanged + skipped. Warnings are rows already counted in created, updated or unchanged. */
+type Counts = { rows: number; created: number; updated: number; unchanged: number; skipped: number; warnings: number };
 type Change = { table: string; id: string; action: "created" | "updated"; fields?: Record<string, { from: unknown; to: unknown }> };
 
 export interface ImportReport {
@@ -283,7 +306,10 @@ export interface ImportReport {
   /** false: the time zone can still change, and must be set in Settings before the first real import (R-TZ-02). */
   timezoneLocked: boolean;
   counts: Record<Table, Counts>;
+  /** Rows not imported. */
   skipped: Array<{ table: string; id: string; reason: string }>;
+  /** Rows imported or kept, but with something to check (e.g. imported without their employee ID). */
+  warnings: Array<{ table: string; id: string; reason: string }>;
   changes: Change[];
   /** Worker-days recomputed, each in the same transaction as the evidence it depends on (dry run: that would be). */
   recomputed: number;
@@ -297,7 +323,7 @@ export async function runImport(opts: { dir: string; actorEmail: string; dryRun?
   const data = prepare(opts.dir);
   const { timezone, timezoneLocked } = await opts.call("importV1:status", {});
   const report: ImportReport = {
-    target: opts.target ?? "", dryRun, timezone, timezoneLocked, counts: {} as ImportReport["counts"], skipped: [], changes: [], recomputed: 0,
+    target: opts.target ?? "", dryRun, timezone, timezoneLocked, counts: {} as ImportReport["counts"], skipped: [], warnings: [], changes: [], recomputed: 0,
     preflight: preflight(opts.dir, timezone), v2Only: {} as ImportReport["v2Only"],
   };
   const touched = new Set<string>();
@@ -305,10 +331,10 @@ export async function runImport(opts: { dir: string; actorEmail: string; dryRun?
   data.workers = data.workers.map((w) => ({ ...w, employeeId: plan.final.get(w._id) ?? null }));
   const release = Object.keys(plan.release).length ? { release: plan.release } : {};
   for (const table of TABLES) {
-    const c = (report.counts[table] = { rows: data[table].length, created: 0, updated: 0, unchanged: 0, skipped: 0 });
+    const c = (report.counts[table] = { rows: data[table].length, created: 0, updated: 0, unchanged: 0, skipped: 0, warnings: 0 });
     if (table === "workers") {
-      c.skipped += plan.skipped.length;
-      report.skipped.push(...plan.skipped);
+      c.warnings += plan.warnings.length;
+      report.warnings.push(...plan.warnings);
     }
     for (const b of batches(table, data, dryRun)) {
       const batch = { rows: b.rows, actorEmail: opts.actorEmail, ...(b.context ? { context: b.context } : {}), ...(table === "workers" ? release : {}) };
@@ -318,6 +344,8 @@ export async function runImport(opts: { dir: string; actorEmail: string; dryRun?
       c.unchanged += r.unchanged;
       c.skipped += r.skipped.length;
       report.skipped.push(...r.skipped);
+      c.warnings += r.warnings.length;
+      report.warnings.push(...r.warnings);
       report.changes.push(...r.changes);
       for (const t of r.touched) touched.add(`${t.workerId}|${t.date}`);
     }
@@ -346,18 +374,21 @@ export function summarize(r: ImportReport, reportPath?: string): string {
   };
   L.push(`v1 import ${r.dryRun ? "DRY RUN (nothing written)" : "APPLIED"} -> ${r.target}`);
   L.push(`Factory time zone: ${r.timezone}${r.timezoneLocked ? "" : " (not locked yet: set it in Settings before the first real import)"}`);
-  L.push("", "table         rows  created  updated  unchanged  skipped");
+  L.push("", "table         rows  created  updated  unchanged  skipped  warnings");
   for (const [t, c] of Object.entries(r.counts)) {
-    L.push(`${t.padEnd(12)}${[c.rows, c.created, c.updated, c.unchanged, c.skipped].map((n, i) => String(n).padStart([6, 9, 9, 11, 9][i])).join("")}`);
+    L.push(`${t.padEnd(12)}${[c.rows, c.created, c.updated, c.unchanged, c.skipped, c.warnings].map((n, i) => String(n).padStart([6, 9, 9, 11, 9, 10][i])).join("")}`);
   }
   L.push(`Worker-days ${r.dryRun ? "to recompute" : "recomputed"}: ${r.recomputed}`);
   list("Updated rows", r.changes.filter((c) => c.action === "updated"), (c) =>
     `${c.table} ${c.id}: ${Object.entries(c.fields ?? {}).map(([k, f]) => `${k} ${JSON.stringify(f.from)} -> ${JSON.stringify(f.to)}`).join("; ")}`);
-  list("Skipped rows and warnings", r.skipped, (s) => `${s.table} ${s.id}: ${s.reason}`);
+  list("Skipped rows (not imported)", r.skipped, (s) => `${s.table} ${s.id}: ${s.reason}`);
+  list("Warnings (rows imported or kept)", r.warnings, (s) => `${s.table} ${s.id}: ${s.reason}`);
   const p = r.preflight;
   list("Unsupported (overnight or 24-hour) schedules", p.unsupportedSchedules, (s) =>
     `${s.name} ${s.start}-${s.end} ${s.days || "no days"}${s.department ? ` [${s.department}]` : ""}${s.active ? "" : " (inactive)"}: ${s.activeWorkers.length} active workers${s.activeWorkers.length ? ` (${s.activeWorkers.slice(0, 5).map((w) => w.name).join(", ")}${s.activeWorkers.length > 5 ? ", ..." : ""})` : ""}`);
   list("Punch pairs that cross midnight", p.overnightPairs, (x) => `${x.name || x.workerId}: ${x.inAt} -> ${x.outAt} (${x.hours} h)`);
+  list("Punches of one worker at the same time (v2 may pair them differently: check by hand)", p.timestampTies, (x) =>
+    `${x.name || x.workerId}: ${x.at} ${x.punches.map((q) => `${q.type} ${q.id}`).join(", ")}`);
   list("Duplicate employee IDs in v1", p.duplicateEmployeeIds, (d) => `${d.employeeId}: ${d.workers.map((w) => `${w.name} (${w.id})`).join(", ")}`);
   list("Unknown or ambiguous kiosk references (punches imported without a kiosk)", p.unknownKioskRefs, (k) => `${k.ref}: ${k.problem}, ${k.rows} punches`);
   list("Kiosks with an unknown type (not imported)", p.unknownKioskTypes, (k) => `${k.name} (${k.id}): ${String(k.type)}`);
