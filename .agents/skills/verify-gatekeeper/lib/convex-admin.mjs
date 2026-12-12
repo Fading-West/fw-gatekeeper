@@ -110,6 +110,17 @@ export async function deployedModuleHashes(state) {
     body: JSON.stringify({ version: '1.0.0', adminKey: state.secrets.adminKey }),
   });
   if (!response.ok) fail(`Reading deployed module hashes failed with ${response.status}`);
-  const data = await response.json();
-  return Object.fromEntries((data.moduleHashes ?? []).map((m) => [m.path, m.hash]).sort(([a], [b]) => a.localeCompare(b)));
+  const { moduleHashes } = await response.json();
+  if (!Array.isArray(moduleHashes) || moduleHashes.length === 0) {
+    fail('Convex did not return deployed module hashes');
+  }
+  const hashes = new Map();
+  for (const entry of moduleHashes) {
+    if (typeof entry?.path !== 'string' || !entry.path.trim() ||
+        typeof entry.hash !== 'string' || !entry.hash.trim() || hashes.has(entry.path)) {
+      fail('Convex returned invalid or duplicate deployed module hashes');
+    }
+    hashes.set(entry.path, entry.hash);
+  }
+  return Object.fromEntries([...hashes].sort(([a], [b]) => a.localeCompare(b)));
 }
