@@ -179,6 +179,20 @@ it('uses absolute elapsed time through the repeated DST hour', () => {
   ], [], '2026-11-01')[0]).toMatchObject({ hours: '0.50', note: '' });
 });
 
+it('withholds hours for an invalid selected-day punch even with later boundary evidence', () => {
+  const date = '2026-03-08';
+  const [row] = buildHoursExportRows([
+    event(`${date}T02:30:00`, 'clock_out'), // Legacy punch in the skipped spring-forward hour.
+    event(`${date}T08:00:00`, 'clock_in'),
+    event(`${date}T16:00:00`, 'clock_out'),
+  ], [event('2026-03-09T08:00:00', 'clock_in')], date);
+
+  expect(row).toMatchObject({
+    firstIn: `${date}T08:00:00`, lastOut: `${date}T16:00:00`, hours: '', ambiguous: true,
+    note: 'needs review: invalid interval timestamps; hours withheld',
+  });
+});
+
 it.each([
   ['2026-11-01', '2026-10-31T22:00:00', '2026-11-01T06:00:00', '9.00'],
   ['2026-03-08', '2026-03-07T22:00:00', '2026-03-08T06:00:00', '7.00'],

@@ -18,21 +18,22 @@ export function buildHoursExportRows(
   previousEvents: AttendanceWithWorker[] = [],
 ): HoursExportRow[] {
   const clock = createAttendanceClock();
-  const localDays = new Map<AttendanceWithWorker, string>();
-  const localDay = (event: AttendanceWithWorker) => {
-    const cached = localDays.get(event);
+  const eventTimes = new Map<AttendanceWithWorker, { day: string; instant: number }>();
+  const eventTime = (event: AttendanceWithWorker) => {
+    const cached = eventTimes.get(event);
     if (cached) return cached;
     const instant = clock.instantMs(event);
     const day = Number.isFinite(instant) ? getFactoryLocalDateString(new Date(instant)) : event.timestamp.slice(0, 10);
-    localDays.set(event, day);
-    return day;
+    const time = { day, instant };
+    eventTimes.set(event, time);
+    return time;
   };
   const byWorker = new Map<string, { name: string; department: string; employeeId: string; events: AttendanceWithWorker[] }>();
   const orderedEvents = [...previousEvents, ...events, ...boundaryEvents].sort(clock.compare);
   // Anchor row order and labels to this day's punches. Neighboring history
   // supplies pairing evidence without changing an otherwise normal CSV row.
   for (const event of orderedEvents) {
-    if (localDay(event) !== date || byWorker.has(event.worker_id)) continue;
+    if (eventTime(event).day !== date || byWorker.has(event.worker_id)) continue;
     byWorker.set(event.worker_id, {
       name: event.worker_name || event.worker_id,
       department: event.worker_department || '',
@@ -53,9 +54,18 @@ export function buildHoursExportRows(
     let lastOut: string | null = null;
     let openIn: AttendanceWithWorker | null = null;
     const openReasons = new Set<string>();
+    // Unresolvable legacy punches sort after valid neighboring-day events.
+    // Flag selected-day rows before the pairing loop can stop at that boundary.
+    if (entry.events.some(event => {
+      const { day, instant } = eventTime(event);
+      return day === date && !Number.isFinite(instant);
+    })) {
+      reviewReasons.add('invalid interval timestamps');
+    }
     for (const event of entry.events) {
-      const day = localDay(event);
-      const startsOnSelectedDate = openIn && localDay(openIn) === date;
+      const { day, instant } = eventTime(event);
+      if (!Number.isFinite(instant)) continue;
+      const startsOnSelectedDate = openIn && eventTime(openIn).day === date;
       // Next-day evidence only closes (or invalidates) this day's open shift.
       if (day > date && !startsOnSelectedDate) break;
       if (event.event_type === 'clock_in') {
@@ -83,7 +93,7 @@ export function buildHoursExportRows(
           if (day === date) reviewReasons.add('clock-out without clock-in');
           continue;
         }
-        const durationMs = clock.instantMs(event) - clock.instantMs(openIn);
+        const durationMs = instant - eventTime(openIn).instant;
         if (day === date || startsOnSelectedDate) {
           openReasons.forEach((reason) => reviewReasons.add(reason));
           if (!Number.isFinite(durationMs) || durationMs < 0) {
@@ -93,13 +103,13 @@ export function buildHoursExportRows(
           }
           // Completed shifts are paid on their start date, never twice.
           if (startsOnSelectedDate) totalMs += durationMs;
-          else notes.add(`overnight shift hours counted on ${localDay(openIn)}`);
+          else notes.add(`overnight shift hours counted on ${eventTime(openIn).day}`);
         }
         openIn = null;
         openReasons.clear();
       }
     }
-    if (openIn && localDay(openIn) === date) {
+    if (openIn && eventTime(openIn).day === date) {
       reviewReasons.add('clock-in without clock-out (still clocked in)');
     }
     const ambiguous = reviewReasons.size > 0;
