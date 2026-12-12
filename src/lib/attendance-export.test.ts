@@ -11,11 +11,11 @@ it('retains worker, event and correction identifiers independently of labels and
   const correction = event('stable-worker', 'correction:stable-correction', `${date}T16:00:00`, 'clock_out', { source: 'correction', correction_id: 'stable-correction', worker_employee_id: 'E-1' });
   const before = buildAttendanceExportCSV([raw, correction]).split('\n');
   const after = buildAttendanceExportCSV([{ ...raw, worker_name: 'Renamed' }, { ...correction, worker_name: 'Renamed', worker_employee_id: 'E-2' }]).split('\n');
-  expect(before[0].endsWith('Worker ID,Event ID,Correction ID,Employee ID')).toBe(true);
-  expect(before[1].endsWith(',stable-worker,raw-event,,')).toBe(true);
-  expect(before[2].endsWith(',stable-worker,correction:stable-correction,stable-correction,E-1')).toBe(true);
-  expect(after[2].endsWith(',stable-worker,correction:stable-correction,stable-correction,E-2')).toBe(true);
-  expect(buildAttendanceExportCSV([{ ...raw, worker_name: '' }])).toContain(',stable-worker,raw-event,,');
+  expect(before[0].endsWith('Worker ID,Event ID,Correction ID,Employee ID,Time UTC')).toBe(true);
+  expect(before[1].endsWith(',stable-worker,raw-event,,,')).toBe(true);
+  expect(before[2].endsWith(',stable-worker,correction:stable-correction,stable-correction,E-1,')).toBe(true);
+  expect(after[2].endsWith(',stable-worker,correction:stable-correction,stable-correction,E-2,')).toBe(true);
+  expect(buildAttendanceExportCSV([{ ...raw, worker_name: '' }])).toContain(',stable-worker,raw-event,,,');
 });
 it('keeps same-name workers separate and preserves overnight totals and ambiguous withholding', () => {
   const selected = [
@@ -37,4 +37,18 @@ it('keeps same-name workers separate and preserves overnight totals and ambiguou
 it('applies the inherited CSV sanitizer to supplemental employee IDs and every new identifier cell', () => {
   const csv = buildAttendanceExportCSV([event('＝1+1', '@event', `${date}T08:00:00`, 'clock_in', { correction_id: '+correction', worker_employee_id: '=employee' })]);
   expect(csv).toContain(",'＝1+1,'@event,'+correction,'=employee");
+});
+it('preserves the distinct source instants of punches in the repeated factory hour', () => {
+  const repeatedTime = '2026-11-01T01:30:00.123456';
+  const first = event('worker-a', 'first-punch', repeatedTime, 'clock_in', { timestamp_utc: '2026-11-01T06:30:00.123456Z' });
+  const second = event('worker-a', 'second-punch', repeatedTime, 'clock_out', { timestamp_utc: '2026-11-01T07:30:00.123456Z' });
+  const unresolved = event('worker-a', 'legacy-punch', '2026-03-08T02:30:00', 'clock_in', { timestamp_utc: null });
+  const [header, firstRow, secondRow, unresolvedRow] = buildAttendanceExportCSV([first, second, unresolved]).split('\n');
+
+  expect(header.split(',').at(-1)).toBe('Time UTC');
+  expect(firstRow.split(',')[0]).toBe(repeatedTime);
+  expect(secondRow.split(',')[0]).toBe(repeatedTime);
+  expect(firstRow.split(',').at(-1)).toBe(first.timestamp_utc);
+  expect(secondRow.split(',').at(-1)).toBe(second.timestamp_utc);
+  expect(unresolvedRow.split(',').at(-1)).toBe('');
 });
