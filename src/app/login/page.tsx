@@ -67,8 +67,9 @@ function AuthenticatedLogin() {
         <div className="glass-card p-6">
           <form onSubmit={handleConvexSubmit} className="space-y-5">
             <div>
-              <label className="section-label mb-2 block">Email</label>
+              <label htmlFor="login-email" className="section-label mb-2 block">Email</label>
               <input
+                id="login-email"
                 type="email"
                 autoComplete="email"
                 value={email}
@@ -80,9 +81,10 @@ function AuthenticatedLogin() {
             </div>
 
             <div>
-              <label className="section-label mb-2 block">Password</label>
+              <label htmlFor="login-password" className="section-label mb-2 block">Password</label>
               <div className="relative">
                 <input
+                  id="login-password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
                   value={password}
