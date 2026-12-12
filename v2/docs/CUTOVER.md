@@ -230,18 +230,30 @@ v1 intact: its deployment, kiosks, env and accounts.
 1. **Drain v2.** For each v2 kiosk, in this order:
    1. **Stop capture first.** Put up a notice, cover or disconnect the camera, and make no supervisor
       PIN punches. Note the time. Leave the kiosk powered and online.
-   2. **Wait for a heartbeat after the stop.** In Kiosks, the kiosk's last contact must be newer than
-      the stop time, and that heartbeat must show 0 scans waiting to upload. A heartbeat from before
-      the stop does not count, because scans taken after it may still be queued.
-   3. **Reconcile refused scans.** If Kiosks shows refused scans for the kiosk, the server rejected
-      them, so they are not in v2 and not in the importer report. List them on the kiosk:
+   2. **Wait for a heartbeat after the stop** (an early signal only). In Kiosks, the kiosk's last
+      contact should be newer than the stop time and show 0 scans waiting to upload. This is not
+      enough on its own: a heartbeat can count the queue just before the last scan and arrive after
+      the stop, so it can show 0 while a scan is still queued.
+   3. **Check the kiosk's own queue**, on the kiosk itself, whatever Kiosks shows. The queue is the
+      `outbox_punches` table in `kiosk.db` in the kiosk's `data_dir` (default `/var/lib/fwg-kiosk`; use
+      `data_dir` from `/etc/fwg-kiosk/config.toml` if it is set there). Run as the service user, so no
+      root-owned files are left next to the database:
       ```sh
-      sudo python3 -c "import sqlite3; db = sqlite3.connect('/var/lib/fwg-kiosk/kiosk.db')
-      for row in db.execute(\"select key, code, payload from outbox_punches where status = 'quarantined'\"): print(row)"
+      sudo -u fwg-kiosk python3 - /var/lib/fwg-kiosk/kiosk.db <<'EOF'
+      import sqlite3, sys
+      db = sqlite3.connect(sys.argv[1])
+      print("pending:", db.execute("select count(*) from outbox_punches where status = 'pending'").fetchone()[0])
+      for row in db.execute("select key, code, occurred_at, payload from outbox_punches"
+                            " where status = 'quarantined' order by occurred_at"):
+          print("quarantined:", row)
+      EOF
       ```
-      Decide each one with the owner: replay a genuine punch in v1 as an add correction in step 3, or
-      write down why it is dropped.
-   4. Only then turn the kiosk off.
+      `pending` must be 0. If it is not, the kiosk has scans it has not uploaded yet: leave it powered
+      and online, wait a minute, and run the check again.
+   4. **Reconcile refused scans.** Each `quarantined` row is a scan the server rejected (`code` says
+      why), so it is not in v2 and not in the importer report. Decide each one with the owner: replay
+      a genuine punch in v1 as an add correction in step 3, or write down why it is dropped.
+   5. Only then turn the kiosk off.
 2. Turn the v1 kiosks back on. Point users back to the v1 dashboard.
 3. **Recover what v2 recorded.** Run the importer **dry run** against production with the final v1
    export from gate 7. Its report has, for each v2-only row, the worker's v1 id (`workerLegacyId`)

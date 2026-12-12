@@ -21,8 +21,9 @@ type Row = Record<string, any>;
 /**
  * Rows per batch, the same for a dry run and a real run so their results agree. Bounded by the work a row causes,
  * not its size: each row recomputes D-1..D+1 for its worker, and a dry run also replays its worker, kiosk and punch
- * first (a department change recomputes that worker forward). Measured worst case is about 50 index ranges per row
- * (a dry-run punch after a department change), so 25 rows use about 1,300 of Convex's 4,096 per transaction.
+ * first (a department change recomputes that worker's today, and schedules its later dates in pages). Measured worst
+ * case is about 50 index ranges per row (a dry-run punch after a department change), so 25 rows use about 1,300 of
+ * Convex's 4,096 per transaction. Employee ID releases go in their own batches of MAX_ROWS (see runImport).
  */
 const MAX_ROWS = 25;
 const MAX_BYTES = 90_000; // stays under the OS limit for one `npx convex run` argument
@@ -184,7 +185,8 @@ export interface Preflight {
   overnightPairs: Array<{ workerId: string; name: string; inId: string; outId: string; inAt: string; outAt: string; inDate: string; outDate: string; hours: number }>;
   /**
    * Punches of one worker at the same instant. v2 orders them by its own generated ids, not v1's, so their pairing
-   * (and any overnight pair spanning them, which overnightPairs leaves out) is ambiguous: check these by hand.
+   * (and any overnight pair that spans them or depends on their order, which overnightPairs leaves out) is
+   * ambiguous: check these by hand.
    */
   timestampTies: Array<{ workerId: string; name: string; at: string; date: string; punches: Array<{ id: string; type: "in" | "out" }> }>;
   duplicateEmployeeIds: Array<{ employeeId: string; workers: Array<{ id: string; name: string; active: boolean }> }>;
@@ -264,8 +266,16 @@ export function preflight(dir: string, tz: string): Preflight {
   }
   const overnightPairs: Preflight["overnightPairs"] = [];
   const timestampTies: Preflight["timestampTies"] = [];
+  // v2 orders punches at one instant by its own ids. A pair is reported only if it comes out the same with every
+  // tied group ordered ins-first and outs-first, and no tie falls inside it. That is exact: with no tie inside, the
+  // pair depends only on the punch just before its clock-in (an in on the same date joins it, R-PAIR-03), and the
+  // two orders are the extremes for that punch. Pairs dropped here involve a tie listed in timestampTies.
+  const tieOrder = (first: "in" | "out") => (a: EffectivePunch, b: EffectivePunch) =>
+    a.occurredAt - b.occurredAt || (a.type === b.type ? 0 : a.type === first ? -1 : 1) || comparePunches(a, b);
+  const pairKey = (x: { start: EffectivePunch; end: EffectivePunch }) => `${x.start.ref}|${x.end.ref}`;
   for (const workerId of [...effective.keys()].sort()) {
     const punches = effective.get(workerId)!.sort(comparePunches);
+    const outsFirst = new Set(pairPunches([...punches].sort(tieOrder("out"))).intervals.map(pairKey));
     const tied = [...new Set(punches.filter((p, i) => i > 0 && p.occurredAt === punches[i - 1].occurredAt).map((p) => p.occurredAt))];
     for (const at of tied) {
       const group = punches.filter((p) => p.occurredAt === at);
@@ -274,9 +284,10 @@ export function preflight(dir: string, tz: string): Preflight {
         punches: group.map((p) => ({ id: p.ref.slice(2), type: p.type })),
       });
     }
-    for (const { start, end } of pairPunches(punches).intervals) {
+    for (const pair of pairPunches([...punches].sort(tieOrder("in"))).intervals) {
+      const { start, end } = pair;
       if (start.factoryDate === end.factoryDate) continue;
-      if (tied.some((at) => at >= start.occurredAt && at <= end.occurredAt)) continue; // ambiguous: in timestampTies
+      if (!outsFirst.has(pairKey(pair)) || tied.some((at) => at >= start.occurredAt && at <= end.occurredAt)) continue; // ambiguous: in timestampTies
       overnightPairs.push({
         workerId, name: nameOf.get(workerId) ?? "", inId: start.ref.slice(2), outId: end.ref.slice(2),
         inAt: `${start.factoryDate} ${wallTimeOf(start.occurredAt, tz)}`, outAt: `${end.factoryDate} ${wallTimeOf(end.occurredAt, tz)}`,
@@ -329,16 +340,31 @@ export async function runImport(opts: { dir: string; actorEmail: string; dryRun?
   const touched = new Set<string>();
   const plan = planEmployeeIds(data.workers, await opts.call("importV1:employeeIds", {}));
   data.workers = data.workers.map((w) => ({ ...w, employeeId: plan.final.get(w._id) ?? null }));
-  const release = Object.keys(plan.release).length ? { release: plan.release } : {};
+  const releases = Object.entries(plan.release);
+  const releasedBy = new Map(releases.map(([w, id]) => [id, w]));
+  // The releases a workers batch depends on: its rows' own (to report their old ID) and those of the IDs they take.
+  const releaseFor = (rows: Row[]) => {
+    const out = Object.fromEntries(rows.flatMap((w): Array<[string, string]> => {
+      const holder = w.employeeId ? releasedBy.get(w.employeeId) : undefined;
+      return [...(plan.release[w._id] ? [[w._id, plan.release[w._id]] as [string, string]] : []), ...(holder ? [[holder, w.employeeId] as [string, string]] : [])];
+    }));
+    return Object.keys(out).length ? { release: out } : {};
+  };
+  const send = (table: Table, batch: Record<string, unknown>) =>
+    dryRun ? opts.call("importV1:dryRun", { table, batch }) : opts.call(`importV1:${table}`, batch);
   for (const table of TABLES) {
     const c = (report.counts[table] = { rows: data[table].length, created: 0, updated: 0, unchanged: 0, skipped: 0, warnings: 0 });
     if (table === "workers") {
       c.warnings += plan.warnings.length;
       report.warnings.push(...plan.warnings);
+      // Every release before any ID is assigned, in capped batches: one transaction for all of them can exceed limits.
+      for (let i = 0; i < releases.length; i += MAX_ROWS) {
+        await send(table, { rows: [], actorEmail: opts.actorEmail, release: Object.fromEntries(releases.slice(i, i + MAX_ROWS)) });
+      }
     }
     for (const b of batches(table, data, dryRun)) {
-      const batch = { rows: b.rows, actorEmail: opts.actorEmail, ...(b.context ? { context: b.context } : {}), ...(table === "workers" ? release : {}) };
-      const r = dryRun ? await opts.call("importV1:dryRun", { table, batch }) : await opts.call(`importV1:${table}`, batch);
+      const batch = { rows: b.rows, actorEmail: opts.actorEmail, ...(b.context ? { context: b.context } : {}), ...(table === "workers" ? releaseFor(b.rows) : {}) };
+      const r = await send(table, batch);
       c.created += r.created;
       c.updated += r.updated;
       c.unchanged += r.unchanged;

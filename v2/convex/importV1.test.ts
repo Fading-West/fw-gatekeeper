@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { compareHours, loadV2, readV1Csv } from "../scripts/compare-hours";
+import { C } from "../domain/constants";
+import { addDays, factoryDateOf } from "../domain/time";
 import { localDeployment, parseFlags, preflight, readTable, resolveTarget, runImport, summarize, type Call } from "../scripts/import-v1";
 import type { FunctionReference } from "convex/server";
 import { internal } from "./_generated/api";
@@ -381,6 +383,81 @@ describe("v1 importer", () => {
     }
   }, 120_000);
 
+  const limited = async () => {
+    const t = setup({ transactionLimits: { databaseQueries: 2048 } });
+    await addMember(t, "admin", { email: ADMIN });
+    return { t, call: callFor(t) };
+  };
+
+  test("a department change for workers with future-dated punches stays bounded, recomputes those dates, and keeps past ones frozen", async () => {
+    // v1 accepts future timestamps. Recomputing a worker forward used to read every date up to its last future row.
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const N = 25;
+    const today = factoryDateOf(Date.now(), C.factory.defaultTimezone);
+    const ahead = addDays(today, 90);
+    const past = addDays(today, -10);
+    const exportOf = (department: string) => editedExport((x) => {
+      x.workers = Array.from({ length: N }, (_, i) => ({ _id: `wf${i}`, _creationTime: 1790000000000, name: `Worker ${i}`, employeeId: `F${i}`, department, active: true }));
+      x.schedules = [{ _id: "s_paint", _creationTime: 1790000000000, name: "Paint day", days: "[0,1,2,3,4,5,6]", startTime: "07:00", endTime: "15:00", department: "Paint", active: true }];
+      x.attendance = [
+        ...Array.from({ length: N }, (_, i) => punch(`af${i}`, `wf${i}`, "clock_in", `${ahead}T07:00:00`)),
+        punch("af_out", "wf0", "clock_out", `${ahead}T15:00:00`),
+        punch("af_p1", "wf0", "clock_in", `${past}T07:00:00`),
+        punch("af_p2", "wf0", "clock_out", `${past}T15:00:00`),
+      ];
+      x.attendanceCorrections = [];
+      x.attendanceCorrectionReversals = [];
+    });
+    const [before, after] = [exportOf("Framing"), exportOf("Paint")];
+    const reports = [];
+    for (const dryRun of [true, false]) {
+      const { t, call } = await limited();
+      await runImport({ dir: before, actorEmail: ADMIN, call });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(await shiftOf(t, "wf0", ahead)).toMatchObject({ hoursMs: 8 * 3_600_000, scheduleCandidates: [] });
+      reports.push(await runImport({ dir: after, actorEmail: ADMIN, dryRun, call }));
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      if (dryRun) continue;
+      for (let i = 0; i < N; i++) expect((await shiftOf(t, `wf${i}`, ahead))?.scheduleCandidates?.map((s) => s.name)).toEqual(["Paint day"]);
+      expect(await shiftOf(t, "wf0", ahead)).toMatchObject({ hoursMs: 8 * 3_600_000 });
+      expect(await shiftOf(t, "wf0", past)).toMatchObject({ hoursMs: 8 * 3_600_000, scheduleCandidates: [] }); // R-SCHED-04
+    }
+    const [dry, real] = reports;
+    expect(real.counts.workers).toMatchObject({ updated: N, skipped: 0 });
+    expect(dry.counts).toEqual(real.counts);
+    expect(dry.recomputed).toBe(real.recomputed);
+  }, 120_000);
+
+  test("employee ID releases go in their own capped batches: 2,000 pairwise swaps stay bounded, dry run and real run alike", async () => {
+    const N = 2000;
+    const exportOf = (swap: boolean) => editedExport((x) => {
+      x.workers = Array.from({ length: N }, (_, i) => ({
+        _id: `ws${i}`, _creationTime: 1790000000000, name: `Worker ${i}`, employeeId: `S${swap ? i ^ 1 : i}`, department: swap ? "Paint" : "Framing", active: true,
+      }));
+      x.schedules = [];
+      x.attendance = [];
+      x.attendanceCorrections = [];
+      x.attendanceCorrectionReversals = [];
+    });
+    const [before, after] = [exportOf(false), exportOf(true)];
+    const reports = [];
+    for (const dryRun of [true, false]) {
+      const { t, call } = await limited();
+      await runImport({ dir: before, actorEmail: ADMIN, call });
+      reports.push(await runImport({ dir: after, actorEmail: ADMIN, dryRun, call }));
+      const ids = await t.run(async (ctx) => Object.fromEntries((await ctx.db.query("workers").collect()).map((w) => [w.legacyId, w.employeeId])));
+      for (let i = 0; i < N; i++) expect(ids[`ws${i}`]).toBe(`S${dryRun ? i : i ^ 1}`);
+    }
+    const [dry, real] = reports;
+    expect(real.counts.workers).toMatchObject({ rows: N, updated: N, skipped: 0, warnings: 0 });
+    expect(real.changes.find((c) => c.id === "ws24")).toEqual({
+      table: "workers", id: "ws24", action: "updated", fields: { employeeId: { from: "S24", to: "S25" }, department: { from: "Framing", to: "Paint" } },
+    });
+    expect(dry.counts).toEqual(real.counts);
+    expect(dry.warnings).toEqual(real.warnings);
+    expect([...dry.changes].sort((a, b) => a.id.localeCompare(b.id))).toEqual([...real.changes].sort((a, b) => a.id.localeCompare(b.id)));
+  }, 300_000);
+
   test("preflight overnight pairs use the engine's pairing: first clock-in of a group, 16-hour maximum", () => {
     const dir = editedExport((x) => x.attendance.push(
       punch("a40", "w_ben", "clock_in", "2026-12-02T20:00:00"),
@@ -409,6 +486,32 @@ describe("v1 importer", () => {
       workerId: "w_ben", name: "Ben Sample", at: "2026-12-03 06:00", date: "2026-12-03",
       punches: [{ id: "a51", type: "out" }, { id: "a52", type: "in" }],
     }]);
+  });
+
+  test("preflight reports no overnight pair that depends on how an earlier tie is ordered", () => {
+    // Ben: in and out tied at 13:00, then 22:00 in, 06:00 out. Tied in first: the 22:00-06:00 pair (8 hours). Tied
+    // out first: the 13:00 in stays open, the 22:00 in joins it, and 13:00-06:00 is too long (R-PAIR-05). Both id
+    // orders are tried, since v2 orders the tie by its own ids. Ana's 14:00 out closes the day either way, so her
+    // overnight pair is confident.
+    for (const [inId, outId] of [["a60", "a61"], ["a61", "a60"]]) {
+      const dir = editedExport((x) => x.attendance.push(
+        punch(inId, "w_ben", "clock_in", "2026-12-02T13:00:00"),
+        punch(outId, "w_ben", "clock_out", "2026-12-02T13:00:00"),
+        punch("a62", "w_ben", "clock_in", "2026-12-02T22:00:00"),
+        punch("a63", "w_ben", "clock_out", "2026-12-03T06:00:00"),
+        punch("a64", "w_ana", "clock_in", "2026-12-02T13:00:00"),
+        punch("a65", "w_ana", "clock_out", "2026-12-02T13:00:00"),
+        punch("a66", "w_ana", "clock_out", "2026-12-02T14:00:00"),
+        punch("a67", "w_ana", "clock_in", "2026-12-02T22:00:00"),
+        punch("a68", "w_ana", "clock_out", "2026-12-03T06:00:00"),
+      ));
+      const p = preflight(dir, "America/Chicago");
+      expect(p.overnightPairs).toEqual([{
+        workerId: "w_ana", name: "Ana Testa", inId: "a67", outId: "a68", inAt: "2026-12-02 22:00", outAt: "2026-12-03 06:00",
+        inDate: "2026-12-02", outDate: "2026-12-03", hours: 8,
+      }]);
+      expect(p.timestampTies.map((x) => [x.workerId, x.at])).toEqual([["w_ana", "2026-12-02 13:00"], ["w_ben", "2026-12-02 13:00"]]);
+    }
   });
 
   test("a dry run runs the backend checks, reports what a real run would do, and writes nothing", async () => {

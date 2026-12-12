@@ -14,7 +14,6 @@ import { internalAction, internalMutation, internalQuery, type MutationCtx } fro
 import { recomputeWorker, scheduleForwardRecompute } from "./engine";
 import { insertKiosk } from "./kiosks";
 import { audit, bumpRoster, fail, getSettings, normalizeEmployeeId } from "./lib";
-import { recomputeWorkerForward } from "./workers";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Skipped = { table: string; id: string; reason: string };
@@ -40,8 +39,10 @@ const batchArgs = {
   /** Dry run only: rows this batch depends on (earlier tables are not stored in a dry run). Replayed silently first. */
   context: v.optional(v.object({ workers: v.optional(v.array(v.any())), kiosks: v.optional(v.array(v.any())), attendance: v.optional(v.array(v.any())) })),
   /**
-   * Workers only, sent with every workers batch: legacyId -> employee ID that worker gives up to another imported
-   * worker in the export-wide plan. Released (if still held) before any row of the batch is written.
+   * Workers only: legacyId -> employee ID that worker gives up to another imported worker in the export-wide plan.
+   * Released (if still held) before any row of the batch is written. The script sends every release first in its own
+   * capped batches (rows empty), then with each workers batch the releases its rows depend on: their own, and those
+   * of the IDs they take (a dry run rolls the release batches back, so it replays these).
    */
   release: v.optional(v.record(v.string(), v.string())),
 };
@@ -106,7 +107,7 @@ async function releaseEmployeeIds(ctx: MutationCtx, released: Record<string, str
 
 // ------------------------------------------------------------------ per-row handlers
 
-const importWorker: Each = async (ctx, w, r, { released }) => {
+const importWorker: Each = async (ctx, w, r, { tz, released }) => {
   const stored = await byLegacy(ctx, "workers", w._id);
   // A worker whose ID was released for another worker is compared with the ID it had before the release.
   const existing = stored && stored.employeeId === null && released[w._id] ? { ...stored, employeeId: released[w._id] } : stored;
@@ -140,8 +141,15 @@ const importWorker: Each = async (ctx, w, r, { released }) => {
   if (!fields) { r.unchanged++; return; }
   const deactivatedAt = fields.active ? { deactivatedAt: active ? null : Number.isFinite(updatedAt) ? updatedAt : Date.now() } : {};
   await ctx.db.patch(existing._id, { ...next, ...deactivatedAt, rosterSequence: await bumpRoster(ctx) });
-  // Same rule as workers.update / setActive: today and later dates that already have rows.
-  if (fields.department || fields.active) await recomputeWorkerForward(ctx, existing._id);
+  // Same rule as workers.update / setActive: today and later dates that already have rows. Today here; later dates
+  // (any number, any distance ahead) in bounded pages, scheduled in this transaction so an interruption cannot lose them.
+  if (fields.department || fields.active) {
+    const now = Date.now();
+    const today = factoryDateOf(now, tz);
+    await recomputeWorker(ctx, existing._id, [today], now);
+    const later = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", existing._id).gt("factoryDate", today)).first();
+    if (later) await ctx.scheduler.runAfter(0, internal.engine.recomputeWorkerLater, { workerId: existing._id, after: today });
+  }
   r.updated++;
   r.changes.push({ table: "workers", id: w._id, action: "updated", fields });
 };

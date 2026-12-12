@@ -134,6 +134,27 @@ export const recomputeBatch = internalMutation({
   },
 });
 
+const LATER_PAGE = 25;
+
+/**
+ * Forward recompute (R-SCHED-04) of one worker's dates after `after` that already have rows, LATER_PAGE dates per
+ * transaction, continuing via the scheduler. Each date reads only its own D-1..D+1, so a page stays bounded however
+ * far ahead the dates are (v1 accepted future-dated punches). Used by the v1 importer after a department change.
+ */
+export const recomputeWorkerLater = internalMutation({
+  args: { workerId: v.id("workers"), after: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { workerId, after }) => {
+    const page = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).gt("factoryDate", after)).take(LATER_PAGE);
+    const now = Date.now();
+    for (const s of page) await recomputeWorker(ctx, workerId, [s.factoryDate], now);
+    if (page.length === LATER_PAGE) {
+      await ctx.scheduler.runAfter(0, internal.engine.recomputeWorkerLater, { workerId, after: page[page.length - 1].factoryDate });
+    }
+    return null;
+  },
+});
+
 /**
  * Cron (every engine.recomputeCronMinutes): today and yesterday for every active worker (R-EXC-02), plus inactive
  * workers still clocked in on those dates, so they get missing_clock_out after the scheduled end (S9).
