@@ -98,11 +98,16 @@ async function recomputeTouched(ctx: MutationCtx, touched: Result["touched"]): P
 }
 
 /** Frees employee IDs that the export-wide plan gives to other imported workers, before any is assigned. */
-async function releaseEmployeeIds(ctx: MutationCtx, released: Record<string, string>) {
+async function releaseEmployeeIds(ctx: MutationCtx, released: Record<string, string>): Promise<Array<{ legacyId: string; employeeId: string }>> {
+  const done: Array<{ legacyId: string; employeeId: string }> = [];
   for (const [legacyId, employeeId] of Object.entries(released)) {
     const w = await byLegacy(ctx, "workers", legacyId);
-    if (w?.employeeId === employeeId) await ctx.db.patch(w._id, { employeeId: null, rosterSequence: await bumpRoster(ctx) });
+    if (w?.employeeId === employeeId) {
+      await ctx.db.patch(w._id, { employeeId: null, rosterSequence: await bumpRoster(ctx) });
+      done.push({ legacyId, employeeId });
+    }
   }
+  return done;
 }
 
 // ------------------------------------------------------------------ per-row handlers
@@ -296,7 +301,14 @@ function batch(of: Table) {
       const me = await actor(ctx, actorEmail);
       if (release && of !== "workers") throw new Error("release is only for workers");
       const env = { tz: (await getSettings(ctx)).timezone, me, released: release ?? {} };
-      await releaseEmployeeIds(ctx, env.released);
+      const releasedNow = await releaseEmployeeIds(ctx, env.released);
+      // Audited in the same transaction (CONTRACT 4): a release-only batch changes workers but counts no row.
+      if (releasedNow.length) {
+        await audit(ctx, {
+          actor: { kind: "member", id: me._id }, action: "importV1.releaseEmployeeIds", targetTable: "workers", targetId: "batch",
+          details: { released: releasedNow },
+        });
+      }
       if (context) {
         if (!dryRun) throw new Error("context is only for dry runs");
         const scratch = emptyResult();

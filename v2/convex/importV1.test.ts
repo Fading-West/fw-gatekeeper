@@ -449,6 +449,43 @@ describe("v1 importer", () => {
     for (let i = 0; i < N; i++) expect((await shiftOf(t, `wg${i}`, ahead))?.scheduleCandidates?.map((s) => s.end)).toEqual(["16:00"]);
   }, 120_000);
 
+  test("a schedule change with many workers on many distinct future dates stays bounded and clears the closeout block", async () => {
+    // Round 4: the forward recompute used to recompute every future date any worker had, for each of 50 workers.
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const N = 50;
+    const today = factoryDateOf(Date.now(), C.factory.defaultTimezone);
+    const weeks = Array.from({ length: 10 }, (_, k) => addDays(today, 7 * (k + 1)));
+    const exportOf = (endTime: string) => editedExport((x) => {
+      x.workers = Array.from({ length: N }, (_, i) => ({ _id: `wm${i}`, _creationTime: 1790000000000, name: `Worker ${i}`, employeeId: `M${i}`, department: "Paint", active: true }));
+      x.schedules = [{ _id: "s_paint", _creationTime: 1790000000000, name: "Paint day", days: "[0,1,2,3,4,5,6]", startTime: "07:00", endTime, department: "Paint", active: true }];
+      x.attendance = Array.from({ length: N }, (_, i) => weeks.map((d, k) => punch(`am${i}_${k}`, `wm${i}`, "clock_in", `${d}T07:00:00`))).flat();
+      x.attendanceCorrections = [];
+      x.attendanceCorrectionReversals = [];
+    });
+    const { t, call } = await limited();
+    await runImport({ dir: exportOf("15:00"), actorEmail: ADMIN, call });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    await runImport({ dir: exportOf("16:00"), actorEmail: ADMIN, call });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    for (const i of [0, N - 1]) for (const d of weeks) expect((await shiftOf(t, `wm${i}`, d))?.scheduleCandidates?.map((s) => s.end)).toEqual(["16:00"]);
+    expect(await t.run(async (ctx) => (await ctx.db.query("settings").first())?.scheduleRecompute ?? null)).toBeNull();
+  }, 300_000);
+
+  test("a release-only workers batch is audited in its own transaction", async () => {
+    const { t, call } = await fresh();
+    await runImport({ dir: DIR, actorEmail: ADMIN, call });
+    const ben = await t.run(async (ctx) => (await ctx.db.query("workers").withIndex("by_legacy_id", (q) => q.eq("legacyId", "w_ben")).first())!);
+    expect(ben.employeeId).not.toBeNull();
+    await t.mutation(internal.importV1.workers, { rows: [], actorEmail: ADMIN, release: { w_ben: ben.employeeId! } });
+    const after = await t.run(async (ctx) => ({
+      ben: (await ctx.db.get(ben._id))!,
+      audit: await ctx.db.query("auditLog").filter((q) => q.eq(q.field("action"), "importV1.releaseEmployeeIds")).collect(),
+    }));
+    expect(after.ben.employeeId).toBeNull();
+    expect(after.audit).toHaveLength(1);
+    expect(JSON.parse(after.audit[0].details as string)).toMatchObject({ released: [{ legacyId: "w_ben", employeeId: ben.employeeId }] });
+  });
+
   test("employee ID releases go in their own capped batches: 2,000 pairwise swaps stay bounded, dry run and real run alike", async () => {
     const N = 2000;
     const exportOf = (swap: boolean) => editedExport((x) => {
