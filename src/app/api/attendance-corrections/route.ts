@@ -20,6 +20,31 @@ function getDate(req: NextRequest) {
   return isValidLocalDateString(date) ? date : null;
 }
 
+// Attendance stores workerId as a plain string, so legacy rows can carry IDs
+// that are not Convex IDs. The corrections functions validate v.id(...)
+// arguments; Convex rejects such a value before the handler runs, and
+// production redacts that rejection to "Server Error". After an unclassified
+// failure, ask Convex whether the IDs could be valid at all, whether this
+// request already has a stored receipt (corrections saved before worker
+// references were validated), and whether anything is stored under the exact
+// worker key on the date. Any doubt keeps the original 500.
+type CorrectionIdClassification = { workerId: boolean; originalAttendanceId: boolean; receiptExists: boolean; storedForDate: boolean };
+
+async function classifyCorrectionIds(
+  error: unknown,
+  args: { workerId: string; originalAttendanceId?: string; requestId?: string; date?: string },
+): Promise<CorrectionIdClassification | null> {
+  if (error instanceof ConvexError) return null;
+  try {
+    const result = await convex.query((api as any).attendanceCorrectionIds.classify, args);
+    const fields = ['workerId', 'originalAttendanceId', 'receiptExists', 'storedForDate'] as const;
+    return fields.every(field => typeof result?.[field] === 'boolean') ? result : null;
+  } catch {
+    // Classification is best effort; the original failure is reported below.
+    return null;
+  }
+}
+
 function isMissingConvexFunction(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   return message.includes('FunctionPathNotFound') || message.includes('Could not find public function');
@@ -34,8 +59,8 @@ export async function GET(req: NextRequest) {
   if (!date) {
     return NextResponse.json({ error: 'date must use YYYY-MM-DD format' }, { status: 400 });
   }
+  const workerId = req.nextUrl.searchParams.get('worker_id') || undefined;
   try {
-    const workerId = req.nextUrl.searchParams.get('worker_id') || undefined;
     const corrections = await convex.query((api as any).attendanceCorrections.list, { date, workerId });
     return NextResponse.json({
       date,
@@ -50,6 +75,24 @@ export async function GET(req: NextRequest) {
         warning: 'Attendance correction storage is waiting for the Convex functions to deploy.',
       });
     }
+    // list cannot filter by a worker ID that is not a Convex ID, but older
+    // corrections may still be stored under that exact key. If any are, read
+    // the date and keep that key's rows so their audit history (and
+    // reversals) stays visible.
+    const ids = workerId ? await classifyCorrectionIds(error, { workerId, date }) : null;
+    if (ids && !ids.workerId && !ids.storedForDate) {
+      return NextResponse.json({ date, corrections: [] });
+    }
+    if (ids && !ids.workerId) {
+      try {
+        const dayCorrections = await convex.query((api as any).attendanceCorrections.list, { date });
+        if (Array.isArray(dayCorrections)) {
+          return NextResponse.json({ date, corrections: dayCorrections.filter(row => row?.worker_id === workerId) });
+        }
+      } catch (dayError) {
+        logApiError('Attendance corrections GET error:', dayError);
+      }
+    }
     logApiError('Attendance corrections GET error:', error);
     return NextResponse.json({ error: 'Failed to fetch attendance corrections' }, { status: 500 });
   }
@@ -60,6 +103,7 @@ export async function POST(req: NextRequest) {
     return unauthorizedApiResponse();
   }
 
+  let ids: { workerId: string; originalAttendanceId?: string; requestId?: string } | null = null;
   try {
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== 'object' || Array.isArray(body)) return NextResponse.json({ error: 'A JSON object is required' }, { status: 400 });
@@ -93,6 +137,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'corrected_timestamp required for added events' }, { status: 400 });
     }
 
+    ids = { workerId, originalAttendanceId, requestId };
     const result = await convex.mutation((api as any).attendanceCorrections.create, {
       requestId,
       date,
@@ -127,6 +172,14 @@ export async function POST(req: NextRequest) {
       'This attendance event already has an active void; reverse that correction before voiding it again': 409,
     });
     if (knownError) return knownError;
+    // A stored receipt for this request means it may have been saved: keep 500.
+    const classified = ids ? await classifyCorrectionIds(error, ids) : null;
+    if (classified && !classified.receiptExists && !classified.workerId) {
+      return NextResponse.json({ error: 'Worker not found.' }, { status: 400 });
+    }
+    if (classified && !classified.receiptExists && !classified.originalAttendanceId) {
+      return NextResponse.json({ error: 'Original attendance event not found.' }, { status: 400 });
+    }
     logApiError('Attendance corrections POST error:', error);
     return NextResponse.json(
       { error: 'Failed to create attendance correction' },
