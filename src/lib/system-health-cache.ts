@@ -28,7 +28,8 @@ export class SystemHealthCache {
   }
 
   private evictExpired() {
-    const now = Date.now();
+    // This is a lifetime, so wall-clock corrections must not change it.
+    const now = performance.now();
     for (const [date, entry] of this.entries) {
       if (entry.expiresAt <= now) this.evict(date);
     }
@@ -51,7 +52,7 @@ export class SystemHealthCache {
     // Concurrent misses in the same generation may complete out of order.
     if ((this.entries.get(date)?.requestId ?? -1) > requestId) return;
     this.entries.delete(date);
-    this.entries.set(date, { expiresAt: Date.now() + SYSTEM_HEALTH_CACHE_TTL_MS, payload, requestId });
+    this.entries.set(date, { expiresAt: performance.now() + SYSTEM_HEALTH_CACHE_TTL_MS, payload, requestId });
     while (this.entries.size > SYSTEM_HEALTH_CACHE_MAX_ENTRIES) {
       this.evict(this.entries.keys().next().value!);
     }
