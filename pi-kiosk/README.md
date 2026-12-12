@@ -123,7 +123,7 @@ rolling changes out to the fleet.
 
 To regenerate, edit the direct inputs (`requirements.txt` or
 `requirements-build.txt`), then run `bash scripts/lock-python-dependencies.sh`
-from the repository root using uv 0.12.13. Existing lock versions are retained
+from the repository root using uv 0.13.4. Existing lock versions are retained
 when compatible; remove the corresponding lock first for an intentional full
 transitive refresh. Review all version/hash changes, validate a fresh server
 install, and provision one Bookworm kiosk before rollout. Installed kiosks pick
