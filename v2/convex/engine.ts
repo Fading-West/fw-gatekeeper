@@ -15,12 +15,6 @@ export async function activeSchedules(ctx: QueryCtx): Promise<ScheduleDef[]> {
   return rows.map((s) => ({ _id: s._id, name: s.name, days: s.days, start: s.start, end: s.end, department: s.department, active: s.active }));
 }
 
-function dateRange(from: string, to: string): string[] {
-  const out: string[] = [];
-  for (let d = from; d <= to; d = addDays(d, 1)) out.push(d);
-  return out;
-}
-
 /** Raw punches and corrections of one worker on the given dates. */
 export async function workerEvidence(ctx: QueryCtx, workerId: Id<"workers">, dates: string[]) {
   const punches: Doc<"punches">[] = [];
@@ -72,7 +66,10 @@ export async function recomputeWorker(
   const { timezone } = await getSettings(ctx);
   const schedules = await activeSchedules(ctx);
   const sorted = [...new Set(dates)].sort();
-  const { effective } = await workerEvidence(ctx, workerId, dateRange(addDays(sorted[0], -1), addDays(sorted[sorted.length - 1], 1)));
+  // Only each date's own window (D-1..D+1), not every date between the first and last: a forward recompute
+  // to a far-future row would otherwise read every day in between and can exceed the transaction read limit.
+  const evidenceDates = [...new Set(sorted.flatMap((d) => [addDays(d, -1), d, addDays(d, 1)]))];
+  const { effective } = await workerEvidence(ctx, workerId, evidenceDates);
   const today = factoryDateOf(now, timezone);
   for (const date of sorted) {
     const window = effective.filter((p: EffectivePunch) => p.factoryDate >= addDays(date, -1) && p.factoryDate <= addDays(date, 1));

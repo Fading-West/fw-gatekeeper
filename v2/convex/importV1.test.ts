@@ -428,6 +428,27 @@ describe("v1 importer", () => {
     expect(dry.recomputed).toBe(real.recomputed);
   }, 120_000);
 
+  test("a schedule change for workers with future-dated punches stays bounded (recompute reads only each date's window)", async () => {
+    // The paged schedule recompute handles many workers per transaction; each used to read every date up to its last future row.
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const N = 25;
+    const today = factoryDateOf(Date.now(), C.factory.defaultTimezone);
+    const ahead = addDays(today, 90);
+    const exportOf = (endTime: string) => editedExport((x) => {
+      x.workers = Array.from({ length: N }, (_, i) => ({ _id: `wg${i}`, _creationTime: 1790000000000, name: `Worker ${i}`, employeeId: `G${i}`, department: "Paint", active: true }));
+      x.schedules = [{ _id: "s_paint", _creationTime: 1790000000000, name: "Paint day", days: "[0,1,2,3,4,5,6]", startTime: "07:00", endTime, department: "Paint", active: true }];
+      x.attendance = Array.from({ length: N }, (_, i) => punch(`ag${i}`, `wg${i}`, "clock_in", `${ahead}T07:00:00`));
+      x.attendanceCorrections = [];
+      x.attendanceCorrectionReversals = [];
+    });
+    const { t, call } = await limited();
+    await runImport({ dir: exportOf("15:00"), actorEmail: ADMIN, call });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    await runImport({ dir: exportOf("16:00"), actorEmail: ADMIN, call });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    for (let i = 0; i < N; i++) expect((await shiftOf(t, `wg${i}`, ahead))?.scheduleCandidates?.map((s) => s.end)).toEqual(["16:00"]);
+  }, 120_000);
+
   test("employee ID releases go in their own capped batches: 2,000 pairwise swaps stay bounded, dry run and real run alike", async () => {
     const N = 2000;
     const exportOf = (swap: boolean) => editedExport((x) => {
