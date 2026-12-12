@@ -26,7 +26,7 @@ audited corrections; supervisors need actions, not noise).
  │ http.ts  /kiosk/v1/*  (device credential → kiosk row)                                       │
  │ ingest mutations ─► punches / corrections (immutable evidence)                              │
  │                 └─► engine.recompute(worker, date±1) ─► shifts + exceptions (stored rows)   │
- │ crons: engine 5 min · kiosk status+alerts 15 min · session expiry 1 min                     │
+ │ crons: engine 5 min · kiosk status+alerts 15 min · session expiry 1 min · enroll expiry 1 h │
  │ public queries/mutations (role-checked) ◄──── WebSocket (useQuery / useMutation) ─────┐     │
  └───────────────────────────────────────────────────────────────────────────────────────┼─────┘
                                                                                          │
@@ -89,6 +89,7 @@ handoff, and keep every other builder compiling.
 | `members` | portal account (+ `users`/auth tables from Convex Auth) | role ∈ admin/supervisor/viewer; ≥1 active admin always; `kioskPin` is a PBKDF2 hash, never plaintext |
 | `settings` | singleton `key:"factory"` | timezone editable only while `punches` is empty (R-TZ-02) |
 | `rosterCounter` | singleton `key:"roster"` | +1 in the same mutation as every worker write; `lastPurgeSequence` set on purge |
+| `pendingEnrollments` | kiosk enrollment awaiting approval (R-PIN-04) | unique (`kioskId`, `requestKey`); `template` non-null iff `status` is `pending`; never read by the roster |
 | `workers` | person | `employeeId` unique (uppercase, trimmed) when set; `rosterSequence` = counter value of its last write; `template` null after purge; `deactivatedAt` set iff inactive |
 | `schedules` | shift template | `days` sorted unique 0..6; `supported=false` only for imported rule-breakers |
 | `kiosks` | device | `credentialHash` = sha256 hex of full token, unique; `status`/`warnings` materialized; at most one `pendingReceipt` |
@@ -183,10 +184,13 @@ mutation once; `expectedRevision` guards concurrent editors (no request-id recei
 | `workers.get` | query | A S V | `{ workerId, date }` | `WorkerDetail` |
 | `workers.shifts` | query | A S V | `{ workerId, from, to }` (≤31 days) | `ShiftView[]` |
 | `workers.create` | mutation | A S | `{ name, employeeId?, department }` | `{ workerId }` (`EMPLOYEE_ID_TAKEN`) |
-| `workers.update` | mutation | A S | `{ workerId, name?, employeeId?: string \| null, department? }` | `null` |
+| `workers.update` | mutation | A (S: unchanged values only, R-AUTH-01) | `{ workerId, name?, employeeId?: string \| null, department? }` | `null` (`FORBIDDEN`) |
 | `workers.setActive` | mutation | A | `{ workerId, active }` | `null` |
 | `workers.saveTemplate` | mutation | A S | `{ workerId, modelVersion, embeddings: number[][], consentAgeMs }` | `SaveTemplateResult` |
 | `workers.purgeBiometrics` | mutation | A | `{ workerId, reason }` | `{ purgedAt }` |
+| `kioskEnrollments.list` | query | A S | `{}` | `PendingEnrollmentView[]` (pending only, oldest first) |
+| `kioskEnrollments.approve` | mutation | A S, not the PIN's owner | `{ pendingId }` | `{ workerId }` (`FORBIDDEN`; `INVALID_ARGUMENT` when decided or expired) |
+| `kioskEnrollments.reject` | mutation | A S | `{ pendingId }` | `null` (`INVALID_ARGUMENT` when decided) |
 | `schedules.list` | query | A S V | `{}` | `ScheduleRow[]` |
 | `schedules.create` | mutation | A | `{ name, days, start, end, department?: string \| null }` | `{ scheduleId }` |
 | `schedules.update` | mutation | A | `{ scheduleId, name?, days?, start?, end?, department? }` | `null` |
@@ -197,6 +201,12 @@ mutation once; `expectedRevision` guards concurrent editors (no request-id recei
 `QUALITY_REJECTED` (`details: QualityRejection`), `MODEL_VERSION_MISMATCH` (≠ `C.face.modelVersion`),
 `CONSENT_STALE` (`consentAgeMs` outside 0..**600000**). Server sets `consentAt = now - consentAgeMs`.
 A purged worker can be re-enrolled only after `setActive(true)`.
+
+`kioskEnrollments.approve` applies what a kiosk enrollment held (§6.6): a new worker is inserted
+(`joinedAt` = approval time; employee ID checked again), then the template is stored exactly as
+`saveTemplate` does but with `via:"kiosk"`, `consentAt`/`consentBy` from the kiosk, and the kiosk id;
+the roster counter moves. Approve, reject and the hourly expiry (`enrollment.kioskApprovalDays`)
+each clear the pending row's `template` and audit (`kioskEnrollments.*`).
 
 ### 5.5 Kiosks and records
 
@@ -343,10 +353,17 @@ bad row never blocks the queue (this replaces v1's bisection, `pi-kiosk/sync.py:
   "embeddings": ["<b64 2048B>", "<b64>", "<b64>"],
   "modelVersion": "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512", "consentAgeMs": 41000 }
 ```
-→ 200 `{ "workerId": "j97…", "templateUpdatedAt": 1765390000400, "rosterSequence": 4531 }`.
+→ 200 `{ "status": "pending", "pendingId": "pe3…", "workerId": "j97…" | null, "expiresAt": 1765994800400,
+"message": "Saved. It waits for approval in the dashboard by another supervisor or an admin (within 7 days)." }`.
 Server verifies the PIN (PBKDF2 via `crypto.subtle`; if the Convex runtime lacks PBKDF2, an internal
-`"use node"` action with `node:crypto`; R-PIN-04; 5 failures → 429 `PIN_LOCKED` for 300 s), runs `consistencyGate`, stores `meanTemplate` with `via:"kiosk"`, `consentBy: supervisorId`.
-Same `requestKey` from the same kiosk with a correct PIN → same 200 (stored on `workers.enrollRequestKey`). Errors: 403 `PIN_INVALID`,
+`"use node"` action with `node:crypto`; R-PIN-04; 5 failures → 429 `PIN_LOCKED` for 300 s), checks the
+worker (known and active) or the new worker (employee ID free), consent and model version, runs
+`consistencyGate`, and stores `meanTemplate` in `pendingEnrollments` with `consentBy: supervisorId`.
+Nothing on the worker or the roster changes until `kioskEnrollments.approve` (§5.4); `workerId` is
+null for a new worker. The kiosk shows "Face saved. It waits for approval…" when `status` is
+`"pending"` (a body without `status` is the pre-approval server: "Face saved").
+Same `requestKey` from the same kiosk with a correct PIN → the same enrollment's current body (status
+may by then be `approved`, `rejected` or `expired`). Errors: 403 `PIN_INVALID`,
 409 `MODEL_VERSION_MISMATCH` / `EMPLOYEE_ID_TAKEN`, 422 `QUALITY_REJECTED` (`details` as
 `QualityRejection`) / `CONSENT_STALE`. Kiosk enrollment requires the network (no offline enroll).
 
@@ -575,7 +592,7 @@ a desktop. Times shown in factory time, e.g. "7:02 AM", dates "Tue Dec 9".
 | `/login` | Sign-in, forced password change | `signIn`, `members.me`, `members.changePassword` | plain errors |
 | `/` (Today) | who's in / missing / needs attention | `today.get`, `exceptions.counts` | counts, attention list (each item links to its fix), department coverage, worker list with filters, kiosk strip |
 | `/review?date=` | exceptions → correction → closeout | `exceptions.*`, `corrections.*`, `closeouts.*` | one queue; selecting an item shows evidence timeline (D-1..D+1), the suggested fix as one button (pre-filled), review/ignore with note, corrections with reverse; closeout panel with blockers, acknowledge + note, complete/reopen, "changed since signing" |
-| `/people`, `/people/:id` | workers, enrollment, schedules | `workers.*`, `schedules.*`, `face/web` | add/edit worker, Enroll (consent checkbox → webcam → 3 good frames with live quality hints → save), re-enroll badge, deactivate/purge (admin, reason), schedules editor (same-day only) |
+| `/people`, `/people/:id` | workers, enrollment, schedules | `workers.*`, `schedules.*`, `kioskEnrollments.*`, `face/web` | kiosk enrollments to approve (A/S, hidden when none), add/edit worker, Enroll (consent checkbox → webcam → 3 good frames with live quality hints → save), re-enroll badge, deactivate/purge (admin, reason), schedules editor (same-day only) |
 | `/kiosks` | status, credentials, recognition tuning | `kiosks.*` | status + warnings + purge confirmation, issue credential (token shown once, copy button), revoke, settings (threshold/margin/liveness), attempts stats |
 | `/records` | punch log + CSV | `records.*` | day log incl. voided/manual/suspect markers; hours CSV for a range (withheld rows say why) |
 | `/settings` | accounts, password, help | `members.*`, `settings.*` | accounts (admin), own password and kiosk PIN, short help text per area |
@@ -608,10 +625,10 @@ hoursCsv(rows: HoursRow[], tz: string): string                                  
 ```
 `convex/`: `http.ts` (kiosk routes), `engine.ts` (recompute + upsert exceptions per R-EXC-03/04),
 crons (`engine` 5 min, `kiosks.refreshStatus` 5 min, `alerts.check` 15 min, `access.expireSessions`
-1 min), `alerts.ts` (Resend email through the `alertEmails` outbox with retries, R-ALERT-03; env
-`RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`, `SITE_URL`; unset → log only, no rows; the
-alerts cron also reschedules lost deliveries and deletes old rows), `activity.ts` (§6.8),
-`importV1.ts`, `devtools.ts`.
+1 min, `kioskEnrollments.expire` 1 h), `alerts.ts` (Resend email through the `alertEmails` outbox with
+retries, R-ALERT-03; env `RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`, `SITE_URL`; unset →
+log only, no rows; the alerts cron also reschedules lost deliveries and deletes old rows),
+`activity.ts` (§6.8), `importV1.ts`, `devtools.ts`.
 
 **v1 importer** (`node scripts/import-v1.ts --export DIR --actor-email E [--dry-run]`): reads an
 unzipped `npx convex export` (`<table>/documents.jsonl`) and calls internal mutations in batches of

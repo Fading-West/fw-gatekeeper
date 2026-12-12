@@ -1,11 +1,12 @@
 // /people (workers) and /people?tab=schedules.
 import { useMutation, useQuery } from "convex/react";
 import { type FormEvent, useState } from "react";
-import type { WorkerRow } from "../../../domain";
+import type { PendingEnrollmentView, WorkerRow } from "../../../domain";
 import { api } from "../convex";
 import { Link, navigate, setQuery, useLocation } from "../lib/router";
-import { useSession } from "../lib/session";
-import { Boundary, Button, cx, Dialog, Empty, List, Loading, Notice, PageHeader, Pill, TextInput, type Tone, useRun } from "../ui";
+import { useNow, useSession } from "../lib/session";
+import { formatDateTime } from "../lib/time";
+import { Boundary, Button, Confirm, cx, Dialog, Empty, List, Loading, Notice, PageHeader, Pill, Section, TextInput, type Tone, useRun } from "../ui";
 import { Schedules } from "./Schedules";
 
 export function faceStatus(w: Pick<WorkerRow, "active" | "enrolled" | "needsReenroll" | "biometricsPurgedAt">): { text: string; tone: Tone } {
@@ -66,6 +67,11 @@ function Workers() {
 
   return (
     <>
+      {canEdit && (
+        <Boundary label="Kiosk enrollments waiting for approval didn't load.">
+          <PendingEnrollments />
+        </Boundary>
+      )}
       <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
         <div role="group" aria-label="Show" className="flex gap-1.5">
           {chips.map(([id, label]) => (
@@ -127,6 +133,71 @@ function Workers() {
       )}
       <AddWorker open={adding} onClose={() => setAdding(false)} departments={[...new Set((rows ?? []).map((w) => w.department))].sort()} />
     </>
+  );
+}
+
+/** Kiosk enrollments wait here until a member other than the PIN's owner approves them (R-PIN-04). Hidden when empty. */
+function PendingEnrollments() {
+  const rows = useQuery(api.kioskEnrollments.list, {});
+  if (!rows?.length) return null;
+  return (
+    <Section title="Kiosk enrollments to approve" aside="Faces saved at a kiosk work only after approval.">
+      <List>
+        {rows.map((p) => (
+          <PendingRow key={p.pendingId} p={p} />
+        ))}
+      </List>
+    </Section>
+  );
+}
+
+function PendingRow({ p }: { p: PendingEnrollmentView }) {
+  const { tz } = useSession();
+  const now = useNow();
+  const approve = useMutation(api.kioskEnrollments.approve);
+  const reject = useMutation(api.kioskEnrollments.reject);
+  const [confirming, setConfirming] = useState(false);
+  const { run, busy, error } = useRun();
+  const expired = p.expiresAt <= now;
+  return (
+    <li className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center">
+      <div className="min-w-0 flex-1">
+        <p className="flex flex-wrap items-center gap-2 text-[15px] font-medium">
+          {p.workerId && !p.isNew ? (
+            <Link href={`/people/${p.workerId}`} className="text-action hover:underline">
+              {p.name}
+            </Link>
+          ) : (
+            p.name
+          )}
+          <Pill tone={p.isNew ? "action" : "info"}>{p.isNew ? "New worker" : "New face"}</Pill>
+          {expired && <Pill tone="warn">Expired</Pill>}
+        </p>
+        <p className="text-[13px] text-muted">
+          {p.department}
+          {p.employeeId && `, ID ${p.employeeId}`}. Saved at {p.kioskName} by {p.supervisorName}, {formatDateTime(p.submittedAt, tz)}.
+          {!p.canApprove && !expired && " Someone else must approve it, because your PIN was used."}
+        </p>
+        {error && <Notice tone="crit">{error}</Notice>}
+      </div>
+      <div className="flex gap-2">
+        {p.canApprove && !expired && (
+          <Button variant="primary" busy={busy} onClick={() => run(() => approve({ pendingId: p.pendingId }))}>
+            Approve
+          </Button>
+        )}
+        <Button onClick={() => setConfirming(true)}>{expired ? "Remove" : "Reject"}</Button>
+      </div>
+      <Confirm
+        open={confirming}
+        onClose={() => setConfirming(false)}
+        title={`Reject ${p.name}'s face?`}
+        body={p.isNew ? "The face scans are deleted and the worker is not added." : "The face scans are deleted. Nothing about the worker changes."}
+        confirmLabel="Reject"
+        danger
+        onConfirm={() => reject({ pendingId: p.pendingId })}
+      />
+    </li>
   );
 }
 

@@ -417,8 +417,10 @@ for enrollment and a different detector at the door (audit finding).
 
 ## 14. People and access
 
-**R-AUTH-01 Roles.** Admin (everything), supervisor (review, correct, close out, enroll, edit
-workers), viewer (read only). **CHANGED** name: v1 "enrollment" role is v2 "supervisor"
+**R-AUTH-01 Roles.** Admin (everything), supervisor (review, correct, close out, add workers,
+enroll faces), viewer (read only). Only an admin can change an existing worker's name, employee ID
+or department; a supervisor's save that leaves all three unchanged is accepted.
+v1: `convex/workers.ts:336-342`. **CHANGED** name: v1 "enrollment" role is v2 "supervisor"
 (same permissions, `convex/shiftCloseouts.ts:586`).
 
 **R-AUTH-02 Accounts are invite only.** Only an admin creates accounts, with a temporary password
@@ -438,7 +440,12 @@ v1: `pi-kiosk/kiosk_ui_auth.py:20-22`.
 
 **R-PIN-04** Kiosk enrollment also sends the PIN to the server, which checks it again (and applies
 the same lockout), so a stolen kiosk credential without a supervisor's PIN cannot enroll faces.
-Known limit: kiosks hold PIN hashes so supervisor mode works offline, and a 6-8 digit PIN can be
-guessed offline from a stolen hash. Every kiosk enrollment is audited with its kiosk and supervisor.
-If kiosk enrollment must resist a stolen kiosk, the follow-up is dashboard approval of kiosk
-enrollments (owner decision).
+Kiosks hold PIN hashes so supervisor mode works offline, and a 6-8 digit PIN can be guessed offline
+from a stolen hash, so a kiosk enrollment that passes every check is only saved as **waiting for
+approval**: it is not on the roster and is never used for matching, and a worker being re-enrolled
+keeps their current face until then. An admin or supervisor other than the one whose PIN was used
+approves it in the dashboard, which adds the worker or replaces the face exactly as the kiosk would
+have; anyone who can approve may reject it instead (the PIN's owner may reject their own), which
+deletes the face scans. Unapproved enrollments expire after **7 days** and their scans are deleted.
+Every submit, approval, rejection and expiry is audited with its kiosk and supervisor. Enrollment
+in the dashboard by a signed-in admin or supervisor takes effect at once.

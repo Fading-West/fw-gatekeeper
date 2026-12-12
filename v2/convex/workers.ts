@@ -32,7 +32,7 @@ async function getWorker(ctx: QueryCtx, id: Id<"workers">) {
   return w;
 }
 
-async function assertEmployeeIdFree(ctx: QueryCtx, employeeId: string | null, self?: Id<"workers">) {
+export async function assertEmployeeIdFree(ctx: QueryCtx, employeeId: string | null, self?: Id<"workers">) {
   if (!employeeId) return;
   const other = await ctx.db.query("workers").withIndex("by_employee_id", (q) => q.eq("employeeId", employeeId)).first();
   if (other && other._id !== self) fail("EMPLOYEE_ID_TAKEN", "Another worker already has this employee ID.");
@@ -58,12 +58,8 @@ export async function insertWorker(ctx: MutationCtx, a: { name: string; employee
   return workerId;
 }
 
-/** R-ENROLL-02/03 + CONTRACT 5.4 checks, then store the mean template. Shared by the dashboard and kiosk enrollment. */
-export async function storeTemplate(ctx: MutationCtx, worker: Doc<"workers">, a: {
-  modelVersion: string; embeddings: number[][]; consentAgeMs: number; via: "dashboard" | "kiosk";
-  consentBy: Id<"members">; kioskId: Id<"kiosks"> | null; enrollRequestKey?: string | null;
-}) {
-  if (!worker.active) fail("INVALID_ARGUMENT", "Reactivate this worker before enrolling a face.");
+/** R-ENROLL-02/03 + CONTRACT 5.4 checks; returns the mean template. Shared by the dashboard and kiosk enrollment. */
+export function buildTemplate(a: { modelVersion: string; embeddings: number[][]; consentAgeMs: number }) {
   if (a.modelVersion !== C.face.modelVersion) fail("MODEL_VERSION_MISMATCH", "This face scan was made with a different model. Update the app and try again.");
   if (!(a.consentAgeMs >= 0 && a.consentAgeMs <= C.enrollment.consentMaxAgeMs)) fail("CONSENT_STALE", "Consent is older than 10 minutes. Ask again and retake the photos.");
   const n = a.embeddings.length;
@@ -75,20 +71,30 @@ export async function storeTemplate(ctx: MutationCtx, worker: Doc<"workers">, a:
   }
   const gate = consistencyGate(a.embeddings);
   if (!gate.ok) fail("QUALITY_REJECTED", "The photos do not look like the same person. Retake them.", { keptIndexes: gate.kept, disagreeingPairs: gate.disagreeing });
+  return { embedding: Array.from(meanTemplate(gate.kept.map((i) => a.embeddings[i]))), modelVersion: a.modelVersion, kept: gate.kept };
+}
+
+export const requireActiveForEnroll = (worker: Doc<"workers">) => {
+  if (!worker.active) fail("INVALID_ARGUMENT", "Reactivate this worker before enrolling a face.");
+};
+
+/** Store a checked template on the worker (bumps the roster, audits). Dashboard saves and approved kiosk enrollments. */
+export async function writeTemplate(ctx: MutationCtx, worker: Doc<"workers">, t: {
+  embedding: number[]; modelVersion: string; kept: number[]; consentAt: number; via: "dashboard" | "kiosk";
+  consentBy: Id<"members">; kioskId: Id<"kiosks"> | null; actor: Id<"members">;
+}) {
+  requireActiveForEnroll(worker);
   const now = Date.now();
-  const template = Array.from(meanTemplate(gate.kept.map((i) => a.embeddings[i])));
   const rosterSequence = await bumpRoster(ctx);
   await ctx.db.patch(worker._id, {
-    template: { embedding: template, modelVersion: a.modelVersion, updatedAt: now, via: a.via, consentAt: now - a.consentAgeMs, consentBy: a.consentBy, kioskId: a.kioskId },
+    template: { embedding: t.embedding, modelVersion: t.modelVersion, updatedAt: now, via: t.via, consentAt: t.consentAt, consentBy: t.consentBy, kioskId: t.kioskId },
     rosterSequence,
-    ...(a.enrollRequestKey ? { enrollRequestKey: a.enrollRequestKey } : {}),
   });
   await audit(ctx, {
-    actor: a.via === "kiosk" && a.kioskId ? { kind: "kiosk", id: a.kioskId } : { kind: "member", id: a.consentBy },
-    action: "workers.saveTemplate", targetTable: "workers", targetId: worker._id,
-    details: { via: a.via, consentBy: a.consentBy, kept: gate.kept, modelVersion: a.modelVersion },
+    actor: { kind: "member", id: t.actor }, action: "workers.saveTemplate", targetTable: "workers", targetId: worker._id,
+    details: { via: t.via, consentBy: t.consentBy, kioskId: t.kioskId, kept: t.kept, modelVersion: t.modelVersion },
   });
-  return { workerId: worker._id, templateUpdatedAt: now, keptIndexes: gate.kept, rosterSequence };
+  return { workerId: worker._id, templateUpdatedAt: now, keptIndexes: t.kept, rosterSequence };
 }
 
 export const list = query({
@@ -147,11 +153,15 @@ export const update = mutation({
     const actor = await requireMember(ctx, AS);
     const w = await getWorker(ctx, a.workerId);
     const employeeId = a.employeeId === undefined ? w.employeeId : normalizeEmployeeId(a.employeeId);
-    if (employeeId !== w.employeeId) await assertEmployeeIdFree(ctx, employeeId, w._id);
     const next = {
       name: a.name === undefined ? w.name : requireText(a.name, "Name"),
       employeeId, department: a.department === undefined ? w.department : a.department.trim(),
     };
+    // R-AUTH-01 (v1 convex/workers.ts:336-342): only an admin changes identity or department; an unchanged value is fine.
+    if (actor.role !== "admin" && (next.name !== w.name || next.employeeId !== w.employeeId || next.department !== w.department)) {
+      fail("FORBIDDEN", "Only an admin can change a worker's name, employee ID or department.");
+    }
+    if (employeeId !== w.employeeId) await assertEmployeeIdFree(ctx, employeeId, w._id);
     await ctx.db.patch(w._id, { ...next, rosterSequence: await bumpRoster(ctx) });
     if (next.department !== w.department) await recomputeWorkerForward(ctx, w._id);
     await audit(ctx, {
@@ -180,7 +190,9 @@ export const saveTemplate = mutation({
   handler: async (ctx, a): Promise<SaveTemplateResult> => {
     const actor = await requireMember(ctx, AS);
     const w = await getWorker(ctx, a.workerId);
-    const r = await storeTemplate(ctx, w, { ...a, via: "dashboard", consentBy: actor._id, kioskId: null });
+    requireActiveForEnroll(w);
+    const t = buildTemplate(a);
+    const r = await writeTemplate(ctx, w, { ...t, consentAt: Date.now() - a.consentAgeMs, via: "dashboard", consentBy: actor._id, kioskId: null, actor: actor._id });
     return { workerId: r.workerId, templateUpdatedAt: r.templateUpdatedAt, keptIndexes: r.keptIndexes };
   },
 });
