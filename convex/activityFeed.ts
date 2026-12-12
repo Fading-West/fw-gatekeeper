@@ -99,10 +99,15 @@ export const read = internalQuery({
     if (!sourceAccount || !sourceMember) {
       return { authorized: false as const, reason: "mapping_missing" as const };
     }
+    // Match assertPortalRole: a disabled member is denied before its password
+    // flag, which resets also set on disabled accounts and rotation cannot clear.
+    if (!sourceMember.active) {
+      return { authorized: false as const, reason: "permission_denied" as const };
+    }
     if (sourceMember.mustChangePassword === true) {
       return { authorized: false as const, reason: "PASSWORD_CHANGE_REQUIRED" as const };
     }
-    if (!sourceMember.active || sourceMember.role !== "admin") {
+    if (sourceMember.role !== "admin") {
       return { authorized: false as const, reason: "permission_denied" as const };
     }
 
