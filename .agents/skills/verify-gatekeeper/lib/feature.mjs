@@ -32,7 +32,9 @@ export async function browserEnvNames(state) {
   const wrapper = path.join(state.run, 'home', 'chromium-env-probe.sh');
   const names = path.join(state.run, 'home', 'chromium-env-names.txt');
   fs.rmSync(names, { force: true });
-  fs.writeFileSync(wrapper, `#!/bin/sh\nenv | cut -d= -f1 | sort -u > '${names}'\nexec '${chromiumPath(state)}' "$@"\n`, { mode: 0o700 });
+  // A configured run directory or Chromium executable path can contain apostrophes.
+  const shellQuote = (value) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+  fs.writeFileSync(wrapper, `#!/bin/sh\nenv | cut -d= -f1 | sort -u > ${shellQuote(names)}\nexec ${shellQuote(chromiumPath(state))} "$@"\n`, { mode: 0o700 });
   const browser = await launchBrowser(state, { executablePath: wrapper });
   await browser.close();
   // PWD, SHLVL, OLDPWD and _ are set by the wrapper's own /bin/sh.
