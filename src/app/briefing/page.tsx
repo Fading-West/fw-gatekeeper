@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { AttendanceQueueEvidencePanel } from '@/components/AttendanceQueueEvidence';
 import { useSearchParams } from 'next/navigation';
-import { formatFactoryLocalDateTime } from '@/lib/date';
+import { formatFactoryLocalDateTime, isValidLocalDateString } from '@/lib/date';
 import { useFactoryDateSelection } from '@/hooks/useFactoryDateSelection';
 import { FactoryDatePage } from '@/components/FactoryDatePage';
 import { FactoryDayNotice } from '@/components/FactoryDayNotice';
@@ -218,6 +218,9 @@ function ShiftBriefingPageContent() {
   }, [queryDepartment, queryStatus]);
 
   const loadBriefing = useCallback(async (signal: AbortSignal): Promise<ShiftBriefingResponse> => {
+    // A cleared or partial date field sends ?date=, which the API resolves to
+    // factory today; that response can never match the blank selection.
+    if (!isValidLocalDateString(date)) throw new Error('Choose a date to view the shift briefing.');
     const res = await fetch(`/api/shift-briefing?date=${date}`, { cache: 'no-store', signal });
     const body = await res.json();
     if (!res.ok) throw new Error(body?.error || 'Failed to load shift briefing');
