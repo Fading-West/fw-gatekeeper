@@ -70,14 +70,14 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       {children}
 
       {/* Toast container */}
-      <div role="status" aria-live="polite" className="fixed bottom-24 right-6 z-50 flex flex-col gap-2 pointer-events-none md:bottom-8 md:right-8">
+      <div role="status" aria-live="polite" className="fixed bottom-24 right-6 z-50 flex max-w-[calc(100%_-_3rem)] flex-col gap-2 pointer-events-none md:bottom-8 md:right-8">
         {toasts.map((t) => (
           <div
             key={t.id}
             className={`${t.exiting ? 'toast-exit' : 'toast-enter'} pointer-events-auto flex items-center gap-3 px-4 py-3 bg-navy-800/95 backdrop-blur-lg border ${borderMap[t.type]} rounded-xl shadow-xl shadow-black/30 max-w-sm`}
           >
             {iconMap[t.type]}
-            <span className="text-sm text-slate-200 font-body">{t.message}</span>
+            <span className="min-w-0 wrap-anywhere text-sm text-slate-200 font-body">{t.message}</span>
           </div>
         ))}
       </div>
