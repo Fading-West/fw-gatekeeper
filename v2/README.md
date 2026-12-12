@@ -17,6 +17,8 @@ What changes: less code, faster, a clearer dashboard.
 
 Read next: [`CONTRACT.md`](CONTRACT.md) (how it is built), [`spec/rules.md`](spec/rules.md) (the
 attendance rules, for owner approval), [`spec/constants.json`](spec/constants.json) (every number).
+Moving production from v1: [`docs/CUTOVER.md`](docs/CUTOVER.md) (decisions, hosting, rehearsal import,
+parallel run, cutover, rollback, retirement).
 
 ## Run locally
 
@@ -71,8 +73,13 @@ npm run e2e -- --backend-only                                    # no face/kiosk
 `E2E_CLOUD_PORT`/`E2E_SITE_PORT` move it off 3210/3211 (`.env.local` then points there until the next
 `npm run convex:local`).
 
-Importing v1 data (synthetic exports only, local backend only):
-`npm run import:v1 -- --export <unzipped convex export dir> --actor-email admin@example.com`.
+Importing v1 data (here: synthetic exports and the local backend):
+`npm run import:v1 -- --export spec/fixtures/v1-export --actor-email admin@example.com [--dry-run]`.
+It prints a summary and writes a JSON report (`--report FILE`). A rerun updates what changed in v1
+and never deletes v2-only rows. `--dry-run` runs every backend check and then rolls each batch back.
+`npm run compare:hours` compares v1 and v2 hours per worker-day. Cloud targets (`--url`, with the key
+in `CONVEX_DEPLOY_KEY`) and the production first admin (`members:createFirstAdmin`) are covered in
+[`docs/CUTOVER.md`](docs/CUTOVER.md).
 
 ## Layout
 
@@ -86,5 +93,6 @@ v2/
   face/        python/ (fwg_face package) and web/ (browser module)
   kiosk/       fwg_kiosk package and deploy/ scripts
   eval/        recognition accuracy harness
-  scripts/     model fetch, v1 importer, e2e
+  scripts/     model fetch, v1 importer and hours comparison, e2e
+  docs/        CUTOVER.md (v1 -> v2 runbook)
 ```
