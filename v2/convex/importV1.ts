@@ -11,7 +11,7 @@ import { parseV1Days, parseV1Timestamp, V1_KIOSK_DIRECTION } from "../domain/v1"
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
-import { recomputeWorker, scheduleForwardRecompute } from "./engine";
+import { recomputeWorker, scheduleForwardRecompute, startWorkerLater } from "./engine";
 import { insertKiosk } from "./kiosks";
 import { audit, bumpRoster, fail, getSettings, normalizeEmployeeId } from "./lib";
 
@@ -153,7 +153,7 @@ const importWorker: Each = async (ctx, w, r, { tz, released }) => {
     const today = factoryDateOf(now, tz);
     await recomputeWorker(ctx, existing._id, [today], now);
     const later = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", existing._id).gt("factoryDate", today)).first();
-    if (later) await ctx.scheduler.runAfter(0, internal.engine.recomputeWorkerLater, { workerId: existing._id, after: today });
+    if (later) await startWorkerLater(ctx, existing._id, today);
   }
   r.updated++;
   r.changes.push({ table: "workers", id: w._id, action: "updated", fields });

@@ -109,7 +109,7 @@ export const recomputeAround = (ctx: MutationCtx, workerId: Id<"workers">, date:
  * Recompute every active worker on `dates`, 50 per transaction, continuing via the scheduler. With `forward`
  * (R-SCHED-04), each worker's own rows after today also go to its paged `recomputeWorkerLater` job, so a transaction
  * stays bounded however many future dates the workers have.
- * The token clears with the last worker page: closeouts only cover today and earlier, which this page has done.
+ * The token clears with the last worker page; closeouts also wait for the counted per-worker chains (startWorkerLater).
  */
 export const recomputeBatch = internalMutation({
   args: { dates: v.array(v.string()), cursor: v.union(v.string(), v.null()), token: v.optional(v.string()), forward: v.optional(v.boolean()) },
@@ -122,7 +122,7 @@ export const recomputeBatch = internalMutation({
     for (const w of page.page) {
       await recomputeWorker(ctx, w._id, dates, now);
       if (forward && await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", w._id).gt("factoryDate", today)).first()) {
-        await ctx.scheduler.runAfter(0, internal.engine.recomputeWorkerLater, { workerId: w._id, after: today });
+        await startWorkerLater(ctx, w._id, today);
       }
     }
     if (!page.isDone) await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates, cursor: page.continueCursor, token, forward });
@@ -150,10 +150,28 @@ export const recomputeWorkerLater = internalMutation({
     for (const s of page) await recomputeWorker(ctx, workerId, [s.factoryDate], now);
     if (page.length === LATER_PAGE) {
       await ctx.scheduler.runAfter(0, internal.engine.recomputeWorkerLater, { workerId, after: page[page.length - 1].factoryDate });
+    } else {
+      await countForwardJobs(ctx, -1); // the chain is done
     }
     return null;
   },
 });
+
+/**
+ * Start a worker's forward chain in the caller's transaction and count it, so closeout completion waits until every
+ * chain is done (R-CLOSE-04): across factory midnight a pending future date becomes today before its job runs.
+ */
+export async function startWorkerLater(ctx: MutationCtx, workerId: Id<"workers">, after: string) {
+  await countForwardJobs(ctx, 1);
+  await ctx.scheduler.runAfter(0, internal.engine.recomputeWorkerLater, { workerId, after });
+}
+
+async function countForwardJobs(ctx: MutationCtx, delta: number) {
+  const { doc } = await getSettings(ctx);
+  const forwardJobs = Math.max(0, (doc?.forwardJobs ?? 0) + delta);
+  if (doc) await ctx.db.patch(doc._id, { forwardJobs });
+  else await ctx.db.insert("settings", { key: "factory", factoryName: "", timezone: C.factory.defaultTimezone, forwardJobs });
+}
 
 /**
  * Cron (every engine.recomputeCronMinutes): today and yesterday for every active worker (R-EXC-02), plus inactive

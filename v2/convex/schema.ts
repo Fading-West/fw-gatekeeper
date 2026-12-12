@@ -120,6 +120,8 @@ export default defineSchema({
     timezone: v.string(), // IANA, default constants.factory.defaultTimezone
     // Set while the forward recompute after a schedule edit runs; closeout completion waits for it.
     scheduleRecompute: v.optional(nullable(v.string())),
+    // Per-worker forward recompute chains (engine.recomputeWorkerLater) still running; closeout completion waits for 0.
+    forwardJobs: v.optional(v.number()),
   }).index("by_key", ["key"]),
 
   /** Singleton key "roster". Incremented in the same transaction as every worker write (R-BIO-03). */
