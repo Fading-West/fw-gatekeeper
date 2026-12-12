@@ -16,3 +16,14 @@ it('renders no action column unless a caller provides row actions', () => {
   expect(withAction).toContain('Fix event');
   expect(withAction).toContain('Fix other');
 });
+
+it('does not report an unrecognized legacy event as a clock-out', () => {
+  const legacy = { ...event, event_type: 'break_start' as AttendanceWithWorker['event_type'] };
+  const result = renderToStaticMarkup(<AttendanceTable events={[legacy]} />);
+  expect(result).not.toContain('Clock Out');
+  expect(result).toContain('Unknown event');
+});
+
+it('keeps the clock-out label for recorded exits', () => {
+  expect(renderToStaticMarkup(<AttendanceTable events={[{ ...event, event_type: 'clock_out' }]} />)).toContain('Clock Out');
+});
