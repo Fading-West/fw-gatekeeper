@@ -246,6 +246,20 @@ export default defineSchema({
     .index("by_kiosk_condition", ["kioskId", "condition", "resolvedAt"])
     .index("by_resolved", ["resolvedAt"]),
 
+  /** Alert email outbox (R-ALERT-03): one row per email, retried until delivered or given up. */
+  alertEmails: defineTable({
+    subject: v.string(),
+    text: v.string(),
+    status: v.union(v.literal("pending"), v.literal("delivered"), v.literal("failed")),
+    attempts: v.number(),
+    nextAttemptAt: v.number(),
+    lastError: nullable(v.string()),
+    createdAt: v.number(),
+    finishedAt: nullable(v.number()),
+  })
+    .index("by_status_next", ["status", "nextAttemptAt"])
+    .index("by_status_created", ["status", "createdAt"]),
+
   // ------------------------------------------------------------ evidence
   punches: defineTable({
     workerId: v.id("workers"),
