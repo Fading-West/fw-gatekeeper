@@ -57,6 +57,7 @@ export interface ProactiveSystemHealth {
       never_synced?: number;
       [key: string]: number | undefined;
     };
+    rows?: Array<{ id?: string; name?: string; device_issues?: string[] } | null>;
   };
   warnings?: string[];
 }
@@ -310,6 +311,47 @@ function isCriticalSystemWarning(warning: string) {
     normalized.includes('not ready') ||
     normalized.includes('unavailable')
   );
+}
+
+// Route-generated health text embeds counts (queued, quarantined or
+// review-pending records; stale or offline kiosks). Leave counts and their
+// plurals out of identity so an update to an ongoing issue reads as changed,
+// not new; the full text stays in the Sentinel signature.
+function normalizeGeneratedHealthText(text: string) {
+  return text.replace(/\d+/g, '#').replace(/\b(\w+?)s\b/g, '$1');
+}
+
+// Unknown kiosk degradation reasons arrive free-form as `degraded (<reason>)`
+// and may carry fault codes, so keep them verbatim. Only the kiosk's
+// `upload_quarantine: N attendance, M recognition` clause is a count.
+function normalizeDeviceIssue(issue: string) {
+  const reason = /^degraded \(([\s\S]*)\)$/.exec(issue)?.[1];
+  if (reason === undefined) return normalizeGeneratedHealthText(issue);
+  return reason.startsWith('upload_quarantine:') ? `degraded (${reason.replace(/\d+/g, '#')})` : issue;
+}
+
+// /api/system-health emits `Kiosk <name>: <issue>` for each row's device issues,
+// in row order, before service and fleet warnings. Match those against the rows
+// so admin-entered kiosk names are never normalized: identity is the kiosk id
+// plus the normalized issue. Other warnings are entirely route-generated.
+function getSystemHealthWarningIdentities(systemHealth: ProactiveSystemHealth | null) {
+  const deviceWarnings = (systemHealth?.kiosks?.rows || []).flatMap((row, rowIndex) => {
+    if (!row || !Array.isArray(row.device_issues)) return [];
+    return row.device_issues.map((issue) => ({
+      text: `Kiosk ${row.name}: ${issue}`,
+      identity: `kiosk:${row.id ?? `row-${rowIndex}`}:${normalizeDeviceIssue(issue)}`,
+      used: false,
+    }));
+  });
+  return (systemHealth?.warnings || []).map((warning) => {
+    const device = deviceWarnings.find((candidate) => !candidate.used && candidate.text === warning);
+    if (device) {
+      device.used = true;
+      return device.identity;
+    }
+    // Unmatched device-shaped text may carry a kiosk name; keep it verbatim.
+    return warning.startsWith('Kiosk ') ? `text:${warning}` : `fleet:${normalizeGeneratedHealthText(warning)}`;
+  });
 }
 
 function isFaceServiceWarning(warning: string) {
@@ -951,11 +993,20 @@ export function buildProactiveActions(input: BuildProactiveActionsInput = {}): P
     });
   }
 
+  // Key each warning by its identity, not its list position: device warnings
+  // precede service and fleet warnings, so positions shift as kiosk issues come
+  // and go, and Sentinel seen state is keyed by action key. Encoding keeps the
+  // dashboard's `|` key-list delimiter out; `#n` separates identical warnings.
+  const warningIdentities = getSystemHealthWarningIdentities(systemHealth);
+  const warningOccurrences = new Map<string, number>();
   for (const [index, warning] of (systemHealth?.warnings || []).entries()) {
+    const identity = warningIdentities[index];
+    const occurrence = (warningOccurrences.get(identity) || 0) + 1;
+    warningOccurrences.set(identity, occurrence);
     const critical = isCriticalSystemWarning(warning);
     const source = isFaceServiceWarning(warning) ? 'service' : 'kiosk';
     actions.push({
-      key: `system-health-${index}`,
+      key: `system-health-${encodeURIComponent(identity)}${occurrence > 1 ? `#${occurrence}` : ''}`,
       priority: critical ? CRITICAL_PRIORITY : WARNING_PRIORITY,
       severity: critical ? 'critical' : 'warning',
       label: source === 'service' ? 'Face service warning' : 'Kiosk sync warning',
