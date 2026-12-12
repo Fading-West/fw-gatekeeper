@@ -6,7 +6,7 @@ import { C } from "../domain/constants";
 import { hashPin, isValidPin } from "../domain/digest";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { A, AS, audit, currentMember, fail, memberActor, requireMember, requireText, type Role } from "./lib";
 import { role } from "./schema";
 
@@ -71,24 +71,34 @@ export const emailTaken = internalQuery({
   handler: async (ctx, { email }) => (await ctx.db.query("members").withIndex("by_email", (q) => q.eq("email", email)).first()) !== null,
 });
 
+const NOT_FIRST = "Accounts already exist. Sign in as an administrator and add accounts in Settings.";
+
+export const anyMember = internalQuery({ args: {}, handler: async (ctx) => (await ctx.db.query("members").first()) !== null });
+
 export const insertMember = internalMutation({
-  args: { userId: v.id("users"), email: v.string(), name: v.string(), role, mustChangePassword: v.boolean(), actorId: v.union(v.id("members"), v.null()) },
+  args: {
+    userId: v.id("users"), email: v.string(), name: v.string(), role, mustChangePassword: v.boolean(), actorId: v.union(v.id("members"), v.null()),
+    onlyIfFirst: v.optional(v.boolean()),
+  },
   handler: async (ctx, a): Promise<Id<"members">> => {
+    // Re-checked here, in the transaction that inserts, so two concurrent first-admin runs cannot both succeed.
+    if (a.onlyIfFirst && (await ctx.db.query("members").first())) fail("INVALID_ARGUMENT", NOT_FIRST);
     const memberId = await ctx.db.insert("members", {
       userId: a.userId, email: a.email, name: a.name, role: a.role, active: true, mustChangePassword: a.mustChangePassword,
       sessionRevokedAt: null, kioskPin: null, pinFailures: null, createdAt: Date.now(),
     });
     await audit(ctx, {
       actor: a.actorId ? { kind: "member", id: a.actorId } : { kind: "system" },
-      action: "members.create", targetTable: "members", targetId: memberId, details: { email: a.email, role: a.role },
+      action: a.onlyIfFirst ? "members.createFirstAdmin" : "members.create", targetTable: "members", targetId: memberId, details: { email: a.email, role: a.role },
     });
     return memberId;
   },
 });
 
-/** Shared by members.create and devtools.bootstrapAdmin. */
+/** Shared by members.create, members.createFirstAdmin and devtools.bootstrapAdmin. */
 export async function createMemberAccount(
-  ctx: ActionCtx, a: { email: string; name: string; role: Role; password: string; mustChangePassword: boolean; actorId: Id<"members"> | null },
+  ctx: ActionCtx,
+  a: { email: string; name: string; role: Role; password: string; mustChangePassword: boolean; actorId: Id<"members"> | null; onlyIfFirst?: boolean },
 ): Promise<Id<"members">> {
   const email = normalizeEmail(a.email);
   const name = requireText(a.name, "Name");
@@ -99,8 +109,25 @@ export async function createMemberAccount(
   });
   return await ctx.runMutation(internal.members.insertMember, {
     userId: user._id as Id<"users">, email, name, role: a.role, mustChangePassword: a.mustChangePassword, actorId: a.actorId,
+    onlyIfFirst: a.onlyIfFirst,
   });
 }
+
+/**
+ * First administrator on a fresh production deployment (docs/CUTOVER.md), run by someone with deploy access:
+ * `npx convex run members:createFirstAdmin '{"email":...,"name":...,"temporaryPassword":...}'`.
+ * Refused once any account exists; the password must be changed at first sign-in.
+ */
+export const createFirstAdmin = internalAction({
+  args: { email: v.string(), name: v.string(), temporaryPassword: v.string() },
+  handler: async (ctx, a): Promise<{ memberId: Id<"members"> }> => {
+    if (await ctx.runQuery(internal.members.anyMember, {})) fail("INVALID_ARGUMENT", NOT_FIRST);
+    const memberId = await createMemberAccount(ctx, {
+      email: a.email, name: a.name, password: a.temporaryPassword, role: "admin", mustChangePassword: true, actorId: null, onlyIfFirst: true,
+    });
+    return { memberId };
+  },
+});
 
 export const create = action({
   args: { email: v.string(), name: v.string(), role, temporaryPassword: v.string() },
