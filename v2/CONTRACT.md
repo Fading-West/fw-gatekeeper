@@ -26,7 +26,7 @@ audited corrections; supervisors need actions, not noise).
  │ http.ts  /kiosk/v1/*  (device credential → kiosk row)                                       │
  │ ingest mutations ─► punches / corrections (immutable evidence)                              │
  │                 └─► engine.recompute(worker, date±1) ─► shifts + exceptions (stored rows)   │
- │ crons: engine 5 min · kiosk status+alerts 15 min · session expiry 1 min                     │
+ │ crons: engine 5 min · kiosk status+alerts 15 min · session expiry 1 min · enroll expiry 1 h │
  │ public queries/mutations (role-checked) ◄──── WebSocket (useQuery / useMutation) ─────┐     │
  └───────────────────────────────────────────────────────────────────────────────────────┼─────┘
                                                                                          │
@@ -89,6 +89,7 @@ handoff, and keep every other builder compiling.
 | `members` | portal account (+ `users`/auth tables from Convex Auth) | role ∈ admin/supervisor/viewer; ≥1 active admin always; `kioskPin` is a PBKDF2 hash, never plaintext |
 | `settings` | singleton `key:"factory"` | timezone editable only while `punches` is empty (R-TZ-02) |
 | `rosterCounter` | singleton `key:"roster"` | +1 in the same mutation as every worker write; `lastPurgeSequence` set on purge |
+| `pendingEnrollments` | kiosk enrollment awaiting approval (R-PIN-04) | unique (`kioskId`, `requestKey`); `template` non-null iff `status` is `pending`; never read by the roster |
 | `workers` | person | `employeeId` unique (uppercase, trimmed) when set; `rosterSequence` = counter value of its last write; `template` null after purge; `deactivatedAt` set iff inactive |
 | `schedules` | shift template | `days` sorted unique 0..6; `supported=false` only for imported rule-breakers |
 | `kiosks` | device | `credentialHash` = sha256 hex of full token, unique; `status`/`warnings` materialized; at most one `pendingReceipt` |
@@ -99,7 +100,8 @@ handoff, and keep every other builder compiling.
 | `exceptions` | problem with stable `key` | derived; never deleted; status per R-EXC-03..05 |
 | `closeouts` / `closeoutHistory` | factoryDate / complete-or-reopen event | `revision` +1 per save |
 | `alertEpisodes` | kiosk × condition episode | open while `resolvedAt` null |
-| `auditLog` | privileged action | append-only |
+| `alertEmails` | alert email (outbox) | `pending` → `delivered` \| `failed`; Resend `Idempotency-Key` = `fw-gatekeeper-v2-alert-<_id>`; finished rows deleted after 30 days (R-ALERT-03) |
+| `auditLog` | privileged action | append-only; index `by_table_action` serves the activity feed (§6.8) |
 
 **Effective punches** for (worker, date) = raw punches with that factoryDate, minus those with an
 active `void` correction, plus active `add_in`/`add_out` corrections (ref `c:<correctionId>`).
@@ -182,10 +184,13 @@ mutation once; `expectedRevision` guards concurrent editors (no request-id recei
 | `workers.get` | query | A S V | `{ workerId, date }` | `WorkerDetail` |
 | `workers.shifts` | query | A S V | `{ workerId, from, to }` (≤31 days) | `ShiftView[]` |
 | `workers.create` | mutation | A S | `{ name, employeeId?, department }` | `{ workerId }` (`EMPLOYEE_ID_TAKEN`) |
-| `workers.update` | mutation | A S | `{ workerId, name?, employeeId?: string \| null, department? }` | `null` |
+| `workers.update` | mutation | A (S: unchanged values only, R-AUTH-01) | `{ workerId, name?, employeeId?: string \| null, department? }` | `null` (`FORBIDDEN`) |
 | `workers.setActive` | mutation | A | `{ workerId, active }` | `null` |
 | `workers.saveTemplate` | mutation | A S | `{ workerId, modelVersion, embeddings: number[][], consentAgeMs }` | `SaveTemplateResult` |
 | `workers.purgeBiometrics` | mutation | A | `{ workerId, reason }` | `{ purgedAt }` |
+| `kioskEnrollments.list` | query | A S | `{}` | `PendingEnrollmentView[]` (pending only, oldest first) |
+| `kioskEnrollments.approve` | mutation | A S, not the PIN's owner | `{ pendingId }` | `{ workerId }` (`FORBIDDEN`; `INVALID_ARGUMENT` when decided or expired) |
+| `kioskEnrollments.reject` | mutation | A S | `{ pendingId }` | `null` (`INVALID_ARGUMENT` when decided) |
 | `schedules.list` | query | A S V | `{}` | `ScheduleRow[]` |
 | `schedules.create` | mutation | A | `{ name, days, start, end, department?: string \| null }` | `{ scheduleId }` |
 | `schedules.update` | mutation | A | `{ scheduleId, name?, days?, start?, end?, department? }` | `null` |
@@ -196,6 +201,13 @@ mutation once; `expectedRevision` guards concurrent editors (no request-id recei
 `QUALITY_REJECTED` (`details: QualityRejection`), `MODEL_VERSION_MISMATCH` (≠ `C.face.modelVersion`),
 `CONSENT_STALE` (`consentAgeMs` outside 0..**600000**). Server sets `consentAt = now - consentAgeMs`.
 A purged worker can be re-enrolled only after `setActive(true)`.
+
+`kioskEnrollments.approve` applies what a kiosk enrollment held (§6.6): a new worker is inserted
+(`joinedAt` = approval time; employee ID checked again), then the template is stored exactly as
+`saveTemplate` does but with `via:"kiosk"`, `consentAt`/`consentBy` from the kiosk, and the kiosk id;
+the roster counter moves. Approve, reject and the hourly expiry (`enrollment.kioskApprovalDays`)
+each clear the pending row's `template` and audit (`kioskEnrollments.*`); `purgeBiometrics` sets the
+worker's pending rows to `rejected` the same way (audit `kioskEnrollments.cancel`, R-BIO-04).
 
 ### 5.5 Kiosks and records
 
@@ -342,10 +354,17 @@ bad row never blocks the queue (this replaces v1's bisection, `pi-kiosk/sync.py:
   "embeddings": ["<b64 2048B>", "<b64>", "<b64>"],
   "modelVersion": "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512", "consentAgeMs": 41000 }
 ```
-→ 200 `{ "workerId": "j97…", "templateUpdatedAt": 1765390000400, "rosterSequence": 4531 }`.
+→ 200 `{ "status": "pending", "pendingId": "pe3…", "workerId": "j97…" | null, "expiresAt": 1765994800400,
+"message": "Saved. It waits for approval in the dashboard by another supervisor or an admin (within 7 days)." }`.
 Server verifies the PIN (PBKDF2 via `crypto.subtle`; if the Convex runtime lacks PBKDF2, an internal
-`"use node"` action with `node:crypto`; R-PIN-04; 5 failures → 429 `PIN_LOCKED` for 300 s), runs `consistencyGate`, stores `meanTemplate` with `via:"kiosk"`, `consentBy: supervisorId`.
-Same `requestKey` from the same kiosk with a correct PIN → same 200 (stored on `workers.enrollRequestKey`). Errors: 403 `PIN_INVALID`,
+`"use node"` action with `node:crypto`; R-PIN-04; 5 failures → 429 `PIN_LOCKED` for 300 s), checks the
+worker (known and active) or the new worker (employee ID free), consent and model version, runs
+`consistencyGate`, and stores `meanTemplate` in `pendingEnrollments` with `consentBy: supervisorId`.
+Nothing on the worker or the roster changes until `kioskEnrollments.approve` (§5.4); `workerId` is
+null for a new worker. The kiosk shows "Face saved. It waits for approval…" when `status` is
+`"pending"` (a body without `status` is the pre-approval server: "Face saved").
+Same `requestKey` from the same kiosk with a correct PIN → the same enrollment's current body (status
+may by then be `approved`, `rejected` or `expired`). Errors: 403 `PIN_INVALID`,
 409 `MODEL_VERSION_MISMATCH` / `EMPLOYEE_ID_TAKEN`, 422 `QUALITY_REJECTED` (`details` as
 `QualityRejection`) / `CONSENT_STALE`. Kiosk enrollment requires the network (no offline enroll).
 
@@ -354,6 +373,31 @@ Same `requestKey` from the same kiosk with a correct PIN → same 200 (stored on
 `hash = PBKDF2-HMAC-SHA256(password = pin as UTF-8, salt = 16 random bytes, iterations = 60000, dkLen = 32)`;
 salt and hash stored base64 (standard, padded). Kiosk: `hashlib.pbkdf2_hmac`, compare with
 `hmac.compare_digest`; lockout **5** failures → **300 s** per kiosk (R-PIN-02).
+
+### 6.8 Activity feed for Command Center (not a kiosk route)
+
+`GET <CONVEX_SITE_URL>/activity/v1` with `Authorization: Bearer <token>` is v1's `GET /api/activity`
+contract (v1 `docs/activity-feed.md`), served straight from Convex. The directory changes only its
+base URL and path. Consumer setup: `docs/activity-feed.md`.
+
+- **Config** (deployment env, re-read on every request): `ACTIVITY_FEED_TOKEN` (≥32 chars),
+  `ACTIVITY_FEED_MEMBER_EMAIL` (an existing member), `SITE_URL`. Any missing → **503**
+  `NOT_CONFIGURED`. Any other token (missing, wrong, rotated away) → **401** `UNAUTHORIZED`. The bound
+  member must exist (else 503), be an active admin (else **403** `FORBIDDEN`) and not need a password
+  change (else 403 `PASSWORD_CHANGE_REQUIRED`). Errors use the §3 shape. Every response is
+  `Cache-Control: no-store`.
+- **200**: `{ "version": 1, "asOf": ISO, "hasMore": bool, "items": [ { "id": auditLog _id,
+  "occurredAt": ISO of auditLog.at, "actor": member name (else email, else "Actor not recorded"),
+  "action", "subject": worker name (else "Worker record"), "outcome": "succeeded",
+  "url": "<SITE_URL>/people" } ] }`, newest first.
+- **Allowlist** (`targetTable: "workers"` only): `workers.update` → "updated worker record",
+  `workers.deactivate` → "deactivated worker". Everything else is excluded, including
+  `workers.saveTemplate`, `workers.purgeBiometrics`, `workers.create`, `workers.activate`.
+- **Limits**: last 30 days (`at` ≤ now), ≤100 items, ≤256,000 bytes of JSON; `hasMore` when either
+  cuts the list. `actor`/`action` ≤160 and `subject` ≤240 UTF-16 code units, never splitting a
+  surrogate pair. One index scan of ≤101 rows per allowlisted action.
+- **Never** included: templates, consent, attendance, punches, credentials, employee IDs,
+  departments, audit `reason`/`details`.
 
 ## 7. Face pipeline (B ↔ C ↔ D)
 
@@ -549,7 +593,7 @@ a desktop. Times shown in factory time, e.g. "7:02 AM", dates "Tue Dec 9".
 | `/login` | Sign-in, forced password change | `signIn`, `members.me`, `members.changePassword` | plain errors |
 | `/` (Today) | who's in / missing / needs attention | `today.get`, `exceptions.counts` | counts, attention list (each item links to its fix), department coverage, worker list with filters, kiosk strip |
 | `/review?date=` | exceptions → correction → closeout | `exceptions.*`, `corrections.*`, `closeouts.*` | one queue; selecting an item shows evidence timeline (D-1..D+1), the suggested fix as one button (pre-filled), review/ignore with note, corrections with reverse; closeout panel with blockers, acknowledge + note, complete/reopen, "changed since signing" |
-| `/people`, `/people/:id` | workers, enrollment, schedules | `workers.*`, `schedules.*`, `face/web` | add/edit worker, Enroll (consent checkbox → webcam → 3 good frames with live quality hints → save), re-enroll badge, deactivate/purge (admin, reason), schedules editor (same-day only) |
+| `/people`, `/people/:id` | workers, enrollment, schedules | `workers.*`, `schedules.*`, `kioskEnrollments.*`, `face/web` | kiosk enrollments to approve (A/S, hidden when none), add/edit worker, Enroll (consent checkbox → webcam → 3 good frames with live quality hints → save), re-enroll badge, deactivate/purge (admin, reason), schedules editor (same-day only) |
 | `/kiosks` | status, credentials, recognition tuning | `kiosks.*` | status + warnings + purge confirmation, issue credential (token shown once, copy button), revoke, settings (threshold/margin/liveness), attempts stats |
 | `/records` | punch log + CSV | `records.*` | day log incl. voided/manual/suspect markers; hours CSV for a range (withheld rows say why) |
 | `/settings` | accounts, password, help | `members.*`, `settings.*` | accounts (admin), own password and kiosk PIN, short help text per area |
@@ -582,13 +626,29 @@ hoursCsv(rows: HoursRow[], tz: string): string                                  
 ```
 `convex/`: `http.ts` (kiosk routes), `engine.ts` (recompute + upsert exceptions per R-EXC-03/04),
 crons (`engine` 5 min, `kiosks.refreshStatus` 5 min, `alerts.check` 15 min, `access.expireSessions`
-1 min), `alerts.ts` (Resend email; env `RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`,
-`SITE_URL`; unset → log only), `importV1.ts`, `devtools.ts`.
+1 min, `kioskEnrollments.expire` 1 h), `alerts.ts` (Resend email through the `alertEmails` outbox with
+retries, R-ALERT-03; env `RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`, `SITE_URL`; unset →
+log only, no rows; the alerts cron also reschedules lost deliveries and deletes old rows),
+`activity.ts` (§6.8), `importV1.ts`, `devtools.ts`.
 
-**v1 importer** (`node scripts/import-v1.ts --export DIR --actor-email E [--dry-run]`): reads an
-unzipped `npx convex export` (`<table>/documents.jsonl`) and calls internal mutations in batches of
-≤100 via `npx convex run`. Refuses to run unless the target is local (`CONVEX_DEPLOYMENT` starts with
-`anonymous:` or `local:`). Imports `workers` (no templates; `joinedAt = _creationTime`;
+**v1 importer** (`npm run import:v1 -- --export DIR --actor-email E [--dry-run] [--report FILE]
+[--url URL --confirm-target HOST]`): reads an unzipped `npx convex export` (`<table>/documents.jsonl`)
+and calls internal mutations in batches of ≤100.
+- **Target.** The default is the local backend via `npx convex run`; this is refused unless
+  `CONVEX_DEPLOYMENT` starts with `anonymous:` or `local:` and no cloud key is set. `--url` targets a
+  deployment through the admin HTTP API. The key comes from env `CONVEX_DEPLOY_KEY` only. A host other
+  than localhost also needs https, `--confirm-target <host>`, and a key that names that host.
+- **`--dry-run`.** Runs the same mutations, which throw at the end to roll back (`importV1:dryRun`).
+  The rows a batch depends on are sent as `context`.
+- **Rerun.** v1 is authoritative. Changed worker fields (name, employee ID, department, active) and
+  schedule fields are updated, and new punches and corrections are added. A v1 reversal of an imported
+  correction is applied. Employee IDs are planned across the whole export (IDs moving between imported
+  workers are released first); an ID held outside the export or claimed by two v1 workers is a collision,
+  so the worker keeps its current ID and is reported. Edited v1 punches are reported, not applied.
+  Kiosks are created once. Rows without a `legacyId` are listed, never changed. An identical rerun
+  changes nothing.
+
+Imports `workers` (no templates; `joinedAt = _creationTime`;
 inactive → `deactivatedAt = updatedAt`), `schedules` (`days` JSON-parsed; `supported` per R-SCHED-01),
 `kiosks` (type entry/exit/auto → in/out/auto; no credentials), `attendance` → `punches`
 (`source:"import"`, key `v1:<_id>`, `receivedAt = _creationTime`, `score = confidence` except
@@ -596,9 +656,16 @@ inactive → `deactivatedAt = updatedAt`), `schedules` (`days` JSON-parsed; `sup
 repeated hours; gap times are skipped and reported), `attendanceCorrections` (+ reversals inline;
 actor = the `--actor-email` member; original actor kept in `reason` suffix `[v1 actor <id>]`).
 Not imported: photos, templates, exception reviews, closeouts, recognition attempts, audit log
-(v1 stays as a read-only archive). Idempotent via `legacyId`. Ends with recompute of every imported
-date and a JSON report (counts + skipped rows with reasons). Tested only on
-`spec/fixtures/v1-export/` (synthetic names; never real data).
+(v1 stays as a read-only archive). Matched via `legacyId`. Each batch recomputes D-1..D+1 of every
+(worker, D) whose punches or corrections it changed, in the same transaction. Ends with a JSON report:
+counts, every change, skipped rows (not imported) and warnings (imported or kept) with reasons,
+v2-only rows, and an export preflight. The preflight covers unsupported schedules with affected active
+workers, punch pairs that cross midnight (paired by the engine's `pairPunches`), punches of one worker
+at the same instant (ambiguous order; no overnight pair is reported across them), duplicate employee
+IDs, unknown kiosks and event types, and the time zone. Tested only on `spec/fixtures/v1-export/` (synthetic names; never real data).
+
+**First admin in production** (`members:createFirstAdmin {email, name, temporaryPassword}`):
+an internal action, refused once any member exists. The admin must change the password at first sign-in.
 
 **devtools** (internal functions, refuse unless deployment env `FWG_DEV_TOOLS=1`):
 `devtools:bootstrapAdmin {email,password,name}`, `devtools:seedE2E {workerName, embedding}` →
@@ -630,6 +697,10 @@ test in the repo that fails if the rule is broken.
 - Closeout: blockers, stale acknowledgement, revision conflict, evidence changed by an overnight
   next-day clock-out correction (R-CLOSE-06).
 - Importer on the synthetic export: counts, idempotent re-run, DST-gap row reported.
+- Alert outbox (R-ALERT-03): delivered on 2xx; 5xx/429/network retried with one idempotency key;
+  other 4xx permanent; bounded attempts; not configured → log only; cleanup.
+- Activity feed (§6.8) via `t.fetch`: missing/wrong/rotated token, unset config, non-admin or
+  revoked binding, allowlist and exclusions, limits and truncation, `hasMore`, `no-store`.
 
 **B (face).** `uv run pytest` in `face/python`; `npm test` for `face/web`.
 - Model pin verification and corrupt-file deletion; preprocessing math (letterbox sizes, anchor
@@ -672,8 +743,7 @@ area at phone and desktop width against a local backend seeded by `devtools`.
 ## 12. Non-goals
 
 Door locks or access control hardware; multi-site or multiple time zones; overnight schedules;
-payroll integration or HR features; external activity feed and people-alert integrations
-(v1 `/api/activity`, `peopleAlerts`); storing or displaying face photos; face service; Next.js;
+payroll integration or HR features; people-alert integrations (v1 `peopleAlerts`); storing or displaying face photos; face service; Next.js;
 REST API for the dashboard; polling; Docker or OS-image updates for kiosks; blink liveness;
 recognition-attempt review labels (Recognition Lab review workflow); offline kiosk enrollment;
 automatic biometric expiry; i18n; dark-mode theming beyond Tailwind defaults; v1 data

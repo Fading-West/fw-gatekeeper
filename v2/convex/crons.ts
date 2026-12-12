@@ -7,5 +7,6 @@ const crons = cronJobs();
 crons.interval("engine recompute", { minutes: C.engine.recomputeCronMinutes }, internal.engine.tick, {});
 crons.interval("kiosk status", { minutes: C.engine.recomputeCronMinutes }, internal.kiosks.refreshStatus, {});
 crons.interval("kiosk alerts", { minutes: C.kioskHealth.alertCronMinutes }, internal.alerts.check, {});
+crons.interval("kiosk enrollment expiry", { hours: 1 }, internal.kioskEnrollments.expire, {});
 crons.interval("session expiry", { minutes: 1 }, internal.access.expireSessions, {});
 export default crons;
