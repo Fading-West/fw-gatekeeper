@@ -24,7 +24,8 @@ describe('reviews bind to current exception sources', () => {
   it('does not restore a stale review note when new evidence is reviewed without a note', async () => {
     const { t, actor, input, workerId } = await setup();
     await actor.mutation(api.shiftExceptions.review, input);
-    await t.run(ctx => ctx.db.insert('attendance', { workerId, eventType: 'clock_out', timestamp: `${date}T19:00:00`, synced: true }));
+    // Earlier evidence: the reviewed 18:00 exit becomes a repeated clock-out.
+    await t.run(ctx => ctx.db.insert('attendance', { workerId, eventType: 'clock_out', timestamp: `${date}T17:00:00`, synced: true }));
     const current = async () => (await actor.query(api.shiftExceptions.summary, { date })).exceptions.find(row => row.key === input.exceptionKey)!;
     const source = await current();
     expect(source).toMatchObject({ status: 'open', review_note: null });
@@ -96,7 +97,9 @@ describe('reviews bind to current exception sources', () => {
     const result = await actor.mutation(api.shiftExceptions.review, {
       exceptionKey: source.key, sourceFingerprint: source.source_fingerprint, date, type: source.type, status: 'reviewed',
     });
-    expect(await t.run(ctx => ctx.db.get(result.id))).toMatchObject({ sourceFingerprint: source.source_fingerprint });
+    // Stores the scan's bounded review fingerprint, not the queue's evidence.
+    expect(await t.run(ctx => ctx.db.get(result.id))).toMatchObject({ sourceFingerprint: result.sourceFingerprint });
+    expect(result.sourceFingerprint).toHaveLength(74);
     expect(source.source_fingerprint).toHaveLength(74);
   });
 });
