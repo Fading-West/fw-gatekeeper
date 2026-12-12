@@ -1,6 +1,6 @@
 // Download the pinned buffalo_s models into web/public/models/ and verify SHA-256.
 // Owner: builder B. Usage: npm run models:fetch [-- --dir <path>]
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,8 +29,14 @@ for (const model of [C.face.detector, C.face.recognizer]) {
   const buf = Buffer.from(await res.arrayBuffer());
   const digest = sha256(buf);
   if (digest !== model.sha256) throw new Error(`MODEL_DIGEST_MISMATCH ${model.file}: ${digest}`);
-  await writeFile(`${target}.part`, buf);
-  await rename(`${target}.part`, target);
+  const staged = `${target}.${randomUUID()}.part`;
+  try {
+    await writeFile(staged, buf);
+    await rename(staged, target);
+  } catch (error) {
+    await rm(staged, { force: true }).catch(() => undefined);
+    throw error;
+  }
   console.log(`fetched ${model.file} (${buf.length} bytes)`);
 }
 await rm(join(outDir, ".keep"), { force: true });
