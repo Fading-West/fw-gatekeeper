@@ -100,9 +100,9 @@ def select_consistent_embeddings(
 
     Returns ``(kept_indexes, disagreeing_pairs)`` where each pair is
     ``(i, j, similarity)`` taken from the full input.  If every pair agrees, all
-    indexes are kept.  Otherwise the embedding with the lowest mean similarity to the
-    others is dropped and the remainder re-checked once; if they still disagree the
-    kept list is empty.
+    indexes are kept.  Otherwise discard one capture if that resolves every failing pair. Prefer the removable
+    capture with the lowest mean similarity to the others. If one removal cannot
+    resolve every pair, the kept list is empty.
     """
     count = len(embeddings)
     if count == 0:
@@ -122,12 +122,13 @@ def select_consistent_embeddings(
     if not disagreeing:
         return all_indexes, []
 
-    # Mean similarity to the *other* embeddings (exclude the diagonal).  On a tie drop
-    # the later capture so the earliest photo is kept deterministically.
-    mean_to_others = (sims.sum(axis=1) - np.diag(sims)) / (count - 1)
-    lowest = np.flatnonzero(np.isclose(mean_to_others, mean_to_others.min()))
-    outlier = int(lowest[-1])
-    remaining = [i for i in all_indexes if i != outlier]
-    if _failing_pairs(sims, remaining, min_pairwise):
+    # A single discard can resolve all failing pairs only if it is part of
+    # each one. Rank only those candidates, then break near ties by capture order.
+    candidates = [index for index in disagreeing[0][:2]
+                  if all(index in pair[:2] for pair in disagreeing)]
+    if not candidates:
         return [], disagreeing
-    return remaining, disagreeing
+    mean_to_others = (sims.sum(axis=1) - np.diag(sims)) / (count - 1)
+    lowest = min(mean_to_others[index] for index in candidates)
+    outlier = max(index for index in candidates if np.isclose(mean_to_others[index], lowest))
+    return [index for index in all_indexes if index != outlier], disagreeing
