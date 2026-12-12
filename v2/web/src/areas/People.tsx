@@ -1,6 +1,6 @@
 // /people (workers) and /people?tab=schedules.
 import { useMutation, useQuery } from "convex/react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { PendingEnrollmentView, WorkerRow } from "../../../domain";
 import { api } from "../convex";
 import { Link, navigate, setQuery, useLocation } from "../lib/router";
@@ -131,7 +131,7 @@ function Workers() {
           })}
         </List>
       )}
-      <AddWorker open={adding} onClose={() => setAdding(false)} departments={[...new Set((rows ?? []).map((w) => w.department))].sort()} />
+      {adding && <AddWorker onClose={() => setAdding(false)} departments={[...new Set((rows ?? []).map((w) => w.department))].sort()} />}
     </>
   );
 }
@@ -214,30 +214,39 @@ export function DepartmentInput({ value, onChange, departments }: { value: strin
   );
 }
 
-function AddWorker({ open, onClose, departments }: { open: boolean; onClose: () => void; departments: string[] }) {
+function AddWorker({ onClose, departments }: { onClose: () => void; departments: string[] }) {
   const create = useMutation(api.workers.create);
   const [name, setName] = useState("");
   const [employeeId, setEmployeeId] = useState("");
   const [department, setDepartment] = useState("");
   const { run, busy, error, setError } = useRun();
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => { closed.current = true; };
+  }, []);
+  const close = () => {
+    closed.current = true;
+    onClose();
+  };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !department.trim()) return setError("Enter a name and a department.");
     const res = await run(() => create({ name: name.trim(), employeeId: employeeId.trim() || undefined, department: department.trim() }));
-    if (res) {
-      onClose();
+    if (res && !closed.current) {
+      close();
       navigate(`/people/${res.workerId}?enroll=1`);
     }
   };
   return (
-    <Dialog open={open} onClose={onClose} title="Add a worker">
+    <Dialog open onClose={close} title="Add a worker">
       <form onSubmit={submit} className="flex flex-col gap-4">
         <TextInput label="Full name" value={name} onChange={(e) => setName(e.target.value)} required autoFocus />
         <TextInput label="Employee ID (optional)" value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} autoCapitalize="characters" />
         <DepartmentInput value={department} onChange={setDepartment} departments={departments} />
         {error && <Notice tone="crit">{error}</Notice>}
         <div className="flex justify-end gap-2">
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={close}>Cancel</Button>
           <Button type="submit" variant="primary" busy={busy}>
             Add and enroll face
           </Button>
