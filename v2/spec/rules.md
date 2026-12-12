@@ -349,6 +349,16 @@ v1: `convex/alerts.ts:117-157`, `convex/crons.ts:9`.
 lasts, and one recovery email when it clears. v1: `convex/alerts.ts:160-235`.
 **CHANGED**: email only; v1's generic webhook has no cited consumer.
 
+**R-ALERT-03 Delivery never silently drops an alert.** Each alert email is stored before it is sent
+and carries a stable idempotency key, so a retry is never sent twice. Network errors, "too many
+requests" (429) and provider errors (5xx) are retried with backoff (1, 2, 4 … 60 minutes; at most
+**8** tries, about two hours). Any other rejection (4xx) is not retried. An email that is given up
+on is written to the server log with its full text. Sent and given-up emails are deleted after
+**30** days. Without email settings, alerts are only written to the log and nothing is stored.
+v1 marked a kiosk alert as sent only after delivery, so the next check tried again
+(`convex/alerts.ts:546-613`), and sent people alerts with an idempotency key
+(`convex/peopleAlerts.ts:101-110`). **CHANGED**: v2 retries the stored email itself, with backoff.
+
 ## 12. Faces and biometric data
 
 **R-BIO-01 Consent.** A face can only be saved with a consent acknowledgement made in the last

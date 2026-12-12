@@ -99,7 +99,8 @@ handoff, and keep every other builder compiling.
 | `exceptions` | problem with stable `key` | derived; never deleted; status per R-EXC-03..05 |
 | `closeouts` / `closeoutHistory` | factoryDate / complete-or-reopen event | `revision` +1 per save |
 | `alertEpisodes` | kiosk × condition episode | open while `resolvedAt` null |
-| `auditLog` | privileged action | append-only |
+| `alertEmails` | alert email (outbox) | `pending` → `delivered` \| `failed`; Resend `Idempotency-Key` = `fw-gatekeeper-v2-alert-<_id>`; finished rows deleted after 30 days (R-ALERT-03) |
+| `auditLog` | privileged action | append-only; index `by_table_action` serves the activity feed (§6.8) |
 
 **Effective punches** for (worker, date) = raw punches with that factoryDate, minus those with an
 active `void` correction, plus active `add_in`/`add_out` corrections (ref `c:<correctionId>`).
@@ -355,6 +356,31 @@ Same `requestKey` from the same kiosk with a correct PIN → same 200 (stored on
 salt and hash stored base64 (standard, padded). Kiosk: `hashlib.pbkdf2_hmac`, compare with
 `hmac.compare_digest`; lockout **5** failures → **300 s** per kiosk (R-PIN-02).
 
+### 6.8 Activity feed for Command Center (not a kiosk route)
+
+`GET <CONVEX_SITE_URL>/activity/v1` with `Authorization: Bearer <token>` is v1's `GET /api/activity`
+contract (v1 `docs/activity-feed.md`), served straight from Convex. The directory changes only its
+base URL and path. Consumer setup: `docs/activity-feed.md`.
+
+- **Config** (deployment env, re-read on every request): `ACTIVITY_FEED_TOKEN` (≥32 chars),
+  `ACTIVITY_FEED_MEMBER_EMAIL` (an existing member), `SITE_URL`. Any missing → **503**
+  `NOT_CONFIGURED`. Any other token (missing, wrong, rotated away) → **401** `UNAUTHORIZED`. The bound
+  member must exist (else 503), be an active admin (else **403** `FORBIDDEN`) and not need a password
+  change (else 403 `PASSWORD_CHANGE_REQUIRED`). Errors use the §3 shape. Every response is
+  `Cache-Control: no-store`.
+- **200**: `{ "version": 1, "asOf": ISO, "hasMore": bool, "items": [ { "id": auditLog _id,
+  "occurredAt": ISO of auditLog.at, "actor": member name (else email, else "Actor not recorded"),
+  "action", "subject": worker name (else "Worker record"), "outcome": "succeeded",
+  "url": "<SITE_URL>/people" } ] }`, newest first.
+- **Allowlist** (`targetTable: "workers"` only): `workers.update` → "updated worker record",
+  `workers.deactivate` → "deactivated worker". Everything else is excluded, including
+  `workers.saveTemplate`, `workers.purgeBiometrics`, `workers.create`, `workers.activate`.
+- **Limits**: last 30 days (`at` ≤ now), ≤100 items, ≤256,000 bytes of JSON; `hasMore` when either
+  cuts the list. `actor`/`action` ≤160 and `subject` ≤240 UTF-16 code units, never splitting a
+  surrogate pair. One index scan of ≤101 rows per allowlisted action.
+- **Never** included: templates, consent, attendance, punches, credentials, employee IDs,
+  departments, audit `reason`/`details`.
+
 ## 7. Face pipeline (B ↔ C ↔ D)
 
 One pipeline, two implementations (Python `fwg_face`, TS `face/web`) that must agree (§7.9).
@@ -582,8 +608,10 @@ hoursCsv(rows: HoursRow[], tz: string): string                                  
 ```
 `convex/`: `http.ts` (kiosk routes), `engine.ts` (recompute + upsert exceptions per R-EXC-03/04),
 crons (`engine` 5 min, `kiosks.refreshStatus` 5 min, `alerts.check` 15 min, `access.expireSessions`
-1 min), `alerts.ts` (Resend email; env `RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`,
-`SITE_URL`; unset → log only), `importV1.ts`, `devtools.ts`.
+1 min), `alerts.ts` (Resend email through the `alertEmails` outbox with retries, R-ALERT-03; env
+`RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`, `SITE_URL`; unset → log only, no rows; the
+alerts cron also reschedules lost deliveries and deletes old rows), `activity.ts` (§6.8),
+`importV1.ts`, `devtools.ts`.
 
 **v1 importer** (`node scripts/import-v1.ts --export DIR --actor-email E [--dry-run]`): reads an
 unzipped `npx convex export` (`<table>/documents.jsonl`) and calls internal mutations in batches of
@@ -630,6 +658,10 @@ test in the repo that fails if the rule is broken.
 - Closeout: blockers, stale acknowledgement, revision conflict, evidence changed by an overnight
   next-day clock-out correction (R-CLOSE-06).
 - Importer on the synthetic export: counts, idempotent re-run, DST-gap row reported.
+- Alert outbox (R-ALERT-03): delivered on 2xx; 5xx/429/network retried with one idempotency key;
+  other 4xx permanent; bounded attempts; not configured → log only; cleanup.
+- Activity feed (§6.8) via `t.fetch`: missing/wrong/rotated token, unset config, non-admin or
+  revoked binding, allowlist and exclusions, limits and truncation, `hasMore`, `no-store`.
 
 **B (face).** `uv run pytest` in `face/python`; `npm test` for `face/web`.
 - Model pin verification and corrupt-file deletion; preprocessing math (letterbox sizes, anchor
@@ -672,8 +704,7 @@ area at phone and desktop width against a local backend seeded by `devtools`.
 ## 12. Non-goals
 
 Door locks or access control hardware; multi-site or multiple time zones; overnight schedules;
-payroll integration or HR features; external activity feed and people-alert integrations
-(v1 `/api/activity`, `peopleAlerts`); storing or displaying face photos; face service; Next.js;
+payroll integration or HR features; people-alert integrations (v1 `peopleAlerts`); storing or displaying face photos; face service; Next.js;
 REST API for the dashboard; polling; Docker or OS-image updates for kiosks; blink liveness;
 recognition-attempt review labels (Recognition Lab review workflow); offline kiosk enrollment;
 automatic biometric expiry; i18n; dark-mode theming beyond Tailwind defaults; v1 data
