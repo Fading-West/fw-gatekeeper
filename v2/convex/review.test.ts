@@ -226,7 +226,7 @@ describe("closeout (R-CLOSE-*)", () => {
     }), "INVALID_ARGUMENT");
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     const shift = await t.run(async (ctx) => ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).eq("factoryDate", "2026-12-10")).unique());
-    expect(shift?.scheduleCandidates.map((c) => c.name)).toEqual(["Day"]);
+    expect(shift?.scheduleCandidates?.map((c) => c.name)).toEqual(["Day"]);
   });
 
   test("completing an already completed day stays a no-op while a schedule recompute runs (R-CLOSE-04)", async () => {
