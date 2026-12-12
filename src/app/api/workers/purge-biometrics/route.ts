@@ -18,13 +18,14 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) return NextResponse.json({ error: 'A JSON object is required' }, { status: 400 });
   const { id, reason } = body as { id?: string; reason?: string };
+  const trimmedId = typeof id === 'string' ? id.trim() : '';
   const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
 
-  if (typeof id !== 'string' || !id.trim()) return NextResponse.json({ error: 'ID required' }, { status: 400 });
+  if (!trimmedId) return NextResponse.json({ error: 'ID required' }, { status: 400 });
   if (!trimmedReason) return NextResponse.json({ error: 'A reason is required to purge face data' }, { status: 400 });
 
   try {
-    const result = await convex.mutation(api.workers.purgeBiometrics, { id: id as any, reason: trimmedReason });
+    const result = await convex.mutation(api.workers.purgeBiometrics, { id: trimmedId as any, reason: trimmedReason });
     systemHealthCache.invalidate();
     return NextResponse.json(result);
   } catch (error) {
