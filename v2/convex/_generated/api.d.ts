@@ -20,6 +20,7 @@ import type * as exceptions from "../exceptions.js";
 import type * as http from "../http.js";
 import type * as importV1 from "../importV1.js";
 import type * as kioskApi from "../kioskApi.js";
+import type * as kioskEnrollments from "../kioskEnrollments.js";
 import type * as kiosks from "../kiosks.js";
 import type * as lib from "../lib.js";
 import type * as members from "../members.js";
@@ -48,6 +49,7 @@ declare const fullApi: ApiFromModules<{
   http: typeof http;
   importV1: typeof importV1;
   kioskApi: typeof kioskApi;
+  kioskEnrollments: typeof kioskEnrollments;
   kiosks: typeof kiosks;
   lib: typeof lib;
   members: typeof members;

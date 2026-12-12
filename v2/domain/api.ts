@@ -328,6 +328,24 @@ export interface SaveTemplateResult {
   keptIndexes: number[];
 }
 
+/** kioskEnrollments.list: a kiosk enrollment waiting for approval (R-PIN-04). Worker fields are the new worker's, or the current worker's. */
+export interface PendingEnrollmentView {
+  pendingId: Id<"pendingEnrollments">;
+  /** null for a new worker */
+  workerId: Id<"workers"> | null;
+  isNew: boolean;
+  name: string;
+  employeeId: string | null;
+  department: string;
+  kioskName: string;
+  /** the member whose PIN was used at the kiosk */
+  supervisorName: string;
+  submittedAt: EpochMs;
+  expiresAt: EpochMs;
+  /** false when the viewer is that member: someone else must approve */
+  canApprove: boolean;
+}
+
 /** data of ConvexError code QUALITY_REJECTED */
 export interface QualityRejection {
   keptIndexes: number[];

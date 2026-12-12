@@ -163,7 +163,7 @@ export default defineSchema({
       kioskId: nullable(v.id("kiosks")),
     })),
     biometricsPurgedAt: nullable(v.number()),
-    /** Kiosk enrollment idempotency (R-KIOSK-ENROLL). */
+    /** Unused since kiosk enrollments need approval (the requestKey lives on pendingEnrollments); kept so older rows validate. */
     enrollRequestKey: nullable(v.string()),
     legacyId: nullable(v.string()),
   })
@@ -172,6 +172,26 @@ export default defineSchema({
     .index("by_roster_sequence", ["rosterSequence"])
     .index("by_enroll_request_key", ["enrollRequestKey"])
     .index("by_legacy_id", ["legacyId"]),
+
+  /** A kiosk enrollment waiting for a second member's approval (R-PIN-04). Not in the roster, never matched. */
+  pendingEnrollments: defineTable({
+    kioskId: v.id("kiosks"),
+    requestKey: v.string(),
+    /** The member whose PIN was used at the kiosk; also the consent witness. */
+    supervisorId: v.id("members"),
+    /** Re-enroll target; for a new worker, set on approval. */
+    workerId: nullable(v.id("workers")),
+    newWorker: nullable(v.object({ name: v.string(), employeeId: nullable(v.string()), department: v.string() })),
+    /** Mean template; null once decided (approval moves it to the worker). */
+    template: nullable(v.object({ embedding: v.array(v.float64()), modelVersion: v.string(), consentAt: v.number(), kept: v.array(v.number()) })),
+    status: v.union(v.literal("pending"), v.literal("approved"), v.literal("rejected"), v.literal("expired")),
+    submittedAt: v.number(),
+    expiresAt: v.number(),
+    decidedAt: nullable(v.number()),
+    decidedBy: nullable(v.id("members")),
+  })
+    .index("by_kiosk_request_key", ["kioskId", "requestKey"])
+    .index("by_status_expires", ["status", "expiresAt"]),
 
   schedules: defineTable({
     name: v.string(),

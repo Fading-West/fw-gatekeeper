@@ -27,7 +27,12 @@ async function seed(t: T) {
       evidenceKey: "e", workerId, kioskId: null, facts: {}, suggestion: { action: "review_only", why: "late_arrival_evidence" },
       firstSeenAt: null, lastSeenAt: null, openedAt: 0, clearedAt: null, review: null, updatedAt: 0,
     });
-    return { punchId, correctionId, exceptionId };
+    const pendingId = await ctx.db.insert("pendingEnrollments", {
+      kioskId, requestKey: "seed", supervisorId: other.memberId, workerId, newWorker: null,
+      template: { embedding: unit(1), modelVersion: "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512", consentAt: 0, kept: [0, 1] },
+      status: "pending", submittedAt: Date.now(), expiresAt: Date.now() + 86_400_000, decidedAt: null, decidedBy: null,
+    });
+    return { punchId, correctionId, exceptionId, pendingId };
   });
   return { other, workerId, scheduleId, kioskId, ...ids };
 }
@@ -73,6 +78,9 @@ const MATRIX: Array<[string, Role[], (as: Caller, c: Ctx) => Promise<unknown>]> 
     workerId: c.workerId, modelVersion: "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512", embeddings: [unit(1), unit(1, 0.1), unit(1, 0.05)], consentAgeMs: 1000,
   })],
   ["workers.purgeBiometrics", A, (as, c) => as.mutation(api.workers.purgeBiometrics, { workerId: c.workerId, reason: "left the company" })],
+  ["kioskEnrollments.list", AS, (as) => as.query(api.kioskEnrollments.list, {})],
+  ["kioskEnrollments.approve", AS, (as, c) => as.mutation(api.kioskEnrollments.approve, { pendingId: c.pendingId })],
+  ["kioskEnrollments.reject", AS, (as, c) => as.mutation(api.kioskEnrollments.reject, { pendingId: c.pendingId })],
   ["schedules.list", ALL, (as) => as.query(api.schedules.list, {})],
   ["schedules.create", A, (as) => as.mutation(api.schedules.create, { name: "Late", days: [1], start: "14:00", end: "22:00" })],
   ["schedules.update", A, (as, c) => as.mutation(api.schedules.update, { scheduleId: c.scheduleId, name: "Early" })],
