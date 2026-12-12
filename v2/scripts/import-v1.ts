@@ -9,9 +9,9 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ConvexHttpClient } from "convex/browser";
-import { isSupportedSchedule, resolveSchedule } from "../domain/engine";
+import { comparePunches, isSupportedSchedule, pairPunches, resolveSchedule } from "../domain/engine";
 import { addDays, factoryDateOf, wallTimeOf } from "../domain/time";
-import type { ScheduleDef } from "../domain/types";
+import type { EffectivePunch, Id, PunchRef, ScheduleDef } from "../domain/types";
 import { parseV1Days, parseV1Timestamp, V1_KIOSK_DIRECTION } from "../domain/v1";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -118,13 +118,60 @@ function* batches(table: Table, data: Record<Table, Row[]>, dryRun: boolean): Ge
   if (rows.length) yield out();
 }
 
-function* chunks<T>(items: T[], n = MAX_ROWS): Generator<T[]> {
-  for (let i = 0; i < items.length; i += n) yield items.slice(i, i + n);
-}
-
 // ------------------------------------------------------------------ preflight (pure, from the export)
 
 const employeeKey = (id: unknown) => (typeof id === "string" ? id.trim().toUpperCase() : "") || null; // = convex/lib normalizeEmployeeId
+
+export interface EmployeeIdPlan {
+  /** v1 worker id -> the employee ID to import. */
+  final: Map<string, string | null>;
+  /** v1 worker id -> the ID it gives up to another imported worker; released before any ID is assigned. */
+  release: Record<string, string>;
+  skipped: Array<{ table: string; id: string; reason: string }>;
+}
+
+/**
+ * Employee ID ownership across the whole export, so transfers and swaps do not depend on row order. Each v1 worker
+ * gets its v1 ID unless that is a genuine collision: the ID is held by a worker not in the export (v2-only, or no
+ * longer in v1), or another v1 worker claims it too. Then it keeps its current v2 ID (none if new) and is reported,
+ * and whoever wanted that kept ID falls back in turn. `holders` is every v2 worker with an employee ID.
+ */
+export function planEmployeeIds(workers: Row[], holders: Array<{ legacyId: string | null; employeeId: string }>): EmployeeIdPlan {
+  const inExport = new Set(workers.map((w) => w._id as string));
+  const old = new Map<string, string>();
+  const outside = new Map<string, string>(); // ID -> who holds it outside the export
+  for (const h of holders) {
+    if (h.legacyId && inExport.has(h.legacyId)) old.set(h.legacyId, h.employeeId);
+    else outside.set(h.employeeId, h.legacyId ? `worker ${h.legacyId}, which is not in this export` : "a v2-only worker");
+  }
+  const final = new Map(workers.map((w) => [w._id as string, employeeKey(w.employeeId)]));
+  const reasons = new Map<string, string>();
+  // ID -> the v1 workers whose planned ID it currently is.
+  const claims = () => {
+    const by = new Map<string, string[]>();
+    for (const [w, id] of final) if (id) by.set(id, [...(by.get(id) ?? []), w]);
+    return by;
+  };
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [id, ws] of claims()) {
+      const keeper = ws.find((w) => old.get(w) === id);
+      const owner = outside.get(id) ?? (keeper ? `worker ${keeper}` : null);
+      if (!owner && ws.length === 1) continue;
+      for (const w of ws.filter((x) => old.get(x) !== id)) {
+        final.set(w, old.get(w) ?? null);
+        reasons.set(w, `employee ID ${id} already used by ${owner ?? ws.filter((x) => x !== w).map((x) => `worker ${x}`).join(", ")}${owner ? "" : " in v1"}`);
+        changed = true;
+      }
+    }
+  }
+  const taken = claims();
+  const release = Object.fromEntries([...old].filter(([w, id]) => final.get(w) !== id && taken.has(id)));
+  const skipped = [...reasons].sort(([a], [b]) => a.localeCompare(b)).map(([id, reason]) => ({
+    table: "workers", id, reason: `${reason}; ${old.has(id) ? `kept ${old.get(id)}` : "imported without an employee ID"}`,
+  }));
+  return { final, release, skipped };
+}
 
 export interface Preflight {
   unsupportedSchedules: Array<{ id: string; name: string; days: string; start: string; end: string; department: string | null; active: boolean; activeWorkers: Array<{ id: string; name: string }> }>;
@@ -186,37 +233,34 @@ export function preflight(dir: string, tz: string): Preflight {
     }
   }
 
-  // v1's effective events (raw minus active voids, plus active added events), paired in time order per worker.
+  // v1's effective events (raw minus active voids, plus active added events), paired per worker by the engine's
+  // own pairing (domain/engine.ts pairPunches: first clock-in of a group, 16-hour maximum).
   const voided = new Set(corrections.filter((c) => c.action === "void_event" && !reversed.has(c._id)).map((c) => c.originalAttendanceId));
-  const effective: Array<{ id: string; workerId: string; type: "in" | "out"; ms: number }> = [];
+  const effective = new Map<string, EffectivePunch[]>();
+  const add = (ref: string, workerId: string, type: "in" | "out", ms: number, source: EffectivePunch["source"]) => effective.set(workerId, [
+    ...(effective.get(workerId) ?? []),
+    { ref: ref as PunchRef, workerId: workerId as Id<"workers">, type, occurredAt: ms, factoryDate: factoryDateOf(ms, tz), source, kioskId: null, clockTrust: "ok" },
+  ]);
   for (const a of attendance) {
     const t = parseV1Timestamp(a.timestamp, tz);
     const type = a.eventType === "clock_in" ? "in" : a.eventType === "clock_out" ? "out" : null;
-    if (t.ok && type && !voided.has(a._id)) effective.push({ id: a._id, workerId: a.workerId, type, ms: t.ms });
+    if (t.ok && type && !voided.has(a._id)) add(`p:${a._id}`, a.workerId, type, t.ms, "import");
   }
   for (const c of corrections) {
     const type = c.action === "add_clock_in" ? "in" : c.action === "add_clock_out" ? "out" : null;
     const t = parseV1Timestamp(c.correctedTimestamp, tz);
-    if (type && t.ok && !reversed.has(c._id)) effective.push({ id: c._id, workerId: c.workerId, type, ms: t.ms });
+    if (type && t.ok && !reversed.has(c._id)) add(`c:${c._id}`, c.workerId, type, t.ms, "correction");
   }
-  effective.sort((a, b) => a.workerId.localeCompare(b.workerId) || a.ms - b.ms);
   const overnightPairs: Preflight["overnightPairs"] = [];
-  let open: (typeof effective)[number] | null = null;
-  for (const e of effective) {
-    if (open && open.workerId !== e.workerId) open = null;
-    if (e.type === "in") { open = e; continue; }
-    if (open) {
-      const inDate = factoryDateOf(open.ms, tz);
-      const outDate = factoryDateOf(e.ms, tz);
-      if (inDate !== outDate) {
-        overnightPairs.push({
-          workerId: e.workerId, name: nameOf.get(e.workerId) ?? "", inId: open.id, outId: e.id,
-          inAt: `${inDate} ${wallTimeOf(open.ms, tz)}`, outAt: `${outDate} ${wallTimeOf(e.ms, tz)}`, inDate, outDate,
-          hours: Math.round(((e.ms - open.ms) / 3_600_000) * 100) / 100,
-        });
-      }
+  for (const workerId of [...effective.keys()].sort()) {
+    for (const { start, end } of pairPunches(effective.get(workerId)!.sort(comparePunches)).intervals) {
+      if (start.factoryDate === end.factoryDate) continue;
+      overnightPairs.push({
+        workerId, name: nameOf.get(workerId) ?? "", inId: start.ref.slice(2), outId: end.ref.slice(2),
+        inAt: `${start.factoryDate} ${wallTimeOf(start.occurredAt, tz)}`, outAt: `${end.factoryDate} ${wallTimeOf(end.occurredAt, tz)}`,
+        inDate: start.factoryDate, outDate: end.factoryDate, hours: Math.round(((end.occurredAt - start.occurredAt) / 3_600_000) * 100) / 100,
+      });
     }
-    open = null;
   }
 
   return {
@@ -241,7 +285,7 @@ export interface ImportReport {
   counts: Record<Table, Counts>;
   skipped: Array<{ table: string; id: string; reason: string }>;
   changes: Change[];
-  /** Worker-days recomputed (dry run: that would be recomputed). */
+  /** Worker-days recomputed, each in the same transaction as the evidence it depends on (dry run: that would be). */
   recomputed: number;
   preflight: Preflight;
   /** Rows created in v2 (no v1 id). The importer never changes or deletes them. */
@@ -256,11 +300,18 @@ export async function runImport(opts: { dir: string; actorEmail: string; dryRun?
     target: opts.target ?? "", dryRun, timezone, timezoneLocked, counts: {} as ImportReport["counts"], skipped: [], changes: [], recomputed: 0,
     preflight: preflight(opts.dir, timezone), v2Only: {} as ImportReport["v2Only"],
   };
-  const touched = new Map<string, { workerId: string; date: string }>();
+  const touched = new Set<string>();
+  const plan = planEmployeeIds(data.workers, await opts.call("importV1:employeeIds", {}));
+  data.workers = data.workers.map((w) => ({ ...w, employeeId: plan.final.get(w._id) ?? null }));
+  const release = Object.keys(plan.release).length ? { release: plan.release } : {};
   for (const table of TABLES) {
     const c = (report.counts[table] = { rows: data[table].length, created: 0, updated: 0, unchanged: 0, skipped: 0 });
+    if (table === "workers") {
+      c.skipped += plan.skipped.length;
+      report.skipped.push(...plan.skipped);
+    }
     for (const b of batches(table, data, dryRun)) {
-      const batch = { rows: b.rows, actorEmail: opts.actorEmail, ...(b.context ? { context: b.context } : {}) };
+      const batch = { rows: b.rows, actorEmail: opts.actorEmail, ...(b.context ? { context: b.context } : {}), ...(table === "workers" ? release : {}) };
       const r = dryRun ? await opts.call("importV1:dryRun", { table, batch }) : await opts.call(`importV1:${table}`, batch);
       c.created += r.created;
       c.updated += r.updated;
@@ -268,11 +319,10 @@ export async function runImport(opts: { dir: string; actorEmail: string; dryRun?
       c.skipped += r.skipped.length;
       report.skipped.push(...r.skipped);
       report.changes.push(...r.changes);
-      for (const t of r.touched) touched.set(`${t.workerId}|${t.date}`, t);
+      for (const t of r.touched) touched.add(`${t.workerId}|${t.date}`);
     }
   }
-  if (dryRun) report.recomputed = touched.size;
-  else for (const items of chunks([...touched.values()])) report.recomputed += await opts.call("importV1:recompute", { items });
+  report.recomputed = touched.size;
   for (const table of TABLES) {
     const rows: Array<Record<string, unknown>> = [];
     let cursor: string | null = null;
