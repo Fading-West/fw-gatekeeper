@@ -135,14 +135,6 @@ export const save = mutation({
     const actor = await requireMember(ctx, AS);
     requireDate(a.date);
     if (a.notes && a.notes.length > C.corrections.noteMaxLength) fail("INVALID_ARGUMENT", "The note is too long.");
-    if (a.action === "complete") {
-      // Checked first: while attendance is still updating, the blockers the form showed may not be final.
-      const settings = await getSettings(ctx);
-      if (a.date > factoryDateOf(Date.now(), settings.timezone)) fail("INVALID_ARGUMENT", "A day can only be completed once it has started.");
-      if (settings.doc?.scheduleRecompute || (settings.doc?.forwardJobs ?? 0) > 0) {
-        fail("INVALID_ARGUMENT", "Attendance is still updating after a schedule change. Try again in a minute.");
-      }
-    }
     const row = await ctx.db.query("closeouts").withIndex("by_date", (q) => q.eq("factoryDate", a.date)).unique();
     const state = await closeoutState(ctx, a.date);
     const d = decideCloseout(row, a, { total: state.blockers.total, digest: state.blockers.digest });
@@ -150,6 +142,14 @@ export const save = mutation({
     if (d.noop) return { revision: d.revision, status: d.status };
     const now = Date.now();
     const complete = a.action === "complete";
+    if (complete) {
+      // After the revision check and the completed-day no-op (R-CLOSE-04).
+      const settings = await getSettings(ctx);
+      if (a.date > factoryDateOf(now, settings.timezone)) fail("INVALID_ARGUMENT", "A day can only be completed once it has started.");
+      if (settings.doc?.scheduleRecompute || (settings.doc?.forwardJobs ?? 0) > 0) {
+        fail("INVALID_ARGUMENT", "Attendance is still updating after a schedule change. Try again in a minute.");
+      }
+    }
     if (complete && await hasStaleRows(ctx, a.date, state.shifts, now)) {
       fail("INVALID_ARGUMENT", `Attendance for this day is still updating after a shift start or end. Try again in ${C.engine.recomputeCronMinutes} minutes.`);
     }

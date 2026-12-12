@@ -118,11 +118,13 @@ export const recomputeBatch = internalMutation({
     const page = await ctx.db.query("workers").withIndex("by_active", (q) => q.eq("active", true))
       .paginate({ cursor, numItems: C.engine.recomputeBatchWorkers });
     const now = Date.now();
-    const today = factoryDateOf(now, (await getSettings(ctx)).timezone);
+    // Later dates are those after the edit's own dates, not after this page's today: a page that runs after factory
+    // midnight must still hand the newly current date to the worker's chain.
+    const after = dates.reduce((a, b) => (a > b ? a : b));
     for (const w of page.page) {
       await recomputeWorker(ctx, w._id, dates, now);
-      if (forward && await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", w._id).gt("factoryDate", today)).first()) {
-        await startWorkerLater(ctx, w._id, today);
+      if (forward && await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", w._id).gt("factoryDate", after)).first()) {
+        await startWorkerLater(ctx, w._id, after);
       }
     }
     if (!page.isDone) await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates, cursor: page.continueCursor, token, forward });

@@ -210,6 +210,41 @@ describe("closeout (R-CLOSE-*)", () => {
     await complete(D);
   });
 
+  test("a schedule edit just before midnight whose worker page runs after midnight still blocks the new day (round 6)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-10T14:00:00Z"); // D+1 08:00: record the worker's D+1 punch
+    const workerId = await addWorker(t);
+    await w.punch(workerId, "in", "2026-12-10T14:00:00Z");
+    vi.setSystemTime(at("2026-12-10T05:59:59Z")); // D 23:59:59
+    await w.admin.as.mutation(api.schedules.create, { name: "Day", days: [0, 1, 2, 3, 4, 5, 6], start: "07:00", end: "15:30" });
+    vi.setSystemTime(at("2026-12-10T06:00:30Z")); // D+1 00:00:30: the worker page runs after midnight
+    vi.runOnlyPendingTimers();
+    await t.finishInProgressScheduledFunctions();
+    const view = await w.sup.as.query(api.closeouts.get, { date: "2026-12-10" });
+    await expectCode(w.sup.as.mutation(api.closeouts.save, {
+      date: "2026-12-10", expectedRevision: view.revision, action: "complete", notes: "reviewed", acknowledge: true, blockerDigest: view.blockerDigest,
+    }), "INVALID_ARGUMENT");
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const shift = await t.run(async (ctx) => ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).eq("factoryDate", "2026-12-10")).unique());
+    expect(shift?.scheduleCandidates.map((c) => c.name)).toEqual(["Day"]);
+  });
+
+  test("completing an already completed day stays a no-op while a schedule recompute runs (R-CLOSE-04)", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T14:00:00Z");
+    await addWorker(t);
+    await t.mutation(internal.engine.recomputeBatch, { dates: [D], cursor: null });
+    const view = await w.sup.as.query(api.closeouts.get, { date: D });
+    const first = await w.sup.as.mutation(api.closeouts.save, {
+      date: D, expectedRevision: view.revision, action: "complete", notes: "ok", acknowledge: true, blockerDigest: view.blockerDigest,
+    });
+    await w.admin.as.mutation(api.schedules.create, { name: "Day", days: [0, 1, 2, 3, 4, 5, 6], start: "07:00", end: "15:30" });
+    const again = await w.sup.as.mutation(api.closeouts.save, {
+      date: D, expectedRevision: first.revision, action: "complete", notes: "ok", acknowledge: true, blockerDigest: view.blockerDigest,
+    });
+    expect(again).toEqual(first);
+  });
+
   test("a worker created just before the scheduled start is not missed by a closeout before the next cron (S4)", async () => {
     const t = setup();
     const w = await world(t, "2026-12-09T12:58:00Z"); // 06:58, before the 07:00 start
