@@ -187,3 +187,22 @@ describe("alert email outbox (R-ALERT-03)", () => {
     expect(jobs.filter((j) => j.state.kind === "pending")).toHaveLength(1);
   });
 });
+
+test('stale silence escalating to offline does not announce recovery', async () => {
+  const t = setup();
+  configure();
+  resend(200);
+  const { kioskId } = await addKiosk(t);
+  await t.run(ctx => ctx.db.patch(kioskId, { lastSeenAt: NOW - 30 * 60_000 }));
+  await t.mutation(internal.alerts.check, {});
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  vi.setSystemTime(NOW + 40 * 60_000);
+  await t.mutation(internal.alerts.check, {});
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  const second = await sends[1].json();
+  expect(second.text).toContain('is offline');
+  expect(second.text).not.toContain('Back to normal');
+  const episodes = await t.run(ctx => ctx.db.query('alertEpisodes').collect());
+  expect(episodes.find(e => e.condition === 'stale')!.resolvedAt).not.toBeNull();
+  expect(episodes.find(e => e.condition === 'offline')!.resolvedAt).toBeNull();
+});
