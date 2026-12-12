@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { compareHours, loadV2, readV1Csv } from "../scripts/compare-hours";
-import { localDeployment, parseFlags, readTable, resolveTarget, runImport, summarize, type Call } from "../scripts/import-v1";
+import { localDeployment, parseFlags, preflight, readTable, resolveTarget, runImport, summarize, type Call } from "../scripts/import-v1";
 import type { FunctionReference } from "convex/server";
 import { internal } from "./_generated/api";
 import { addMember, setup, type T } from "./test.helpers";
@@ -17,7 +17,7 @@ const ADMIN = "admin@example.com";
 const callFor = (t: T): Call => (fn, args) => {
   const name = fn.split(":")[1] as keyof typeof internal.importV1;
   if (name === "dryRun") return t.action(internal.importV1.dryRun, args as never);
-  if (name === "status" || name === "v2Only" || name === "hours") return t.query(internal.importV1[name] as FunctionReference<"query", "internal">, args);
+  if (name === "status" || name === "v2Only" || name === "hours" || name === "employeeIds") return t.query(internal.importV1[name] as FunctionReference<"query", "internal">, args);
   return t.mutation(internal.importV1[name] as FunctionReference<"mutation", "internal">, args);
 };
 
@@ -65,12 +65,20 @@ const LATER = (tables: Record<string, Array<Record<string, any>>>) => { // eslin
 
 afterEach(() => vi.useRealTimers());
 
+type Tables = Record<string, Array<Record<string, any>>>; // eslint-disable-line @typescript-eslint/no-explicit-any
+const punch = (_id: string, workerId: string, eventType: string, timestamp: string) =>
+  ({ _id, _creationTime: 1796000000000, workerId, eventType, kioskId: "k_main", timestamp, confidence: 0.7 });
+const shiftOf = (t: T, legacyId: string, date: string) => t.run(async (ctx) => {
+  const w = (await ctx.db.query("workers").withIndex("by_legacy_id", (q) => q.eq("legacyId", legacyId)).first())!;
+  return ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", w._id).eq("factoryDate", date)).unique();
+});
+
 describe("v1 importer", () => {
   test("imports the synthetic export, reports skipped rows, and a second identical run changes nothing", async () => {
     const { t, call } = await fresh();
     const report = await runImport({ dir: DIR, actorEmail: ADMIN, call });
     expect(report.counts).toEqual({
-      workers: { rows: 4, created: 4, updated: 0, unchanged: 0, skipped: 1 },
+      workers: { rows: 4, created: 4, updated: 0, unchanged: 0, skipped: 2 },
       schedules: { rows: 2, created: 2, updated: 0, unchanged: 0, skipped: 1 },
       kiosks: { rows: 3, created: 2, updated: 0, unchanged: 0, skipped: 1 },
       attendance: { rows: 9, created: 7, updated: 0, unchanged: 0, skipped: 2 },
@@ -80,7 +88,8 @@ describe("v1 importer", () => {
       { table: "attendance", id: "a4", reason: expect.stringContaining("daylight saving gap") },
       { table: "attendance", id: "a6", reason: "unknown worker w_ghost" },
       { table: "kiosks", id: "k_odd", reason: "unknown kiosk type turnstile" },
-      { table: "workers", id: "w_dee", reason: expect.stringContaining("E100 already used") },
+      { table: "workers", id: "w_ana", reason: "employee ID E100 already used by worker w_dee in v1; imported without an employee ID" },
+      { table: "workers", id: "w_dee", reason: "employee ID E100 already used by worker w_ana in v1; imported without an employee ID" },
       { table: "schedules", id: "s_night", reason: expect.stringContaining("not a same-day schedule") },
     ]));
     expect(report.changes.filter((c) => c.action === "created")).toHaveLength(18);
@@ -97,6 +106,7 @@ describe("v1 importer", () => {
     }));
     const byLegacy = <R extends { legacyId: string | null }>(rows: R[], id: string) => rows.find((r) => r.legacyId === id)!;
     expect(byLegacy(db.workers, "w_ben")).toMatchObject({ employeeId: "E101", template: null, active: true });
+    expect(byLegacy(db.workers, "w_ana").employeeId).toBeNull(); // E100 is claimed by w_dee too
     expect(byLegacy(db.workers, "w_cy")).toMatchObject({ active: false, deactivatedAt: Date.parse("2026-11-15T15:00:00.000Z") });
     expect(byLegacy(db.workers, "w_ana").joinedAt).toBe(Date.parse("2026-10-01T12:00:00Z"));
     expect(byLegacy(db.schedules, "s_day")).toMatchObject({ days: [1, 2, 3, 4, 5], department: "Framing", supported: true });
@@ -121,16 +131,25 @@ describe("v1 importer", () => {
     expect(await snapshot(t)).toEqual(before);
   });
 
-  test("a rerun after an import stopped before its final recompute still recomputes the existing rows' dates (S13)", async () => {
+  test("an import interrupted after new evidence commits leaves no stale totals, and the retry needs none (S13)", async () => {
     const { t, call } = await fresh();
     await runImport({ dir: DIR, actorEmail: ADMIN, call });
-    await t.run(async (ctx) => { for (const s of await ctx.db.query("shifts").collect()) await ctx.db.delete(s._id); }); // as if interrupted
-    const again = await runImport({ dir: DIR, actorEmail: ADMIN, call });
-    expect(again.counts.attendance.created).toBe(0);
-    expect(again.recomputed).toBeGreaterThan(0);
-    const ana = (await t.run((ctx) => ctx.db.query("workers").withIndex("by_legacy_id", (q) => q.eq("legacyId", "w_ana")).first()))!._id;
-    const shifts = await t.run((ctx) => ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", ana).eq("factoryDate", "2026-12-09")).collect());
-    expect(shifts).toEqual([expect.objectContaining({ hoursMs: 8.5 * 3_600_000 })]);
+    const anaDay = async () => t.run(async (ctx) => {
+      const ana = (await ctx.db.query("workers").withIndex("by_legacy_id", (q) => q.eq("legacyId", "w_ana")).first())!;
+      return ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", ana._id).eq("factoryDate", "2026-12-08")).unique();
+    });
+    expect(await anaDay()).toMatchObject({ hoursMs: 8.5 * 3_600_000 }); // the outdated shift that stays stored
+    // Later in v1: Ana came back for 16:00-18:00. The importer stops after the attendance batch commits.
+    const dir = editedExport((tables) => tables.attendance.push(
+      { _id: "a20", _creationTime: 1796800000000, workerId: "w_ana", eventType: "clock_in", kioskId: "k_main", timestamp: "2026-12-08T16:00:00", confidence: 0.7 },
+      { _id: "a21", _creationTime: 1796800000001, workerId: "w_ana", eventType: "clock_out", kioskId: "k_back", timestamp: "2026-12-08T18:00:00", confidence: 0.7 },
+    ));
+    const stopping: Call = (fn, args) => (fn === "importV1:corrections" ? Promise.reject(new Error("interrupted")) : call(fn, args));
+    await expect(runImport({ dir, actorEmail: ADMIN, call: stopping })).rejects.toThrow("interrupted");
+    expect(await anaDay()).toMatchObject({ hoursMs: 10.5 * 3_600_000 });
+    const retry = await runImport({ dir, actorEmail: ADMIN, call });
+    expect(retry.counts.attendance).toMatchObject({ created: 0, unchanged: 9 });
+    expect(await anaDay()).toMatchObject({ hoursMs: 10.5 * 3_600_000 });
   });
 
   test("a re-import applies v1 changes, reports each one, keeps v2-only rows, and is then idempotent", async () => {
@@ -159,7 +178,7 @@ describe("v1 importer", () => {
     const report = await runImport({ dir, actorEmail: ADMIN, call });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     expect(report.counts).toEqual({
-      workers: { rows: 5, created: 1, updated: 3, unchanged: 1, skipped: 1 },
+      workers: { rows: 5, created: 1, updated: 3, unchanged: 1, skipped: 2 },
       schedules: { rows: 2, created: 0, updated: 1, unchanged: 1, skipped: 1 },
       kiosks: { rows: 3, created: 0, updated: 0, unchanged: 2, skipped: 1 },
       attendance: { rows: 12, created: 2, updated: 0, unchanged: 7, skipped: 3 },
@@ -202,9 +221,132 @@ describe("v1 importer", () => {
     const again = await runImport({ dir, actorEmail: ADMIN, call });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     expect(again.changes).toEqual([]);
-    // Days with imported evidence but no stored shift (Ben's reversed add_in) are recomputed again, and stay identical.
-    expect(again.recomputed).toBeLessThanOrEqual(1);
+    expect(again.recomputed).toBe(0);
     expect(await snapshot(t)).toEqual(before);
+  });
+
+  test("an overnight pair split across imports recomputes the clock-in date, also when a later import voids or reverses", async () => {
+    const { t, call } = await fresh();
+    const steps: Array<(tables: Tables) => void> = [
+      (x) => x.attendance.push(punch("a30", "w_ben", "clock_in", "2026-12-01T22:00:00")),
+      (x) => x.attendance.push(punch("a31", "w_ben", "clock_out", "2026-12-02T06:00:00")),
+      (x) => x.attendanceCorrections.push({ _id: "c30", _creationTime: 1796000000000, date: "2026-12-02", workerId: "w_ben", action: "void_event", originalAttendanceId: "a31", reason: "wrong worker", actorUserId: "u1", createdAt: "2026-12-03T15:00:00.000Z" }),
+      (x) => x.attendanceCorrectionReversals.push({ _id: "r30", _creationTime: 1796000000000, correctionId: "c30", reason: "right worker after all", actorUserId: "u1", createdAt: "2026-12-04T15:00:00.000Z" }),
+    ];
+    const expected = [
+      { hoursMs: null, withheld: ["unclosed_in"] }, // 22:00 clock-in, no clock-out yet
+      { hoursMs: 8 * 3_600_000, withheld: [] }, // the 06:00 clock-out arrives in a later import, dated 2026-12-02
+      { hoursMs: null, withheld: ["unclosed_in"] }, // v1 voids that clock-out
+      { hoursMs: 8 * 3_600_000, withheld: [] }, // and later reverses the void
+    ];
+    for (let i = 0; i < steps.length; i++) {
+      await runImport({ dir: editedExport((x) => steps.slice(0, i + 1).forEach((step) => step(x))), actorEmail: ADMIN, call });
+      expect(await shiftOf(t, "w_ben", "2026-12-01")).toMatchObject(expected[i]);
+    }
+  });
+
+  test("employee ID transfers and swaps are planned across the export: order-independent, collisions kept and reported", async () => {
+    const run = async (reverse: boolean) => {
+      const { t, call } = await fresh();
+      const imp = (map: Record<string, string | undefined>) => runImport({
+        dir: editedExport((x) => {
+          for (const w of x.workers) w.employeeId = map[w._id as string];
+          if (reverse) x.workers.reverse();
+        }),
+        actorEmail: ADMIN, call,
+      });
+      await imp({ w_ana: "1", w_ben: "2", w_cy: undefined, w_dee: "7" });
+      await t.run(async (ctx) => {
+        const ana = (await ctx.db.query("workers").withIndex("by_legacy_id", (q) => q.eq("legacyId", "w_ana")).first())!;
+        await ctx.db.insert("workers", { ...ana, _id: undefined, _creationTime: undefined, name: "Vee Only", employeeId: "9", legacyId: null } as never);
+      });
+      const current = () => t.run(async (ctx) => Object.fromEntries((await ctx.db.query("workers").collect()).map((w) => [w.legacyId ?? w.name, w.employeeId])));
+      const out = [];
+      for (const map of [
+        { w_ana: "2", w_ben: "3", w_cy: "9", w_dee: "7" }, // transfer: Ben 2 -> 3, Ana 1 -> 2; Cy asks for the v2-only worker's 9
+        { w_ana: "3", w_ben: "2", w_cy: undefined, w_dee: "7" }, // swap
+        { w_ana: "3", w_ben: "2", w_cy: undefined, w_dee: "7" }, // the same export again
+        { w_ana: "3", w_ben: "2", w_cy: undefined, w_dee: "2" }, // Dee asks for Ben's 2, which Ben keeps
+      ]) out.push({ report: await imp(map), ids: await current() });
+      return out;
+    };
+    const forward = await run(false);
+    const backward = await run(true);
+    for (const [transfer, swap, again, taken] of [forward, backward]) {
+      expect(transfer.ids).toEqual({ w_ana: "2", w_ben: "3", w_cy: null, w_dee: "7", "Vee Only": "9" });
+      expect(transfer.report.changes.filter((c) => c.table === "workers")).toEqual(expect.arrayContaining([
+        { table: "workers", id: "w_ana", action: "updated", fields: { employeeId: { from: "1", to: "2" } } },
+        { table: "workers", id: "w_ben", action: "updated", fields: { employeeId: { from: "2", to: "3" } } },
+      ]));
+      expect(transfer.report.counts.workers).toMatchObject({ updated: 2, unchanged: 2, skipped: 1 });
+      expect(transfer.report.skipped.filter((s) => s.table === "workers"))
+        .toEqual([{ table: "workers", id: "w_cy", reason: "employee ID 9 already used by a v2-only worker; imported without an employee ID" }]);
+      expect(swap.ids).toEqual({ w_ana: "3", w_ben: "2", w_cy: null, w_dee: "7", "Vee Only": "9" });
+      expect(swap.report.changes.filter((c) => c.table === "workers")).toEqual(expect.arrayContaining([
+        { table: "workers", id: "w_ana", action: "updated", fields: { employeeId: { from: "2", to: "3" } } },
+        { table: "workers", id: "w_ben", action: "updated", fields: { employeeId: { from: "3", to: "2" } } },
+      ]));
+      expect(swap.report.counts.workers).toMatchObject({ updated: 2, skipped: 0 });
+      expect(again.ids).toEqual(swap.ids);
+      expect(again.report.changes).toEqual([]);
+      expect(taken.ids).toEqual(swap.ids);
+      expect(taken.report.changes).toEqual([]);
+      expect(taken.report.skipped.filter((s) => s.table === "workers"))
+        .toEqual([{ table: "workers", id: "w_dee", reason: "employee ID 2 already used by worker w_ben; kept 7" }]);
+    }
+    const sorted = (steps: typeof forward) => steps.map((s) => [...s.report.changes].sort((a, b) => a.id.localeCompare(b.id)));
+    expect(sorted(backward)).toEqual(sorted(forward));
+  });
+
+  test("the v2-only report carries what a rollback needs to rebuild attendance in v1", async () => {
+    const { t, admin, call } = await fresh();
+    await runImport({ dir: DIR, actorEmail: ADMIN, call });
+    const ids = await t.run(async (ctx) => {
+      const ben = (await ctx.db.query("workers").withIndex("by_legacy_id", (q) => q.eq("legacyId", "w_ben")).first())!;
+      const a9 = (await ctx.db.query("punches").withIndex("by_legacy_id", (q) => q.eq("legacyId", "a9")).first())!;
+      const base = { workerId: ben._id, factoryDate: "2026-12-10", exceptionId: null, actorId: admin.memberId, legacyId: null };
+      const punchId = await ctx.db.insert("punches", {
+        workerId: ben._id, kioskId: null, type: "in", source: "face", occurredAt: Date.parse("2026-12-10T13:00:00Z"), receivedAt: 0, factoryDate: "2026-12-10",
+        idempotencyKey: "v2-key", score: 0.8, margin: 0.2, liveness: "not_checked", supervisorId: null, clockTrust: "ok", modelVersion: null, legacyId: null,
+      });
+      const voidId = await ctx.db.insert("corrections", {
+        ...base, factoryDate: "2026-12-08", action: "void", occurredAt: null, punchId: a9._id, reason: "v2 void", createdAt: 100, reversal: null,
+      });
+      const reversedId = await ctx.db.insert("corrections", {
+        ...base, action: "add_out", occurredAt: Date.parse("2026-12-10T21:00:00Z"), punchId: null, reason: "v2 add", createdAt: 200,
+        reversal: { reason: "typo", actorId: admin.memberId, at: 300 },
+      });
+      return { ben: ben._id, a9: a9._id, punchId, voidId, reversedId };
+    });
+    const report = await runImport({ dir: DIR, actorEmail: ADMIN, dryRun: true, call });
+    const worker = { workerId: ids.ben, worker: "Ben Sample", workerLegacyId: "w_ben", employeeId: "E101" };
+    expect(report.v2Only.attendance).toEqual([{ id: ids.punchId, ...worker, factoryDate: "2026-12-10", type: "in", source: "face", occurredAt: Date.parse("2026-12-10T13:00:00Z") }]);
+    expect(report.v2Only.corrections).toEqual(expect.arrayContaining([
+      {
+        id: ids.voidId, ...worker, factoryDate: "2026-12-08", action: "void", occurredAt: null, createdAt: 100, reason: "v2 void",
+        targetPunch: { id: ids.a9, legacyId: "a9", type: "out", occurredAt: Date.parse("2026-12-08T15:31:00Z"), factoryDate: "2026-12-08" },
+        reversed: false, reversedAt: null,
+      },
+      {
+        id: ids.reversedId, ...worker, factoryDate: "2026-12-10", action: "add_out", occurredAt: Date.parse("2026-12-10T21:00:00Z"), createdAt: 200,
+        reason: "v2 add", targetPunch: null, reversed: true, reversedAt: 300,
+      },
+    ]));
+    expect(report.v2Only.corrections).toHaveLength(2);
+  });
+
+  test("preflight overnight pairs use the engine's pairing: first clock-in of a group, 16-hour maximum", () => {
+    const dir = editedExport((x) => x.attendance.push(
+      punch("a40", "w_ben", "clock_in", "2026-12-02T20:00:00"),
+      punch("a41", "w_ben", "clock_in", "2026-12-02T22:00:00"), // repeated clock-in: the group keeps a40
+      punch("a42", "w_ben", "clock_out", "2026-12-03T06:00:00"),
+      punch("a43", "w_ana", "clock_in", "2026-12-04T08:00:00"),
+      punch("a44", "w_ana", "clock_out", "2026-12-05T06:00:00"), // 22 hours: over the maximum, not a pair
+    ));
+    expect(preflight(dir, "America/Chicago").overnightPairs).toEqual([{
+      workerId: "w_ben", name: "Ben Sample", inId: "a40", outId: "a42", inAt: "2026-12-02 20:00", outAt: "2026-12-03 06:00",
+      inDate: "2026-12-02", outDate: "2026-12-03", hours: 10,
+    }]);
   });
 
   test("a dry run runs the backend checks, reports what a real run would do, and writes nothing", async () => {

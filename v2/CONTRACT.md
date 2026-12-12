@@ -642,8 +642,11 @@ and calls internal mutations in batches of ≤100.
   The rows a batch depends on are sent as `context`.
 - **Rerun.** v1 is authoritative. Changed worker fields (name, employee ID, department, active) and
   schedule fields are updated, and new punches and corrections are added. A v1 reversal of an imported
-  correction is applied. Edited v1 punches are reported, not applied. Kiosks are created once. Rows
-  without a `legacyId` are listed, never changed. An identical rerun changes nothing.
+  correction is applied. Employee IDs are planned across the whole export (IDs moving between imported
+  workers are released first); an ID held outside the export or claimed by two v1 workers is a collision,
+  so the worker keeps its current ID and is reported. Edited v1 punches are reported, not applied.
+  Kiosks are created once. Rows without a `legacyId` are listed, never changed. An identical rerun
+  changes nothing.
 
 Imports `workers` (no templates; `joinedAt = _creationTime`;
 inactive → `deactivatedAt = updatedAt`), `schedules` (`days` JSON-parsed; `supported` per R-SCHED-01),
@@ -653,11 +656,12 @@ inactive → `deactivatedAt = updatedAt`), `schedules` (`days` JSON-parsed; `sup
 repeated hours; gap times are skipped and reported), `attendanceCorrections` (+ reversals inline;
 actor = the `--actor-email` member; original actor kept in `reason` suffix `[v1 actor <id>]`).
 Not imported: photos, templates, exception reviews, closeouts, recognition attempts, audit log
-(v1 stays as a read-only archive). Matched via `legacyId`. Ends with a recompute of every touched
-date, and a JSON report: counts, every change, skipped rows with reasons, v2-only rows, and an export
-preflight. The preflight covers unsupported schedules with affected active workers, punch pairs that
-cross midnight, duplicate employee IDs, unknown kiosks and event types, and the time zone. Tested only on
-`spec/fixtures/v1-export/` (synthetic names; never real data).
+(v1 stays as a read-only archive). Matched via `legacyId`. Each batch recomputes D-1..D+1 of every
+(worker, D) whose punches or corrections it changed, in the same transaction. Ends with a JSON report:
+counts, every change, skipped rows with reasons, v2-only rows, and an export preflight. The preflight
+covers unsupported schedules with affected active workers, punch pairs that cross midnight (paired by
+the engine's `pairPunches`), duplicate employee IDs, unknown kiosks and event types, and the time
+zone. Tested only on `spec/fixtures/v1-export/` (synthetic names; never real data).
 
 **First admin in production** (`members:createFirstAdmin {email, name, temporaryPassword}`):
 an internal action, refused once any member exists. The admin must change the password at first sign-in.
