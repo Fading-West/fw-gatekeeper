@@ -180,9 +180,11 @@ class Store:
             self._insert_attempt(db, {"key": str(uuid.uuid4()), "punchKey": None, **attempt})
 
     # ------------------------------------------------------------------ outbox
-    def pending(self, table: str, limit: int) -> list[dict]:
+    def pending(self, table: str, limit: int, *, wait_for_punches: bool = False) -> list[dict]:
         assert table in OUTBOXES
-        rows = self.q(f"SELECT payload FROM {table} WHERE status='pending' ORDER BY created_at, rowid LIMIT ?", limit)
+        # Use the same SQLite snapshot for the queue check and the attempt batch.
+        ready = " AND NOT EXISTS (SELECT 1 FROM outbox_punches WHERE status='pending')" if wait_for_punches else ""
+        rows = self.q(f"SELECT payload FROM {table} WHERE status='pending'{ready} ORDER BY created_at, rowid LIMIT ?", limit)
         return [json.loads(r["payload"]) for r in rows]
 
     def apply_results(self, table: str, results: list[dict]) -> None:

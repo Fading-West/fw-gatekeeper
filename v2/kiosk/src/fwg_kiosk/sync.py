@@ -114,7 +114,7 @@ class Sync:
 
     def upload(self, table: str, path: str, field: str) -> None:
         batch = constants()["kioskProtocol"]["maxBatch"]
-        while rows := self.store.pending(table, batch):
+        while rows := self.store.pending(table, batch, wait_for_punches=(table == "outbox_attempts")):
             results = self.api.post(path, {field: rows}).get("results") or []
             sent = {r["key"] for r in rows}
             self.store.apply_results(table, [r for r in results if r.get("key") in sent])

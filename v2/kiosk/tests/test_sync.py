@@ -199,6 +199,34 @@ def test_attempts_wait_until_their_punches_are_uploaded(fake, store, api):
     assert a["punchKey"] == key and store.counts()["queuedAttempts"] == 0
 
 
+def test_attempt_waits_for_a_punch_recorded_after_the_queue_check(fake, store, api, monkeypatch):
+    fake.workers = {"w1": worker("w1", "A", unit(1))}
+    sync = make_sync(store, api)
+    assert sync.cycle()
+    original_counts = store.counts
+    recorded = []
+
+    def counts_then_scan():
+        counts = original_counts()
+        if not recorded:
+            assert counts["queuedPunches"] == 0
+            recorded.append(face(store, "w1", T0).key)
+        return counts
+
+    monkeypatch.setattr(store, "counts", counts_then_scan)
+    assert sync.cycle()
+    assert original_counts()["queuedAttempts"] == 1
+    assert fake.attempts == {}
+
+    assert sync.cycle()
+    [key] = recorded
+    [attempt] = fake.attempts.values()
+    assert attempt["punchKey"] == key
+    assert key in fake.punches
+    assert paths(fake).index("/punches") < paths(fake).index("/attempts")
+    assert original_counts()["queuedAttempts"] == 0
+
+
 def test_punch_batches_of_100_oldest_first(fake, store, api):
     fake.workers = {f"w{i}": worker(f"w{i}", "x", unit(i)) for i in range(150)}
     s = make_sync(store, api)
