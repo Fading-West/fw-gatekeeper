@@ -4,11 +4,11 @@ import { csvField } from './csv';
 
 /** Keep existing columns in place; append identifiers for reliable record matching. */
 export function buildAttendanceExportCSV(events: AttendanceWithWorker[]): string {
-  const header = 'Time,Worker,Department,Event,Kiosk,Source,Correction Reason,Note,Worker ID,Event ID,Correction ID,Employee ID\n';
+  const header = 'Time,Worker,Department,Event,Kiosk,Source,Correction Reason,Note,Worker ID,Event ID,Correction ID,Employee ID,Time UTC\n';
   const rows = events.map(event => [
     event.timestamp, event.worker_name, event.worker_department, event.event_type,
     event.kiosk_name || '', event.source || 'kiosk', event.correction_reason || '', event.note || '',
-    event.worker_id, event.id, event.correction_id || '', event.worker_employee_id || '',
+    event.worker_id, event.id, event.correction_id || '', event.worker_employee_id || '', event.timestamp_utc ?? '',
   ].map(csvField).join(','));
   return header + rows.join('\n');
 }
