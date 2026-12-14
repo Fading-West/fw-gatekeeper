@@ -67,7 +67,8 @@ export function compareHours(v1: V1Hours[], v2: V2Hours[]): Compared[] {
   }
   for (const r of v2) {
     const key = `${r.factoryDate}|${r.legacyId ?? `v2:${r.workerId}`}`;
-    const hours = round(r.hoursMs === null ? null : r.hoursMs / 3_600_000);
+    // Match the v1 and v2 CSV exports at half-hundredths, where Math.round can disagree with toFixed.
+    const hours = r.hoursMs === null ? null : Number((r.hoursMs / 3_600_000).toFixed(2));
     const v2Note = r.withheld.length ? `v2 withheld: ${r.withheld.join(", ")}` : "";
     const row = out.get(key);
     if (!row) {

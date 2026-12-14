@@ -36,4 +36,13 @@ describe("compare-hours", () => {
     expect(by["Vee Only"]).toMatchObject({ status: "only in v2", v2: 3 });
     expect(toCsv(rows).split("\n")[0]).toBe("Date,Worker,Employee ID,v1 hours,v2 hours,v2 - v1,Status,Note");
   });
+
+  test("compares elapsed milliseconds at the precision used by the exported hours", () => {
+    const rows = readV1Csv(V1.split("\n")[0] + "\n"
+      + "Ana Testa,Framing,2026-12-09T07:00:00,2026-12-09T07:00:54,0.01,,w_ana,E100", "2026-12-09");
+    const shift = { ...v2("w_ana", 0), hoursMs: 54_000 };
+
+    expect(compareHours(rows, [shift])).toEqual([expect.objectContaining({ status: "match", v1: 0.01, v2: 0.01, diff: 0 })]);
+    expect(compareHours(rows, [{ ...shift, hoursMs: 54_001 }])).toEqual([expect.objectContaining({ status: "differs", diff: 0.01 })]);
+  });
 });
