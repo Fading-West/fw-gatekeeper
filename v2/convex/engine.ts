@@ -15,12 +15,6 @@ export async function activeSchedules(ctx: QueryCtx): Promise<ScheduleDef[]> {
   return rows.map((s) => ({ _id: s._id, name: s.name, days: s.days, start: s.start, end: s.end, department: s.department, active: s.active }));
 }
 
-function dateRange(from: string, to: string): string[] {
-  const out: string[] = [];
-  for (let d = from; d <= to; d = addDays(d, 1)) out.push(d);
-  return out;
-}
-
 /** Raw punches and corrections of one worker on the given dates. */
 export async function workerEvidence(ctx: QueryCtx, workerId: Id<"workers">, dates: string[]) {
   const punches: Doc<"punches">[] = [];
@@ -72,7 +66,10 @@ export async function recomputeWorker(
   const { timezone } = await getSettings(ctx);
   const schedules = await activeSchedules(ctx);
   const sorted = [...new Set(dates)].sort();
-  const { effective } = await workerEvidence(ctx, workerId, dateRange(addDays(sorted[0], -1), addDays(sorted[sorted.length - 1], 1)));
+  // Only each date's own window (D-1..D+1), not every date between the first and last: a forward recompute
+  // to a far-future row would otherwise read every day in between and can exceed the transaction read limit.
+  const evidenceDates = [...new Set(sorted.flatMap((d) => [addDays(d, -1), d, addDays(d, 1)]))];
+  const { effective } = await workerEvidence(ctx, workerId, evidenceDates);
   const today = factoryDateOf(now, timezone);
   for (const date of sorted) {
     const window = effective.filter((p: EffectivePunch) => p.factoryDate >= addDays(date, -1) && p.factoryDate <= addDays(date, 1));
@@ -108,24 +105,29 @@ export async function recomputeWorker(
 export const recomputeAround = (ctx: MutationCtx, workerId: Id<"workers">, date: string, now?: number) =>
   recomputeWorker(ctx, workerId, [addDays(date, -1), date, addDays(date, 1)], now);
 
-/** Dates for forward recomputes (R-SCHED-04): today and later dates that already have rows. */
-export async function forwardDates(ctx: QueryCtx, now: number): Promise<string[]> {
-  const { timezone } = await getSettings(ctx);
-  const today = factoryDateOf(now, timezone);
-  const later = await ctx.db.query("shifts").withIndex("by_date", (q) => q.gt("factoryDate", today)).take(1000);
-  return [today, ...new Set(later.map((s) => s.factoryDate))];
-}
-
-/** Recompute every active worker on `dates`, 50 per transaction, continuing via the scheduler. */
+/**
+ * Recompute every active worker on `dates`, 50 per transaction, continuing via the scheduler. With `forward`
+ * (R-SCHED-04), each worker's own rows after today also go to its paged `recomputeWorkerLater` job, so a transaction
+ * stays bounded however many future dates the workers have.
+ * The token clears with the last worker page; closeouts also wait for the counted per-worker chains (startWorkerLater).
+ */
 export const recomputeBatch = internalMutation({
-  args: { dates: v.array(v.string()), cursor: v.union(v.string(), v.null()), token: v.optional(v.string()) },
+  args: { dates: v.array(v.string()), cursor: v.union(v.string(), v.null()), token: v.optional(v.string()), forward: v.optional(v.boolean()) },
   returns: v.null(),
-  handler: async (ctx, { dates, cursor, token }) => {
+  handler: async (ctx, { dates, cursor, token, forward }) => {
     const page = await ctx.db.query("workers").withIndex("by_active", (q) => q.eq("active", true))
       .paginate({ cursor, numItems: C.engine.recomputeBatchWorkers });
     const now = Date.now();
-    for (const w of page.page) await recomputeWorker(ctx, w._id, dates, now);
-    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates, cursor: page.continueCursor, token });
+    // Later dates are those after the edit's own dates, not after this page's today: a page that runs after factory
+    // midnight must still hand the newly current date to the worker's chain.
+    const after = dates.reduce((a, b) => (a > b ? a : b));
+    for (const w of page.page) {
+      await recomputeWorker(ctx, w._id, dates, now);
+      if (forward && await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", w._id).gt("factoryDate", after)).first()) {
+        await startWorkerLater(ctx, w._id, after);
+      }
+    }
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates, cursor: page.continueCursor, token, forward });
     else if (token) {
       const { doc } = await getSettings(ctx);
       if (doc?.scheduleRecompute === token) await ctx.db.patch(doc._id, { scheduleRecompute: null });
@@ -133,6 +135,45 @@ export const recomputeBatch = internalMutation({
     return null;
   },
 });
+
+const LATER_PAGE = 25;
+
+/**
+ * Forward recompute (R-SCHED-04) of one worker's dates after `after` that already have rows, LATER_PAGE dates per
+ * transaction, continuing via the scheduler. Each date reads only its own D-1..D+1, so a page stays bounded however
+ * far ahead the dates are (v1 accepted future-dated punches). Used by the v1 importer after a department change.
+ */
+export const recomputeWorkerLater = internalMutation({
+  args: { workerId: v.id("workers"), after: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { workerId, after }) => {
+    const page = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).gt("factoryDate", after)).take(LATER_PAGE);
+    const now = Date.now();
+    for (const s of page) await recomputeWorker(ctx, workerId, [s.factoryDate], now);
+    if (page.length === LATER_PAGE) {
+      await ctx.scheduler.runAfter(0, internal.engine.recomputeWorkerLater, { workerId, after: page[page.length - 1].factoryDate });
+    } else {
+      await countForwardJobs(ctx, -1); // the chain is done
+    }
+    return null;
+  },
+});
+
+/**
+ * Start a worker's forward chain in the caller's transaction and count it, so closeout completion waits until every
+ * chain is done (R-CLOSE-04): across factory midnight a pending future date becomes today before its job runs.
+ */
+export async function startWorkerLater(ctx: MutationCtx, workerId: Id<"workers">, after: string) {
+  await countForwardJobs(ctx, 1);
+  await ctx.scheduler.runAfter(0, internal.engine.recomputeWorkerLater, { workerId, after });
+}
+
+async function countForwardJobs(ctx: MutationCtx, delta: number) {
+  const { doc } = await getSettings(ctx);
+  const forwardJobs = Math.max(0, (doc?.forwardJobs ?? 0) + delta);
+  if (doc) await ctx.db.patch(doc._id, { forwardJobs });
+  else await ctx.db.insert("settings", { key: "factory", factoryName: "", timezone: C.factory.defaultTimezone, forwardJobs });
+}
 
 /**
  * Cron (every engine.recomputeCronMinutes): today and yesterday for every active worker (R-EXC-02), plus inactive
@@ -165,5 +206,6 @@ export async function scheduleForwardRecompute(ctx: MutationCtx) {
   const { doc } = await getSettings(ctx);
   if (doc) await ctx.db.patch(doc._id, { scheduleRecompute: token });
   else await ctx.db.insert("settings", { key: "factory", factoryName: "", timezone: C.factory.defaultTimezone, scheduleRecompute: token });
-  await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates: await forwardDates(ctx, Date.now()), cursor: null, token });
+  const today = factoryDateOf(Date.now(), (await getSettings(ctx)).timezone);
+  await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates: [today], cursor: null, token, forward: true });
 }

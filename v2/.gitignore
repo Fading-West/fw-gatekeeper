@@ -16,3 +16,6 @@ __pycache__/
 kiosk/data/
 eval/samples/
 eval/out/
+# import and hours-comparison reports (may name real workers)
+import-v1-report*.json
+hours-compare*.csv

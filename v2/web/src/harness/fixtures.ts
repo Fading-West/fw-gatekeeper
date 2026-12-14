@@ -403,6 +403,14 @@ const queries: Fx = {
       return out;
     },
   },
+  kioskEnrollments: {
+    list: () => [
+      {
+        pendingId: id("pe1"), workerId: null, isNew: true, name: "Rosa Delgado", employeeId: "E1015", department: "Paint", kioskName: "Main Entry",
+        supervisorName: "Chris Moreno", submittedAt: at(TODAY, "06:40"), expiresAt: at(addDays(TODAY, C.enrollment.kioskApprovalDays), "06:40"), canApprove: true,
+      },
+    ],
+  },
   schedules: { list: () => SCHEDULES },
   kiosks: {
     list: () => KIOSKS,
@@ -425,6 +433,7 @@ const mutations: Fx = {
     saveTemplate: ({ workerId }) => ({ workerId, templateUpdatedAt: NOW, keptIndexes: [0, 1, 2] }),
     purgeBiometrics: () => ({ purgedAt: NOW }),
   },
+  kioskEnrollments: { approve: () => ({ workerId: id("w9") }) },
   corrections: { create: () => ({ correctionId: id("c9") }) },
   closeouts: { save: () => ({ revision: 3, status: "completed" }) },
 };
