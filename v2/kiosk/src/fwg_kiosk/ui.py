@@ -81,6 +81,31 @@ def serve(kiosk, port: int, host: str = "127.0.0.1") -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
+        def parse_request(self):
+            if not super().parse_request():
+                return False
+            # Loopback binding is not an origin boundary: never serve a browser
+            # request addressed to an attacker-controlled hostname. Match literal
+            # authorities, including the actual bound port (also supports port=0).
+            port = self.server.server_port
+            authorities = {f"{name}:{port}" for name in ("localhost", "127.0.0.1", "[::1]")}
+            if port == 80:
+                authorities.update(("localhost", "127.0.0.1", "[::1]"))
+            hosts = self.headers.get_all("Host", [])
+            origins = self.headers.get_all("Origin", [])
+            host = hosts[0].lower() if len(hosts) == 1 else ""
+            trusted = host in authorities and len(origins) <= 1
+            if origins:
+                trusted = trusted and origins[0].lower() == "http://" + host
+            # Cross-site navigations and reads can omit Origin; keep CLI/health
+            # requests without browser metadata working.
+            trusted = trusted and self.headers.get("Sec-Fetch-Site", "").lower() != "cross-site"
+            if not trusted:
+                self.close_connection = True
+                self._json({"error": "Untrusted local UI origin."}, 403)
+                return False
+            return True
+
         def log_message(self, fmt, *args):
             log.debug(fmt, *args)
 
