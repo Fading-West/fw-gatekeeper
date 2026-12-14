@@ -144,8 +144,9 @@ class FakeConvex:
     def r_attempts(self, body):
         return 200, {"results": self._ingest(body["attempts"], self.attempts, ())}
 
-    def r_enroll(self, body):
-        return 200, {"workerId": body["worker"].get("id", "new1"), "templateUpdatedAt": 1, "rosterSequence": 1}
+    def r_enroll(self, body):  # CONTRACT 6.6: stored as pending until approved in the dashboard
+        return 200, {"status": "pending", "pendingId": "pe1", "workerId": body["worker"].get("id"), "expiresAt": 1,
+                     "message": "Saved. It waits for approval."}
 
     # ------------------------------------------------------------------ http
     def start(self, port: int = 0) -> str:

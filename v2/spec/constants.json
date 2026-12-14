@@ -51,7 +51,8 @@
     "minPairwiseSimilarity": 0.6,
     "competingFaceAreaRatio": 0.4,
     "minFacePx": 80,
-    "consentMaxAgeMs": 600000
+    "consentMaxAgeMs": 600000,
+    "kioskApprovalDays": 7
   },
   "face": {
     "modelVersion": "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512",

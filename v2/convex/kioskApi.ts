@@ -12,8 +12,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { reconcileExceptions, recomputeWorker } from "./engine";
 import { refreshKiosk } from "./kiosks";
-import { getSettings, rosterCounter } from "./lib";
-import { insertWorker, storeTemplate } from "./workers";
+import { audit, getSettings, normalizeEmployeeId, requireText, rosterCounter } from "./lib";
+import { assertEmployeeIdFree, buildTemplate, requireActiveForEnroll } from "./workers";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type HttpResult = { status: number; body: any };
@@ -303,7 +303,15 @@ export const enrollBegin = internalMutation({
   },
 });
 
-/** Step 2: record the PIN result (R-PIN-02/04); on success replay or create/update the worker template. Throws ConvexError on template errors. */
+const APPROVAL_MESSAGE = `Saved. It waits for approval in the dashboard by another supervisor or an admin (within ${C.enrollment.kioskApprovalDays} days).`;
+const pendingBody = (p: Doc<"pendingEnrollments">) =>
+  ({ status: p.status, pendingId: p._id, workerId: p.workerId, expiresAt: p.expiresAt, message: APPROVAL_MESSAGE });
+
+/**
+ * Step 2: record the PIN result (R-PIN-02/04); on success replay, or check the scans and store a pending enrollment.
+ * Nothing changes on the worker or the roster until another member approves it (kioskEnrollments.approve).
+ * Throws ConvexError on template errors.
+ */
 export const enrollFinish = internalMutation({
   args: { ...routeArgs, pinOk: v.boolean(), embeddings: v.array(v.array(v.float64())) },
   handler: async (ctx, a): Promise<HttpResult> => {
@@ -321,26 +329,36 @@ export const enrollFinish = internalMutation({
     }
     if (sup.pinFailures) await ctx.db.patch(sup._id, { pinFailures: null });
     // Idempotent replay, checked after the PIN and in the writing mutation, for this kiosk only.
-    const prior = (await ctx.db.query("workers").withIndex("by_enroll_request_key", (q) => q.eq("enrollRequestKey", b.requestKey)).collect())
-      .find((w) => w.template?.kioskId === s.kiosk._id);
-    if (prior?.template) return ok({ workerId: prior._id, templateUpdatedAt: prior.template.updatedAt, rosterSequence: prior.rosterSequence });
+    const prior = await ctx.db.query("pendingEnrollments")
+      .withIndex("by_kiosk_request_key", (q) => q.eq("kioskId", s.kiosk._id).eq("requestKey", b.requestKey)).unique();
+    if (prior) return ok(pendingBody(prior));
     if (!isNum(b.consentAgeMs) || typeof b.modelVersion !== "string") return INVALID("consentAgeMs and modelVersion are required");
-    let worker: Doc<"workers"> | null;
+    let workerId: Id<"workers"> | null = null;
+    let newWorker: Doc<"pendingEnrollments">["newWorker"] = null;
     if (b.worker.new) {
       const n = b.worker.new;
       if (!isStr(n.name) || typeof n.department !== "string" || !(n.employeeId === null || n.employeeId === undefined || typeof n.employeeId === "string")) {
         return INVALID("new worker needs a name and department");
       }
-      worker = await ctx.db.get(await insertWorker(ctx, { name: n.name, employeeId: n.employeeId ?? null, department: n.department }));
+      newWorker = { name: requireText(n.name, "Name"), employeeId: normalizeEmployeeId(n.employeeId), department: n.department.trim() };
+      await assertEmployeeIdFree(ctx, newWorker.employeeId);
     } else {
       const id = typeof b.worker.id === "string" ? ctx.db.normalizeId("workers", b.worker.id) : null;
-      worker = id ? await ctx.db.get(id) : null;
+      const worker = id ? await ctx.db.get(id) : null;
       if (!worker) return INVALID("worker is not known");
+      requireActiveForEnroll(worker);
+      workerId = worker._id;
     }
-    const r = await storeTemplate(ctx, worker!, {
-      modelVersion: b.modelVersion, embeddings: a.embeddings, consentAgeMs: b.consentAgeMs, via: "kiosk",
-      consentBy: sup._id, kioskId: s.kiosk._id, enrollRequestKey: b.requestKey,
+    const t = buildTemplate({ modelVersion: b.modelVersion, embeddings: a.embeddings, consentAgeMs: b.consentAgeMs });
+    const pendingId = await ctx.db.insert("pendingEnrollments", {
+      kioskId: s.kiosk._id, requestKey: b.requestKey, supervisorId: sup._id, workerId, newWorker,
+      template: { ...t, consentAt: s.now - b.consentAgeMs }, status: "pending", submittedAt: s.now,
+      expiresAt: s.now + C.enrollment.kioskApprovalDays * 86_400_000, decidedAt: null, decidedBy: null,
     });
-    return ok({ workerId: r.workerId, templateUpdatedAt: r.templateUpdatedAt, rosterSequence: r.rosterSequence });
+    await audit(ctx, {
+      actor: { kind: "kiosk", id: s.kiosk._id }, action: "kioskEnrollments.submit", targetTable: "pendingEnrollments", targetId: pendingId,
+      details: { supervisorId: sup._id, consentBy: sup._id, workerId, newWorker, kept: t.kept, modelVersion: t.modelVersion },
+    });
+    return ok(pendingBody((await ctx.db.get(pendingId))!));
   },
 });
