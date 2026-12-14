@@ -79,15 +79,25 @@ def cmd_enroll(pipe: FacePipeline, args: argparse.Namespace) -> int:
     return 0 if ok else 2
 
 
-def cmd_parity(pipe: FacePipeline, args: argparse.Namespace) -> int:
+def cmd_parity(model_dir: Path, args: argparse.Namespace) -> int:
     """Write raw RGB8 copies (<rgb-dir>/<name>.rgb + .json) and Python reference results."""
+    inputs: dict[str, Path] = {}
+    for path in map(Path, args.images):
+        name = f"{path.parent.name}-{path.stem}" if args.prefix_parent else path.stem
+        if name in inputs:
+            raise SystemExit(
+                f"fwg-face: duplicate parity case name {name!r} for {inputs[name]} and {path}; "
+                "use unique filenames or parent prefixes"
+            )
+        inputs[name] = path
+
+    pipe = FacePipeline(model_dir)
     rgb_dir = Path(args.rgb_dir)
     rgb_dir.mkdir(parents=True, exist_ok=True)
     cases = []
-    for path in args.images:
-        bgr = read_bgr(path)
+    for name, path in inputs.items():
+        bgr = read_bgr(str(path))
         rgb = np.ascontiguousarray(bgr[:, :, ::-1])
-        name = Path(path).stem if not args.prefix_parent else f"{Path(path).parent.name}-{Path(path).stem}"
         h, w = rgb.shape[:2]
         data = rgb.tobytes()
         (rgb_dir / f"{name}.rgb").write_bytes(data)
@@ -156,8 +166,11 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("image")
     b.add_argument("--runs", type=int, default=20)
     args = ap.parse_args(argv)
-    pipe = FacePipeline(Path(args.model_dir) if args.model_dir else default_model_dir())
-    handler = {"embed": cmd_embed, "enroll": cmd_enroll, "parity": cmd_parity, "bench": cmd_bench}[args.cmd]
+    model_dir = Path(args.model_dir) if args.model_dir else default_model_dir()
+    if args.cmd == "parity":
+        raise SystemExit(cmd_parity(model_dir, args))
+    pipe = FacePipeline(model_dir)
+    handler = {"embed": cmd_embed, "enroll": cmd_enroll, "bench": cmd_bench}[args.cmd]
     raise SystemExit(handler(pipe, args))
 
 

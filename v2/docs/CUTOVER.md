@@ -1,0 +1,305 @@
+# v1 → v2 cutover runbook
+
+Go through the gates in order. Each gate ends with a check, and you do not start the next gate until
+that check passes. v1 stays authoritative until gate 7. Run all commands from `v2/`.
+
+On each deployment, the steps run in this order: deploy, create the first admin, set the time zone,
+import, enroll.
+
+**Deployments.** v2 uses two Convex cloud deployments, both created in gate 2:
+
+- **staging**: dashboard checks (gate 2), the rehearsal import (gate 3), Pi validation (gate 4), and
+  practice with v2 corrections.
+- **production**: imported at the start of the parallel run, re-imported daily, then live.
+
+v2 kiosks must never record into a deployment that also gets the daily v1 re-import: the same door
+event would arrive twice, as a v2 punch and as an imported v1 punch.
+
+**Tools used below.**
+- `npm run import:v1`: import and re-import.
+  - `--dry-run` runs every backend check and then rolls each batch back.
+  - Each run writes a JSON report (`--report FILE`) and prints a summary.
+- `npm run compare:hours`: v1 and v2 paired hours per worker-day.
+- `members:createFirstAdmin`: creates the first account on a fresh deployment.
+
+For a cloud target, export the deployment's deploy key as `CONVEX_DEPLOY_KEY` (never pass it on the
+command line), then add `--url https://<name>.convex.cloud --confirm-target <name>.convex.cloud`. The
+importer prints the target before it writes anything. Reports name real workers: keep them out of git
+(they are gitignored in `v2/`) and delete them after retirement.
+
+## 1. Decisions (owner)
+
+These need no v2 deployment.
+
+- [ ] **Model licence.** The InsightFace buffalo_s weights (SCRFD and MobileFaceNet,
+  `CONTRACT.md` §7.1) are licensed for non-commercial use only. Before any dashboard build fetches them
+  (gate 2), either get written commercial rights, or choose a commercially licensed replacement. With a
+  replacement, update the pins, then re-run the parity tests (§7.9) and the accuracy check in gate 5.
+- [ ] **Integration inventory.** v1 production Convex env is in the Convex dashboard under Settings →
+  Environment Variables.
+  - Is the Command Center activity feed in use? That is v1 `/api/activity`, with env
+    `ACTIVITY_FW_GATEWAY_*`. v2 serves the same feed from Convex: see
+    [`docs/activity-feed.md`](activity-feed.md). If it is in use, gate 2 checks that the consumer
+    accepts v2's feed.
+  - Which alert destinations are set: `ALERT_EMAIL_TO`, `ALERT_WEBHOOK_URL`, `PEOPLE_ALERT_EMAIL_TO`,
+    `PEOPLE_ALERT_WEBHOOK_URL`? v2 sends kiosk alerts by email only (`ALERT_EMAIL_TO`). It has no
+    webhook and no people alerts (§12, §13). Every webhook consumer needs another source or a sign-off.
+
+Check: every box above has a written answer.
+
+## 2. Hosting (staging, then production)
+
+Do steps 1–6 for staging first, then for production.
+
+1. **Convex.** Create a project with a **production** deployment and a **staging** deployment (a
+   separate dev deployment or project). Deploy code to each:
+   `CONVEX_DEPLOY_KEY=<that deployment's key> npx convex deploy`.
+2. **Env vars on each deployment.** Set them with `npx convex env set NAME value`, with the same
+   `CONVEX_DEPLOY_KEY` exported.
+   - Auth signing keys: `JWT_PRIVATE_KEY` and `JWKS`. Generate a fresh pair per deployment with the
+     `jose` snippet in `scripts/e2e.sh`, or with `npx @convex-dev/auth`.
+   - `SITE_URL`: the dashboard URL for that deployment.
+   - Alerts: `RESEND_API_KEY`, `ALERT_EMAIL_FROM` (on a domain verified in Resend), and
+     `ALERT_EMAIL_TO` (comma-separated). Unset means the alerts are logged only.
+   - Activity feed, if it is in use (gate 1): `ACTIVITY_FEED_TOKEN` and `ACTIVITY_FEED_MEMBER_EMAIL`,
+     as in [`docs/activity-feed.md`](activity-feed.md). The bound account is created in step 5.
+   - Never set `FWG_DEV_TOOLS` on staging or production.
+3. **First admin.** Anyone with the deploy key can run:
+   ```sh
+   npx convex run members:createFirstAdmin '{"email":"owner@factory.example","name":"Owner","temporaryPassword":"<one-off>"}'
+   ```
+   - This works only while the deployment has no accounts at all.
+   - The importer's `--actor-email` must be an active admin.
+4. **Dashboard.** The owner creates a new Render **static site** service. Do not edit the root
+   `render.yaml`, which runs v1.
+   - Root directory: `v2`.
+   - Build: `npm ci && npm run models:fetch && npm run build`. `models:fetch` downloads the pinned face
+     models (SHA-256 checked) that browser enrollment needs. Use it only once the gate 1 licence
+     decision allows these weights (or after the pins are switched to the replacement).
+   - Publish directory: `dist`.
+   - Env: `VITE_CONVEX_URL=https://<deployment>.convex.cloud`.
+   - Add a rewrite from `/*` to `/index.html` (the router uses real paths).
+   - Use one static site per deployment, or rebuild the site when you switch it between deployments.
+5. **Sign in and set the time zone.** Sign in as the first admin and change the temporary password.
+   - Set the factory time zone in Settings **before the first import**. It locks once any punch exists
+     (R-TZ-02), and it decides how v1's offset-free times are read.
+   - Add every other account from Settings → Accounts, including the activity feed account, if needed.
+6. **Staging only: dashboard checks.**
+   - **Enrollment.** On the staging site, add a test worker without an employee ID, and enroll them
+     from People → Enroll with a real webcam. The models load and the template saves. The test
+     worker shows up later as a v2-only row in the staging import reports.
+   - **Activity feed consumer**, if it is in use. Edit the test worker, then point a non-production
+     Command Center (or a copy of its directory configuration) at staging's feed. Item `url`s are now
+     absolute (`<SITE_URL>/people`) instead of v1's relative `/workers`. Confirm that the Command
+     Center accepts the item and that its link opens the staging People page.
+
+Check: you can sign in on both dashboards, a test email alert arrives, the staging enrollment works,
+and (if the feed is in use) the Command Center accepts staging's feed.
+
+## 3. Rehearsal import into staging, then hours reconciliation
+
+1. Export v1 production: `npx convex export --path v1-export.zip` from the repo root, with v1's
+   deploy key. Unzip it somewhere outside the repo, and treat it as sensitive.
+2. On staging, confirm that the time zone is set (gate 2, step 5).
+3. Dry run:
+   ```sh
+   npm run import:v1 -- --export DIR --actor-email E --dry-run --url ... --confirm-target ...
+   ```
+   The owner reads the report and decides on each item:
+   - **Unsupported schedules.** Overnight and 24-hour schedules are imported but raise
+     `unsupported_schedule` every day for each affected active worker. Decide, per schedule, whether to
+     split it into same-day schedules in v1 now, or accept the exceptions.
+   - **Punch pairs that cross midnight.** These are real night work, paired exactly as the v2 engine
+     pairs them (R-PAIR-*), but without a schedule. Make sure they are expected.
+   - **Punches of one worker at the same time.** v2 may order them differently from v1, so their
+     pairing is not certain, and an overnight pair that spans them is listed here, not above. Check
+     each one by hand, and fix it in v1 if needed.
+   - **Duplicate employee IDs.** Fix them in v1. Otherwise each worker claiming the same ID keeps the
+     ID it already has in v2 (none on a first import), and the report lists them.
+   - **Unknown kiosks and event types.** Rows that will import without a kiosk, or not at all.
+4. Import: run the same command without `--dry-run`. Then run it again: the second run must report
+   0 created and 0 updated.
+5. Pick one past payroll period (at most 31 days per comparison run). For each day of that period,
+   download v1's hours CSV from the v1 Log page ("Export hours CSV" → `gatekeeper-hours-<date>.csv`)
+   into one folder. Then run:
+   ```sh
+   npm run compare:hours -- --v1 FOLDER --from <first day> --to <last day> --url ... --confirm-target ...
+   ```
+   It lists every worker-day that differs, plus days only in v1 or only in v2, and writes the full
+   table to CSV. It exits 1 on any difference.
+6. Explain every difference. Expected differences have a source you can point to:
+   - A pairing or hours rule that changes v1 behaviour (rules.md §4–§5, the **CHANGED** notes).
+   - A past day whose schedule changed in v1 after it was computed. v2 keeps the old schedule for past
+     days (R-SCHED-04), and v1 recomputes them.
+   - A row the importer skipped (see the report).
+
+Check: every report item has a written decision, and there are zero unexplained differences, with the
+explanations written down.
+
+`compare:hours` uses v1's own hours export as the v1 side. It does not re-run v1's pairing code,
+because that code depends on corrections applied in v1's API routes.
+
+## 4. Pi validation checklist (one v2 kiosk against staging, test workers only)
+
+Use test workers who are not in the payroll period reconciled in gate 3.
+
+- [ ] Install: `kiosk/deploy/install.sh`. The config `server_url` is staging's `.convex.site` URL, and
+  the credential comes from Kiosks → Issue credential.
+- [ ] Camera: the image is in focus at the door distance, and works in day and night lighting.
+- [ ] Latency: from the face in view to the success screen; record the median and the worst of 20 scans.
+- [ ] Offline queue: pull the network, punch 5 times, and restore it. All 5 arrive once, with their
+  original times. Kiosks shows the queue draining.
+- [ ] Restart: power-cycle mid-queue. Nothing is lost or duplicated, and the display comes back by itself.
+- [ ] Update: run `sudo fwg-kiosk-update <release>.tar.gz` (built by `kiosk/deploy/build-release.sh`),
+  and the new version appears in Kiosks.
+- [ ] Rollback: install a release that fails `/healthz`. `update.sh` returns to the previous release.
+- [ ] Clock: NTP is synced, and the Kiosks page shows no `clock_skew` warning.
+
+Check: every box is ticked, with the numbers recorded.
+
+## 5. Staff accuracy test
+
+With written consent, collect a gallery and probes from volunteer staff at the real door camera.
+Run `uv run python -m fwg_eval --gallery ... --probes ...` (see `eval/README.md`). Choose
+`recognition.matchThreshold` and `minMargin` from the false-accept and false-reject results, and
+record them. The gallery and probes stay on the evaluation machine and never enter git.
+
+Check: the measured false-accept and false-reject rates are accepted by the owner.
+
+## 6. Parallel run: one full payroll period, v1 authoritative
+
+1. **First production import**, before day one: dry run, then real import, then the rerun that reports
+   0 created and 0 updated, as in gate 3. The time zone must already be set (gate 2, step 5).
+2. **Re-enroll everyone in production**, from the production dashboard (People → Enroll), only after
+   step 1. That way each template is attached to the imported worker, and later re-imports keep it.
+   - Capture consent at each enrollment.
+   - Anyone who declines, or does not enroll, uses the manual fallback: a supervisor PIN punch at the
+     kiosk, or a dashboard correction.
+3. Every day, take a fresh v1 export and re-import it into production with the same command. Each
+   rerun does the following:
+   - Updates changed worker names, employee IDs, departments and active flags, and changed schedules.
+   - Adds new punches and corrections, and applies v1 reversals.
+   - Recomputes the affected days.
+   - Lists every change, and lists v2-only rows separately; it never changes or deletes them.
+
+   Edited v1 punches are reported, not applied, because v2 punches are immutable. Fix such a day with a
+   v1 correction.
+4. **Corrections are entered only in v1**, and reach production v2 through the daily import.
+   Supervisors use v2 every day (Today, Review, closeouts) alongside v1, but do not enter corrections in
+   production v2: a correction entered in both systems is counted twice. To practise v2 corrections,
+   use staging.
+5. Kiosks stay on v1, for the reason given at the top of this runbook.
+6. At the end of the period, run `compare:hours` for the whole period against production.
+
+Check: the same standard as gate 3 (zero unexplained differences), payroll signs off, and every active
+worker is either enrolled or on the manual fallback list.
+
+## 7. Cutover
+
+1. Pick a quiet time, outside every shift.
+2. **Stop new v1 punch capture.** Put up a notice at every door, cover or disconnect each v1 kiosk's
+   camera, and make no supervisor manual punches. Leave the kiosks powered and online: their sync keeps
+   uploading the queue without the camera.
+3. **Drain.** Every v1 kiosk shows an empty offline queue, and its last sync is after capture stopped.
+4. **Confirm nothing more is arriving.** The v1 attendance count is unchanged over 10 minutes.
+5. **Freeze.** Announce it. From now on, no corrections or worker edits in v1.
+6. **Final export** of v1, then a final re-import into production: dry run, then real.
+   - Reconcile counts: for each table, the report's `rows` equal created + updated + unchanged +
+     skipped, and the attendance rows equal v1's attendance count. `skipped` counts only rows that were
+     not imported. `warnings` (for example a worker imported without its employee ID) are rows already
+     counted as created, updated or unchanged, so never add them again. For example, the synthetic
+     export's 4 workers reconcile as 4 created + 0 skipped = 4 rows, with 2 employee ID warnings.
+     Explain every skipped row and every warning.
+   - Compare today and yesterday with `compare:hours`.
+7. **Enable v2 capture**, only now. Turn v1 kiosks off, but do not wipe them. Install or point v2
+   kiosks at production with fresh credentials. Every kiosk shows online, and the roster is applied.
+8. **Switch the dashboard.** Point users at the v2 URL. Make v1's dashboard read-only by removing
+   non-admin accounts, or put up a notice.
+9. **Switch the activity feed**, if it is in use: point the Command Center at production v2, as in
+   [`docs/activity-feed.md`](activity-feed.md).
+10. **Verify live.** A test worker punches in and out at every door. Today shows each punch within
+    seconds, the alert email works, and the first closeout completes.
+
+Check: every door works, and today's attendance in v2 is complete.
+
+## 8. Rollback (return to v1)
+
+Use this only if v2 cannot run the factory. Decide within the first payroll period. Until gate 9, keep
+v1 intact: its deployment, kiosks, env and accounts.
+
+1. **Drain v2.** For each v2 kiosk, in this order:
+   1. **Stop capture first.** Put up a notice, cover or disconnect the camera, and make no supervisor
+      PIN punches. Note the time. Leave the kiosk powered and online.
+   2. **Wait for a heartbeat after the stop** (an early signal only). In Kiosks, the kiosk's last
+      contact should be newer than the stop time and show 0 scans waiting to upload. This is not
+      enough on its own: a heartbeat can count the queue just before the last scan and arrive after
+      the stop, so it can show 0 while a scan is still queued.
+   3. **Check the kiosk's own queue**, on the kiosk itself, whatever Kiosks shows. The queue is the
+      `outbox_punches` table in `kiosk.db` in the kiosk's `data_dir` (default `/var/lib/fwg-kiosk`; use
+      `data_dir` from `/etc/fwg-kiosk/config.toml` if it is set there). Run as the service user, so no
+      root-owned files are left next to the database:
+      ```sh
+      sudo -u fwg-kiosk python3 - /var/lib/fwg-kiosk/kiosk.db <<'EOF'
+      import sqlite3, sys
+      db = sqlite3.connect(sys.argv[1])
+      print("pending:", db.execute("select count(*) from outbox_punches where status = 'pending'").fetchone()[0])
+      for row in db.execute("select key, code, occurred_at, payload from outbox_punches"
+                            " where status = 'quarantined' order by occurred_at"):
+          print("quarantined:", row)
+      EOF
+      ```
+      `pending` must be 0. If it is not, the kiosk has scans it has not uploaded yet: leave it powered
+      and online, wait a minute, and run the check again.
+   4. **Reconcile refused scans.** Each `quarantined` row is a scan the server rejected (`code` says
+      why), so it is not in v2 and not in the importer report. Decide each one with the owner: replay
+      a genuine punch in v1 as an add correction in step 3, or write down why it is dropped.
+   5. Only then turn the kiosk off.
+2. Turn the v1 kiosks back on. Point users back to the v1 dashboard.
+3. **Recover what v2 recorded.** Run the importer **dry run** against production with the final v1
+   export from gate 7. Its report has, for each v2-only row, the worker's v1 id (`workerLegacyId`)
+   and employee ID. Workers in `v2Only.workers` have no v1 id: add them in v1 first.
+
+   Replay in v1 only the changes that are effective since cutover, each with the reason `v2 rollback`
+   so they can be traced. Order matters: first reverse in v1 the imported corrections that v2 reversed
+   (the last item below), because v1 refuses a new void of a punch while an earlier void of it is
+   still active. Then replay the voids, added punches and add corrections in time order, oldest first
+   (`occurredAt` for punches, `createdAt` for corrections).
+   - **Added punches.** Each `v2Only.attendance` punch becomes an add clock-in or add clock-out
+     correction at its `occurredAt`, unless an unreversed v2 void targets it (then skip it).
+   - **Add corrections.** Each unreversed `add_in` or `add_out` in `v2Only.corrections` becomes the
+     same v1 correction at its `occurredAt`.
+   - **Voids.** Each unreversed `void` becomes a v1 void of `targetPunch.legacyId` (the v1 attendance
+     id). A void whose target has no `legacyId` targets a v2-only punch, which you are not replaying.
+   - **Reversed corrections** (`reversed: true`) are skipped.
+   - **Imported corrections reversed in v2** appear in the report's warnings ("reversed in v2 but not
+     in v1"). Reverse them in v1, before everything else above.
+4. Run v1's hours CSV for the v2 period, and check it against v2 Records → hours CSV for the same
+   dates.
+5. Leave v2 production as it is, as a record of the attempt.
+
+## 9. Retirement (after one clean payroll period on v2)
+
+1. **Archive what v2 does not import:**
+   - exception reviews
+   - closeouts
+   - recognition attempts
+   - the audit log
+   - corrections history with original v1 actors (v2 keeps only an `[v1 actor <id>]` suffix)
+
+   To do this, keep the final v1 `npx convex export` zip in access-controlled storage, for as long as
+   payroll records must be retained. Delete the enrollment photos and templates from it first (next
+   item), or store it encrypted with them.
+2. **v1 biometric data.** Follow `RETENTION.md`:
+   - Purge the templates and enrollment photos of every worker in v1 (Purge face data). Confirm
+     that the v1 file storage is empty.
+   - Wipe the v1 kiosks' local SQLite caches and disks before you reuse or dispose of them.
+   - Record the date of each step.
+3. **Shut down v1 services.**
+   - Delete the Render `fw-face-service` and `fw-gatekeeper` services.
+   - Revoke the v1 secrets: `FACE_SERVICE_KEY`, `KIOSK_API_KEY`, `CONVEX_INGEST_KEY`, the v1 deploy
+     keys and Resend keys, and the activity gateway token.
+   - Pause, then delete, the v1 Convex deployment, after the export in step 1 is verified.
+4. **Move v2 to the repo root.**
+   - In one PR, delete v1 and move `v2/*` up a level.
+   - Update the paths in README, CI and the Render static site's root directory.
+   - Remove the v1 entries from `render.yaml`.
