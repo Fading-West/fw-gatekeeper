@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Run from any directory with uv 0.12.13 available (or set UV=/path/to/uv).
+# Run from any directory with uv 0.13.4 available (or set UV=/path/to/uv).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 UV="${UV:-uv}"
-if [[ "$("$UV" --version | cut -d ' ' -f 1-2)" != "uv 0.12.13" ]]; then
-  echo "Use uv 0.12.13 to regenerate the checked-in Python locks." >&2
+if [[ "$("$UV" --version | cut -d ' ' -f 1-2)" != "uv 0.13.4" ]]; then
+  echo "Use uv 0.13.4 to regenerate the checked-in Python locks." >&2
   exit 1
 fi
 "$UV" pip compile face-service/requirements.txt \
