@@ -240,11 +240,16 @@ class Kiosk:
 
     def supervisor(self, token: str | None) -> dict | None:
         with self.lock:
+            now = self.clock()
+            # Frame ticks may be stalled by camera/model work. Authorization
+            # must expire before an incoming request can renew idle activity.
+            if self.state.mode == S.SUPERVISOR and now >= self.state.until:
+                self.dispatch(S.Tick(now))
             s = self.session
             if self.state.mode != S.SUPERVISOR or not s or not token \
                     or not secrets.compare_digest(token, s["token"]):
                 return None
-            self.dispatch(S.Activity(self.clock()))
+            self.dispatch(S.Activity(now))
             return s
 
     def check_session(self) -> None:
