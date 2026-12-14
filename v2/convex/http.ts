@@ -95,4 +95,25 @@ http.route({
   }),
 });
 
+// Command Center activity feed (CONTRACT 6.8). Fails closed: unset config → 503, any other token → 401.
+const ACTIVITY_TOKEN_MIN_LENGTH = 32;
+http.route({
+  path: "/activity/v1", method: "GET",
+  handler: httpAction(async (ctx, req) => {
+    const token = process.env.ACTIVITY_FEED_TOKEN?.trim();
+    const memberEmail = process.env.ACTIVITY_FEED_MEMBER_EMAIL?.trim().toLowerCase();
+    const site = process.env.SITE_URL?.trim().replace(/\/+$/, "");
+    if (!token || token.length < ACTIVITY_TOKEN_MIN_LENGTH || !memberEmail || !site) {
+      console.error("[activity] feed not configured");
+      return error(503, "NOT_CONFIGURED", "Activity feed is not configured.");
+    }
+    const presented = /^Bearer (\S+)$/.exec(req.headers.get("Authorization") ?? "")?.[1] ?? "";
+    // Compare digests so the check does not leak the token's length or prefix through timing.
+    const [a, b] = [sha256HexSync(presented), sha256HexSync(token)];
+    if ([...a].reduce((d, c, i) => d | (c.charCodeAt(0) ^ b.charCodeAt(i)), 0) !== 0) return error(401, "UNAUTHORIZED", "Not authorized.");
+    const r = await ctx.runQuery(internal.activity.feed, { memberEmail, now: Date.now(), workersUrl: `${site}/people` });
+    return r.ok ? json(200, r.feed) : error(r.status, r.code, r.message);
+  }),
+});
+
 export default http;

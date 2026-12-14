@@ -63,7 +63,7 @@ function WorkerPage({ w }: { w: WorkerDetail }) {
             <Boundary>
               <RecentDays workerId={w.workerId} />
             </Boundary>
-            {canEdit && <DetailsForm w={w} />}
+            {isAdmin && <DetailsForm w={w} />}
             {isAdmin && <AdminSection w={w} />}
           </div>
         </div>
