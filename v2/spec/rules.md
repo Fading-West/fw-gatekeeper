@@ -314,7 +314,9 @@ be given again. v1: `convex/shiftCloseouts.ts:431-453`, `:643-655`.
 and a history entry with who and when. Completing an already completed day does nothing. Completing
 today or yesterday is refused for a few minutes after a scheduled start or end passes, until the
 recompute (R-EXC-02) has caught up, so the stored counts never predate a missing arrival. It is also
-refused while the recompute after a schedule change is still running.
+refused while the recompute after a schedule change is still running, including each worker's recompute
+of later dates (one of which can become today across factory midnight), and for a day that has not
+started yet.
 v1: `convex/shiftCloseouts.ts:612-616`, `:657-699`.
 
 **R-CLOSE-05 Reopen.** Only a completed day can be reopened; this clears the acknowledgement and adds
@@ -349,6 +351,16 @@ v1: `convex/alerts.ts:117-157`, `convex/crons.ts:9`.
 lasts, and one recovery email when it clears. v1: `convex/alerts.ts:160-235`.
 **CHANGED**: email only; v1's generic webhook has no cited consumer.
 
+**R-ALERT-03 Delivery never silently drops an alert.** Each alert email is stored before it is sent
+and carries a stable idempotency key, so a retry is never sent twice. Network errors, "too many
+requests" (429) and provider errors (5xx) are retried with backoff (1, 2, 4 … 60 minutes; at most
+**8** tries, about two hours). Any other rejection (4xx) is not retried. An email that is given up
+on is written to the server log with its full text. Sent and given-up emails are deleted after
+**30** days. Without email settings, alerts are only written to the log and nothing is stored.
+v1 marked a kiosk alert as sent only after delivery, so the next check tried again
+(`convex/alerts.ts:546-613`), and sent people alerts with an idempotency key
+(`convex/peopleAlerts.ts:101-110`). **CHANGED**: v2 retries the stored email itself, with backoff.
+
 ## 12. Faces and biometric data
 
 **R-BIO-01 Consent.** A face can only be saved with a consent acknowledgement made in the last
@@ -363,8 +375,10 @@ was made with. **No photos are stored anywhere** and nothing is ever sent to kio
 raises one shared counter in the same step. v1: `convex/rosterSequence.ts:16-30`.
 
 **R-BIO-04 Purge.** An admin can purge a worker's face data with a reason. The template is deleted,
-the worker is deactivated, and it is audited. The purge is "confirmed" only when every active kiosk
-has acknowledged a roster that includes it. v1: `convex/workers.ts:437-490`, `RETENTION.md`.
+the worker is deactivated, and it is audited. Kiosk enrollments for the worker that are still waiting
+for approval (R-PIN-04) are cancelled in the same step: their face scans are deleted, each cancellation
+is audited, and they can never be approved, even after the worker is reactivated. The purge is
+"confirmed" only when every active kiosk has acknowledged a roster that includes it. v1: `convex/workers.ts:437-490`, `RETENTION.md`.
 
 **R-BIO-05 Model versions never mix.** A template made with a different model version is never used
 for matching; that worker shows "needs re-enrollment". v1: `pi-kiosk/embeddings.py:5`.
@@ -407,8 +421,10 @@ for enrollment and a different detector at the door (audit finding).
 
 ## 14. People and access
 
-**R-AUTH-01 Roles.** Admin (everything), supervisor (review, correct, close out, enroll, edit
-workers), viewer (read only). **CHANGED** name: v1 "enrollment" role is v2 "supervisor"
+**R-AUTH-01 Roles.** Admin (everything), supervisor (review, correct, close out, add workers,
+enroll faces), viewer (read only). Only an admin can change an existing worker's name, employee ID
+or department; a supervisor's save that leaves all three unchanged is accepted.
+v1: `convex/workers.ts:336-342`. **CHANGED** name: v1 "enrollment" role is v2 "supervisor"
 (same permissions, `convex/shiftCloseouts.ts:586`).
 
 **R-AUTH-02 Accounts are invite only.** Only an admin creates accounts, with a temporary password
@@ -428,7 +444,12 @@ v1: `pi-kiosk/kiosk_ui_auth.py:20-22`.
 
 **R-PIN-04** Kiosk enrollment also sends the PIN to the server, which checks it again (and applies
 the same lockout), so a stolen kiosk credential without a supervisor's PIN cannot enroll faces.
-Known limit: kiosks hold PIN hashes so supervisor mode works offline, and a 6-8 digit PIN can be
-guessed offline from a stolen hash. Every kiosk enrollment is audited with its kiosk and supervisor.
-If kiosk enrollment must resist a stolen kiosk, the follow-up is dashboard approval of kiosk
-enrollments (owner decision).
+Kiosks hold PIN hashes so supervisor mode works offline, and a 6-8 digit PIN can be guessed offline
+from a stolen hash, so a kiosk enrollment that passes every check is only saved as **waiting for
+approval**: it is not on the roster and is never used for matching, and a worker being re-enrolled
+keeps their current face until then. An admin or supervisor other than the one whose PIN was used
+approves it in the dashboard, which adds the worker or replaces the face exactly as the kiosk would
+have; anyone who can approve may reject it instead (the PIN's owner may reject their own), which
+deletes the face scans. Unapproved enrollments expire after **7 days** and their scans are deleted.
+Every submit, approval, rejection and expiry is audited with its kiosk and supervisor. Enrollment
+in the dashboard by a signed-in admin or supervisor takes effect at once.
