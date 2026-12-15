@@ -35,7 +35,7 @@ export default function WorkersPage() {
   const currentRole = usePortalRole();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'valid' | 'missing' | 'invalid'>('all');
-  const [departmentFilter, setDepartmentFilter] = useState('all');
+  const [departmentFilter, setDepartmentFilter] = useState('');
   const [sortBy, setSortBy] = useState<'name' | 'employee_id' | 'status'>('name');
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
   const canEdit = currentRole === 'admin';
@@ -217,11 +217,11 @@ export default function WorkersPage() {
   const invalidFaceCount = activeWorkers.filter((worker) => getEncodingStatus(worker) === 'invalid').length;
   const missingFaceCount = activeWorkers.filter((worker) => getEncodingStatus(worker) === 'missing').length;
   const retainedFaceCount = workers.filter((worker) => !worker.active && getEncodingStatus(worker) !== 'missing').length;
-  const departments = filterOptions(workers.map((worker) => worker.department).filter(Boolean), departmentFilter);
+  const departments = filterOptions(workers.map((worker) => worker.department).filter(Boolean), departmentFilter, '');
   const normalizedSearch = search.trim().toLocaleLowerCase();
   const filteredWorkers = workers
     .filter((worker) => statusFilter === 'all' || getEncodingStatus(worker) === statusFilter)
-    .filter((worker) => departmentFilter === 'all' || worker.department === departmentFilter)
+    .filter((worker) => !departmentFilter || worker.department === departmentFilter)
     .filter((worker) => !normalizedSearch || `${worker.name} ${worker.employee_id || ''} ${worker.department || ''}`.toLocaleLowerCase().includes(normalizedSearch))
     .sort((left, right) => {
       if (sortBy === 'status') return getEncodingStatus(left).localeCompare(getEncodingStatus(right)) || left.name.localeCompare(right.name);
@@ -373,7 +373,7 @@ export default function WorkersPage() {
             <div>
               <label htmlFor="worker-department" className="section-label mb-1.5 block">Department</label>
               <select id="worker-department" value={departmentFilter} onChange={(event) => setDepartmentFilter(event.target.value)} className="input-field">
-                <option value="all">All departments</option>
+                <option value="">All departments</option>
                 {departments.map((departmentName) => <option key={departmentName} value={departmentName}>{departmentName}</option>)}
               </select>
             </div>
