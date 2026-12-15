@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import numpy as np
 from enrollment_samples import competing_faces, samples_agree
+from enrollment_quality import select_consistent_embeddings
 
 
 class EnrollmentSampleTests(unittest.TestCase):
@@ -35,6 +36,21 @@ class EnrollmentSampleTests(unittest.TestCase):
     def test_zero_nonfinite_or_wrong_dimension_samples_are_rejected(self):
         for invalid in [np.zeros(512), np.ones(128), np.full(512, np.inf), np.full(512, np.nan)]:
             self.assertFalse(samples_agree([self.vector(0), invalid]))
+
+    def test_one_consistent_pair_survives_regardless_of_capture_order(self):
+        # Only the final two captures meet the policy. Their averages are
+        # close enough to the first capture's average to trigger the old tie.
+        similarities = np.array([
+            [1.0, 0.599998, 0.599999],
+            [0.599998, 1.0, 0.600004],
+            [0.599999, 0.600004, 1.0],
+        ])
+        captures = np.pad(np.linalg.cholesky(similarities), ((0, 0), (0, 509)))
+        for order in ([0, 1, 2], [1, 2, 0], [2, 0, 1]):
+            with self.subTest(order=order):
+                kept, disagreements = select_consistent_embeddings(list(captures[order]), min_pairwise=0.6)
+                self.assertEqual({order[index] for index in kept}, {1, 2})
+                self.assertEqual(len(disagreements), 2)
 
     def test_competing_detection_matches_server_area_policy_with_coordinate_conversion(self):
         self.assertTrue(competing_faces([(0, 100, 100, 0), (200, 290, 290, 200)]))
