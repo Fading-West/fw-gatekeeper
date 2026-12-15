@@ -50,14 +50,7 @@ assert.match(apiRoute, /recognitionAttempts\.updateReview/, 'Recognition attempt
 assert.match(apiRoute, /hasValidPortalSession\(req,\s*\['admin',\s*'enrollment',\s*'viewer'\]\)/, 'Recognition attempt reads must allow viewer portal members.');
 assert.match(apiRoute, /hasValidPortalSession\(req,\s*\['admin',\s*'enrollment'\]\)/, 'Recognition attempt review writes must remain admin/enrollment only.');
 assert.match(apiRoute, /const attemptId = optionalString\(searchParams\.get\('attempt_id'\)\)/, 'Recognition attempt API should accept exact attempt-row links.');
-assert.match(apiRoute, /reviewed:\s*attemptId \|\| reviewStatus === 'unreviewed' \? undefined/, 'Exact attempt links should not be narrowed by reviewed status.');
-assert.match(apiRoute, /recognitionAttempts\.getById/, 'Recognition attempt API should fetch exact target rows by id.');
-assert.match(apiRoute, /const rawAttempts = Array\.isArray\(result\) \? result : result\?\.attempts \|\| result\?\.rows \|\| \[\]/, 'Recognition attempt API should normalize dated rows before exact target merging.');
-assert.match(apiRoute, /targetAttempt \? \{ attempts: \[targetAttempt, \.\.\.rawAttempts\] \} : result/, 'Recognition attempt API should merge exact target rows into normal dated results.');
-assert.match(apiRoute, /const deduped = new Map\(response\.attempts\.map/, 'Recognition attempt API should dedupe exact target rows after merging.');
-assert.match(apiRoute, /const attemptMatches = !attemptId \|\| attempt\.id === attemptId/, 'Recognition attempt API should filter exact attempt links by id after normalization.');
-assert.match(apiRoute, /const decisionMatches =\s*attemptId \|\|/, 'Exact attempt links should not be hidden by decision filters.');
-assert.match(apiRoute, /const confidenceMatches =\s*attemptId \|\|/, 'Exact attempt links should not be hidden by confidence filters.');
+assert.match(apiRoute, /if \(attemptId\) \{\s*const attempt = await convex\.query\(api\.recognitionAttempts\.getById[\s\S]*?return NextResponse\.json[\s\S]*?recognitionAttempts\.listByDate/, 'Exact attempt links should use the ID query independently of the day scan.');
 assert.match(page, /RecognitionCalibrationLab/, 'Recognition calibration page must render the lab component.');
 assert.match(lab, /usePortalRole|portalMembers\.current/, 'Recognition Lab should resolve portal role before exposing review write controls.');
 assert.match(lab, /function canOperateRecognition/, 'Recognition Lab should centralize write-role checks.');
