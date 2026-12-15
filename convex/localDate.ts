@@ -47,8 +47,9 @@ function assertFactoryLocalDateKey(dateKey: string) {
 
 function shiftDateKey(dateKey: string, days: number) {
   assertFactoryLocalDateKey(dateKey);
-  const [year, month, day] = dateKey.split("-").map(Number);
-  const shifted = new Date(Date.UTC(year, month - 1, day));
+  // Parsing the validated ISO date preserves years 0000–0099. Date.UTC
+  // interprets those numeric years as 1900–1999.
+  const shifted = new Date(`${dateKey}T00:00:00Z`);
   shifted.setUTCDate(shifted.getUTCDate() + days);
   return shifted.toISOString().slice(0, 10);
 }
