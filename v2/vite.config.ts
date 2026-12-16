@@ -3,27 +3,54 @@
 // (web/src/harness/**) so every screen renders without a backend. Production builds never alias them.
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
-import { C } from "./domain/constants";
+import { defineConfig, type Plugin } from "vite";
+import C from "./spec/constants.json" with { type: "json" };
 
 const harness = (file: string) => fileURLToPath(new URL(`./web/src/harness/${file}`, import.meta.url));
-// public/ contains only the model cache. Never ship it just because it exists locally.
-// Set FWG_ENABLE_FACE_MODELS=1 only for an approved, licensed build. The engine checks both digests.
-const includeModels = process.env.FWG_ENABLE_FACE_MODELS === "1" &&
-  [C.face.detector, C.face.recognizer].every(({ file, bytes }) =>
-    statSync(new URL(`./web/public/models/${file}`, import.meta.url), { throwIfNoEntry: false })?.size === bytes
-  );
+
+// Only an approved, licensed deployment should opt in. Publish exactly the bytes
+// checked here, never the whole cache (which may also contain partial downloads).
+function faceModels(): Plugin {
+  const assets = new Map<string, Buffer>();
+  for (const { file, bytes, sha256 } of [C.face.detector, C.face.recognizer]) {
+    if (!/^[a-zA-Z0-9_-]+\.onnx$/.test(file) || assets.has(`models/${file}`))
+      throw new Error(`Invalid or duplicate model filename: ${file}`);
+    const data = readFileSync(new URL(`./web/public/models/${file}`, import.meta.url));
+    if (data.length !== bytes || createHash("sha256").update(data).digest("hex") !== sha256)
+      throw new Error(`MODEL_DIGEST_MISMATCH: ${file}`);
+    assets.set(`models/${file}`, data);
+  }
+  return {
+    name: "verified-face-models",
+    generateBundle() {
+      for (const [fileName, source] of assets) this.emitFile({ type: "asset", fileName, source });
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const data = assets.get(req.url?.split("?")[0].slice(1) ?? "");
+        if (!data) return next();
+        res.setHeader("Content-Type", "application/octet-stream");
+        res.end(data);
+      });
+    },
+  };
+}
+
+const upstream = process.env.FWG_ENABLE_FACE_MODELS === "upstream";
+const includeModels = process.env.FWG_ENABLE_FACE_MODELS === "1";
 
 export default defineConfig(({ mode }) => ({
   root: "web",
   envDir: "..",
-  publicDir: includeModels && mode !== "harness" ? "public" : false,
+  publicDir: false,
   define: {
-    "import.meta.env.FWG_FACE_MODELS": JSON.stringify(mode === "harness" || includeModels ? "ready" : "absent"),
+    "import.meta.env.FWG_UPSTREAM_MODELS": JSON.stringify(upstream),
+    "import.meta.env.FWG_FACE_MODELS": JSON.stringify(mode === "harness" || includeModels || upstream ? "ready" : "absent"),
   },
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), includeModels && mode !== "harness" && faceModels()],
   resolve: {
     alias:
       mode === "harness"
@@ -48,5 +75,10 @@ export default defineConfig(({ mode }) => ({
       },
     },
   },
-  server: { port: 5173, strictPort: true },
+  server: {
+    port: 5173,
+    strictPort: true,
+    // Keep Vite's default deny list and block direct reads through /public or /@fs.
+    fs: { deny: [".env", ".env.*", "*.{crt,pem,key,p12,pfx,cer,der}", ".npmrc", ".yarnrc.yml", "**/.git/**", "**/public/models/**"] },
+  },
 }));

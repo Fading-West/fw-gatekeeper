@@ -34,3 +34,17 @@ it("releases a session that finishes after the engine load already failed", asyn
   complete(detector);
   await vi.waitFor(() => expect(detector.release).toHaveBeenCalledOnce());
 });
+
+it("fetches pinned upstream files without credentials or referrers and always checks hashes", async () => {
+  vi.stubEnv("FWG_UPSTREAM_MODELS", "true");
+  try {
+    const { C } = await import("../../domain/constants");
+    await expect(loadFaceEngine({ verify: false })).rejects.toThrow("MODEL_DIGEST_MISMATCH");
+    for (const model of [C.face.detector, C.face.recognizer]) {
+      expect(fetch).toHaveBeenCalledWith(model.url, expect.objectContaining({ credentials: "omit", referrerPolicy: "no-referrer" }));
+    }
+    expect(runtime.create).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

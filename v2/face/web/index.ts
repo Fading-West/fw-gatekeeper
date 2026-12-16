@@ -63,8 +63,11 @@ async function sha256Hex(buf: ArrayBuffer): Promise<string> {
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function loadSession(base: string, spec: { file: string; sha256: string }, verify: boolean) {
-  const res = await fetch(base + spec.file);
+async function loadSession(base: string | null, spec: { file: string; sha256: string; url: string }, verify: boolean) {
+  // Fetch only the pinned binaries. Never send dashboard URLs, credentials or camera data upstream.
+  const res = base === null
+    ? await fetch(spec.url, { credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(60_000) })
+    : await fetch(base + spec.file);
   if (!res.ok) throw new Error(`model ${spec.file}: HTTP ${res.status}`);
   const buf = await res.arrayBuffer();
   if (verify && (await sha256Hex(buf)) !== spec.sha256) throw new Error("MODEL_DIGEST_MISMATCH");
@@ -117,8 +120,8 @@ const engines = new Map<string, Promise<FaceEngine>>();
  * Sessions are created once per (modelBaseUrl, verify) and shared until dispose().
  */
 export async function loadFaceEngine(options: LoadOptions = {}): Promise<FaceEngine> {
-  const base = options.modelBaseUrl ?? "/models/";
-  const verify = options.verify ?? true;
+  const base = options.modelBaseUrl ?? (import.meta.env?.FWG_UPSTREAM_MODELS ? null : "/models/");
+  const verify = base === null || (options.verify ?? true);
   const key = `${base}|${verify}`;
   let engine = engines.get(key);
   if (!engine) {
@@ -130,7 +133,7 @@ export async function loadFaceEngine(options: LoadOptions = {}): Promise<FaceEng
       // Cleanup must not replace or delay the original load failure.
       try { void session.release().catch(() => {}); } catch { /* preserve load error */ }
     };
-    const trackedLoad = async (spec: { file: string; sha256: string }) => {
+    const trackedLoad = async (spec: { file: string; sha256: string; url: string }) => {
       const session = await loadSession(base, spec, verify);
       if (failed) release(session); else loaded.push(session);
       return session;
