@@ -18,7 +18,7 @@ class FaceKit:
 def load_face(spec: str, model_dir: str) -> FaceKit:
     if spec == "fwg_face":
         import fwg_face as F
-        return FaceKit(F.FacePipeline(Path(model_dir)), F.FreshFaceMatcher, F.NullLiveness())
+        return FaceKit(F.FacePipeline(Path(model_dir), download=False), F.FreshFaceMatcher, F.NullLiveness())
     module, _, attr = spec.partition(":")
     return getattr(importlib.import_module(module), attr)(model_dir)
 

@@ -55,6 +55,8 @@ def ntp_synced() -> bool:
 class Kiosk:
     def __init__(self, cfg: Config, *, camera: Camera | None = None, api: Api | None = None,
                  clock=time.monotonic):
+        if cfg.face == "fwg_face" and cfg.face_authorized is not True:
+            raise ValueError("Recognition disabled. Confirm rights and site approval before enabling face_authorized.")
         self.cfg, self.clock = cfg, clock
         C = constants()
         Path(cfg.data_dir).mkdir(parents=True, exist_ok=True)
@@ -107,7 +109,7 @@ class Kiosk:
         if self.cfg.assume_ntp_synced:
             return True
         checked, value = self._ntp
-        if self.clock() - checked > 60:
+        if checked == 0 or self.clock() - checked > 60:
             self._ntp = (self.clock(), ntp_synced())
         return self._ntp[1]
 
@@ -199,6 +201,7 @@ class Kiosk:
                 self.dispatch(self._analyse(frame))
         self.dispatch(S.Tick(self.clock()))
         if frame is None:
+            self.latest = None
             time.sleep(0.2)
 
     def _analyse(self, frame):

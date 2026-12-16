@@ -1,5 +1,9 @@
 # /etc/fwg-kiosk/config.toml — direction, threshold, liveness and time zone come from the server.
-server_url = "http://127.0.0.1:3211"           # CONVEX_SITE_URL
+# Set the approved HTTPS Convex site URL. Never aim a test kiosk at production.
+server_url = ""
+# Keep disabled until commercial use and this installation are both explicitly approved.
+# The kiosk only loads locally provisioned files that match the release pins.
+face_authorized = false
 credential_file = "/etc/fwg-kiosk/credential"  # 0600, the gkd2_ token only
 data_dir = "/var/lib/fwg-kiosk"
 model_dir = "/var/lib/fwg-kiosk/models"

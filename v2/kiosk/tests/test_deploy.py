@@ -112,3 +112,15 @@ def test_build_release_contents(tmp_path):
                  "face/python/pyproject.toml", "spec/constants.json", "kiosk/deploy/update.sh"):
         assert f"fwg-kiosk-9.9.9/{need}" in names
     assert not [n for n in names if "/.venv" in n or "/tests/" in n or "__pycache__" in n]
+    assert not [n for n in names if n.endswith((".onnx", ".db", "/credential", "fake_face.py", "dev-config.toml"))]
+    with tarfile.open(tgz) as archive:
+        assert b'__version__ = "9.9.9"' in archive.extractfile("fwg-kiosk-9.9.9/kiosk/src/fwg_kiosk/__init__.py").read()
+        assert "fwg-kiosk-9.9.9/kiosk/deploy/preflight.py" in names
+
+
+def test_failed_first_install_stops_and_can_retry(tmp_path, env):
+    r = update(env, release(tmp_path, "2.0.0", healthy=False))
+    assert r.returncode == 1 and "no previous release" in r.stderr
+    assert not (Path(env["FWG_ROOT"]) / "current").is_symlink()
+    assert "systemctl stop fwg-kiosk" in log(env)[-1]
+    assert update(env, release(tmp_path / "retry", "2.0.0")).returncode == 0

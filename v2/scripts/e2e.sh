@@ -81,6 +81,7 @@ echo "factory date: $TODAY"
 # ---------------------------------------------------------------- 2. template
 step "2. enrollment template"
 if [[ "$MODE" == full ]]; then
+  export FWG_MODEL_DIR="${E2E_MODEL_DIR:-$V2/web/public/models}"
   # shellcheck disable=SC2086
   (cd face/python && uv run --frozen fwg-face enroll $E2E_ENROLL_IMAGES --json) >"$WORK/enroll.json"
   node -e "const r=require(process.argv[1]); if(!r.ok) {console.error('enrollment rejected', r); process.exit(1)}" "$WORK/enroll.json"
@@ -112,7 +113,8 @@ if [[ "$MODE" == full ]]; then
 server_url = "$SITE"
 credential_file = "$WORK/credential"
 data_dir = "$WORK/kiosk-data"
-model_dir = "${E2E_MODEL_DIR:-$V2/models}"
+model_dir = "$FWG_MODEL_DIR"
+face_authorized = true
 camera = "image:$E2E_PROBE_IMAGE"
 camera_size = [640, 480]
 ui_port = ${E2E_UI_PORT:-5555}

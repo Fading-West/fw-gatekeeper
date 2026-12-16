@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Gatekeeper V2
+Exec=/usr/local/bin/fwg-kiosk-display
+Terminal=false

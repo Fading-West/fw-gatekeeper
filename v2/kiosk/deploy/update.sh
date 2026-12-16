@@ -18,7 +18,7 @@ die() { echo "update: $*" >&2; exit 1; }
 
 tarball=$(readlink -f "${1:?usage: update.sh fwg-kiosk-VERSION.tar.gz}")
 name=$(basename "$tarball")
-[[ $name =~ ^fwg-kiosk-([0-9A-Za-z._+-]+)\.tar\.gz$ ]] || die "unexpected file name $name"
+[[ $name =~ ^fwg-kiosk-([0-9A-Za-z][0-9A-Za-z._+-]*)\.tar\.gz$ ]] || die "unexpected file name $name"
 version=${BASH_REMATCH[1]}
 [ -f "$tarball.sha256" ] || die "missing $name.sha256"
 (cd "$(dirname "$tarball")" && sha256sum -c --status "$name.sha256") || die "checksum mismatch for $name"
@@ -68,6 +68,8 @@ if [ -n "$previous" ]; then
   switch_to "$previous"
   "$SYSTEMCTL" restart "$SERVICE"
 else
+  "$SYSTEMCTL" stop "$SERVICE" || true
+  rm -f "$ROOT/current"
   echo "update: $version failed its health check and there is no previous release" >&2
 fi
 exit 1

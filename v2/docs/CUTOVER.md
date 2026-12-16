@@ -73,12 +73,15 @@ Do steps 1–6 for staging first, then for production.
 4. **Dashboard.** The owner creates a new Render **static site** service. Do not edit the root
    `render.yaml`, which runs v1.
    - Root directory: `v2`.
-   - Build: `npm ci && npm run models:fetch && npm run build`. `models:fetch` downloads the pinned face
-     models (SHA-256 checked) that browser enrollment needs. Use it only once the gate 1 licence
-     decision allows these weights (or after the pins are switched to the replacement).
+   - After gate 1 approval, build with `npm ci --include=dev && FWG_ENABLE_FACE_MODELS=upstream npm run build && test ! -d dist/models`.
+     The enrollment browser needs access to the pinned model source and its download CDN. Verify
+     both downloads and the WASM runtime before camera access. No model files belong on the public site.
+     Without the build flag the dashboard runs in manual mode.
    - Publish directory: `dist`.
    - Env: `VITE_CONVEX_URL=https://<deployment>.convex.cloud`.
-   - Add a rewrite from `/*` to `/index.html` (the router uses real paths).
+   - Rewrite `/people/*` to `/index.html` for worker links. Serve the same HTML for `/login`, `/review`,
+     `/people`, `/kiosks`, `/records` and `/settings`. Verify full reloads with HTTP 200 and leave
+     missing static assets as HTTP 404.
    - Use one static site per deployment, or rebuild the site when you switch it between deployments.
 5. **Sign in and set the time zone.** Sign in as the first admin and change the temporary password.
    - Set the factory time zone in Settings **before the first import**. It locks once any punch exists
@@ -143,8 +146,13 @@ because that code depends on corrections applied in v1's API routes.
 
 Use test workers who are not in the payroll period reconciled in gate 3.
 
-- [ ] Install: `kiosk/deploy/install.sh`. The config `server_url` is staging's `.convex.site` URL, and
-  the credential comes from Kiosks → Issue credential.
+- [ ] On an isolated Pi, run `kiosk/deploy/install.sh ARCHIVE --prepare-only`. Provision the private
+  pinned model files in the configured model directory and issue a fresh staging credential via
+  Kiosks → Issue credential. Set `server_url` to staging's HTTPS `.convex.site` URL. After approval set
+  `face_authorized = true`, run `kiosk/deploy/install.sh ARCHIVE`, and launch Chromium from the desktop
+  session at `http://127.0.0.1:5555/`. From the source checkout, install `kiosk/deploy/launch-display.sh`
+  as `/usr/local/bin/fwg-kiosk-display` and place `kiosk/deploy/fwg-kiosk.desktop` in the desktop user's
+  `~/.config/autostart/` for startup at login. Confirm the device and roster in Kiosks separately from local health.
 - [ ] Camera: the image is in focus at the door distance, and works in day and night lighting.
 - [ ] Latency: from the face in view to the success screen; record the median and the worst of 20 scans.
 - [ ] Offline queue: pull the network, punch 5 times, and restore it. All 5 arrive once, with their
