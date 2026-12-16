@@ -167,6 +167,7 @@ describe("error text", () => {
     expect(cameraErrorText(new DOMException("", "NotFoundError"))).toMatch(/No camera/);
     expect(cameraErrorText(new DOMException("", "NotReadableError"))).toMatch(/Another app/);
     expect(modelErrorText(new Error("MODEL_DIGEST_MISMATCH"))).toMatch(/didn't download correctly/);
+    expect(modelErrorText(new Error("model detection.onnx: HTTP 404"))).toMatch(/model is missing/);
     expect(modelErrorText(new Error("boom"))).toMatch(/didn't load/);
   });
 });

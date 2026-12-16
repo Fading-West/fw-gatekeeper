@@ -62,7 +62,7 @@ function KioskPin() {
     <Section title="Your kiosk PIN">
       <form onSubmit={submit} className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4">
         <p className="text-sm text-muted">
-          Used at a kiosk to enter a scan by hand, enroll a face, or open the kiosk's admin screen. {me.hasKioskPin ? "You have a PIN set." : "You don't have one yet."}
+          Use this PIN in Supervisor mode to clock workers in or out manually. {me.hasKioskPin ? "You have a PIN set." : "You don't have one yet."}
         </p>
         <TextInput
           label={me.hasKioskPin ? "New PIN" : "PIN"}
@@ -334,7 +334,9 @@ const HELP: [string, string][] = [
     "Review",
     "Work one day at a time. Each item says what happened, why it's flagged, and the suggested fix. Fixes are corrections: the original scan is always kept, and any correction can be undone. When the list is clear, sign off the day.",
   ],
-  ["People", "Add workers and enroll their face with this device's camera (with their consent; no photo is kept). Schedules decide who is expected and when."],
+  ["People", import.meta.env.FWG_FACE_MODELS === "ready"
+    ? "Add workers and enroll their face with this device's camera (with their consent; no photo is kept). Schedules decide who is expected and when."
+    : "Add workers and manage schedules. Use Supervisor mode at the kiosk for manual punches."],
   ["Kiosks", "Green means working. A kiosk keeps recording when offline and uploads later. Admins issue each kiosk its credential and can tune how strict matching is."],
   ["Records", "Every scan as recorded, including removed ones. Export hours as a spreadsheet; days with a missing scan are left blank for review, never guessed."],
 ];

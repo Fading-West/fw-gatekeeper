@@ -10,7 +10,7 @@ import { addDays, formatDate, formatDateTime, formatDuration, formatTime, format
 import { Boundary, Button, Confirm, Empty, Loading, Notice, Pill, Section, TextInput, useRun } from "../ui";
 import { DepartmentInput, faceStatus } from "./People";
 
-const Enroll = lazy(() => import("./Enroll"));
+const Enroll = import.meta.env.FWG_FACE_MODELS === "ready" ? lazy(() => import("./Enroll")) : null;
 
 const RECENT_DAYS = 14;
 
@@ -31,7 +31,7 @@ export default function Worker({ workerId }: { workerId: string }) {
 function WorkerPage({ w }: { w: WorkerDetail }) {
   const { canEdit, isAdmin } = useSession();
   const { query } = useLocation();
-  const enrolling = query.get("enroll") === "1" && canEdit && w.active;
+  const enrolling = Enroll && query.get("enroll") === "1" && canEdit && w.active;
   const f = faceStatus(w);
   return (
     <div>
@@ -97,22 +97,28 @@ function TodaySection({ w }: { w: WorkerDetail }) {
 function FaceSection({ w }: { w: WorkerDetail }) {
   const { tz, canEdit } = useSession();
   let text: string;
-  if (w.needsReenroll) text = "Their face was saved with an older face model, so kiosks can't match it. Enroll again.";
+  if (w.needsReenroll) text = "Their face was saved with an older face model, so kiosks can't match it.";
   else if (w.enrolled && w.templateUpdatedAt != null)
     text = `Saved ${formatDateTime(w.templateUpdatedAt, tz)}${w.enrolledVia === "kiosk" ? " at a kiosk" : w.enrolledVia === "dashboard" ? " in the dashboard" : ""}.`;
   else if (w.biometricsPurgedAt != null) text = `Face data was deleted ${formatDateTime(w.biometricsPurgedAt, tz)}.`;
-  else text = "Not enrolled. Kiosks can't recognize them until a face is saved.";
+  else text = import.meta.env.FWG_FACE_MODELS === "ready" ? "Not enrolled. Kiosks can't recognize them until a face is saved." : "";
   return (
     <Section title="Face">
       <div className="rounded-lg border border-line bg-surface px-4 py-3">
-        <p className="text-[15px]">{text}</p>
-        <p className="mt-1 text-[13px] text-muted">Only a face template is kept, never a photo.</p>
-        {canEdit && w.active && (
-          <Button variant={w.enrolled && !w.needsReenroll ? "secondary" : "primary"} className="mt-3" onClick={() => setQuery({ enroll: "1" }, { replace: false })}>
-            {w.enrolled ? "Enroll again" : "Enroll face"}
-          </Button>
+        {text && <p className="text-[15px]">{text}</p>}
+        {import.meta.env.FWG_FACE_MODELS !== "ready" ? (
+          <p className="mt-1 text-sm">Face enrollment is unavailable on this dashboard. Use Supervisor mode at the kiosk for manual punches.</p>
+        ) : (
+          <>
+            <p className="mt-1 text-[13px] text-muted">Only a face template is kept, never a photo.</p>
+            {canEdit && w.active && (
+              <Button variant={w.enrolled && !w.needsReenroll ? "secondary" : "primary"} className="mt-3" onClick={() => setQuery({ enroll: "1" }, { replace: false })}>
+                {w.enrolled ? "Enroll again" : "Enroll face"}
+              </Button>
+            )}
+            {canEdit && !w.active && <p className="mt-2 text-sm text-muted">Reactivate the worker before enrolling a face.</p>}
+          </>
         )}
-        {canEdit && !w.active && <p className="mt-2 text-sm text-muted">Reactivate the worker before enrolling a face.</p>}
       </div>
     </Section>
   );

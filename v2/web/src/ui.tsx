@@ -18,6 +18,15 @@ import { errorText } from "./lib/errors";
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
 export { cx };
 
+export function StagingNotice() {
+  if (window.location.hostname !== "fw-gatekeeper-v2-staging.onrender.com") return null;
+  return (
+    <p className="mb-4 rounded-md bg-warn-bg px-3 py-2 text-sm font-medium text-warn">
+      Staging · Use fictional workers only. Punches here do not count toward payroll.
+    </p>
+  );
+}
+
 // ---------------------------------------------------------------- buttons
 
 type Variant = "primary" | "secondary" | "quiet" | "danger";

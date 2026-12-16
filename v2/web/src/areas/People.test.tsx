@@ -24,3 +24,26 @@ it.each(["cancel", "unmount"])("does not navigate after create completes followi
   expect(mocks.navigate).not.toHaveBeenCalled();
   if (exit === "cancel") { expect(tree.root.findAllByType("form")).toHaveLength(1); expect(name().props.value).toBe("Worker B draft"); await act(async () => tree.unmount()); }
 });
+
+it.each(["absent", "ready"])("routes new workers according to model availability (%s)", async (models) => {
+  vi.stubEnv("FWG_FACE_MODELS", models);
+  mocks.create.mockResolvedValue({ workerId: "new-worker" });
+  let tree!: ReactTestRenderer;
+  await act(async () => { tree = create(<People />); });
+  try {
+    expect(JSON.stringify(tree.toJSON()).includes("Needs a face")).toBe(models === "ready");
+    await act(async () => tree.root.findAllByType("button").find(b => b.children.includes("Add worker"))!.props.onClick());
+    const form = tree.root.findByType("form");
+    expect(form.findAllByType("button").find(b => b.props.type === "submit")!.children)
+      .toContain(models === "ready" ? "Add and enroll face" : "Add worker");
+    await act(async () => {
+      form.findAllByType("input").find(i => i.props.autoFocus)!.props.onChange({ target: { value: "Worker A" } });
+      form.findAllByType("input").find(i => i.props.list === "departments")!.props.onChange({ target: { value: "Assembly" } });
+    });
+    await act(async () => form.props.onSubmit({ preventDefault() {} }));
+    expect(mocks.navigate).toHaveBeenCalledWith(models === "ready" ? "/people/new-worker?enroll=1" : "/people/new-worker");
+  } finally {
+    vi.unstubAllEnvs();
+    await act(async () => tree.unmount());
+  }
+});

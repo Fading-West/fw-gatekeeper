@@ -11,6 +11,7 @@ import { Schedules } from "./Schedules";
 
 export function faceStatus(w: Pick<WorkerRow, "active" | "enrolled" | "needsReenroll" | "biometricsPurgedAt">): { text: string; tone: Tone } {
   if (!w.active) return { text: "Inactive", tone: "info" };
+  if (import.meta.env.FWG_FACE_MODELS !== "ready" && !w.enrolled) return { text: "Manual punch", tone: "info" };
   if (w.needsReenroll) return { text: "Re-enroll face", tone: "warn" };
   if (w.enrolled) return { text: "Face enrolled", tone: "ok" };
   return { text: w.biometricsPurgedAt ? "Face data deleted" : "No face yet", tone: "warn" };
@@ -51,7 +52,9 @@ type Show = "all" | "needs_face" | "inactive";
 function Workers() {
   const { canEdit, isAdmin } = useSession();
   const { query } = useLocation();
-  const show = (query.get("show") as Show) || "all";
+  const enrollmentEnabled = import.meta.env.FWG_FACE_MODELS === "ready";
+  const filter = query.get("show");
+  const show: Show = filter === "inactive" || (enrollmentEnabled && filter === "needs_face") ? filter : "all";
   const [search, setSearch] = useState("");
   const [adding, setAdding] = useState(false);
   const rows = useQuery(api.workers.list, { includeInactive: isAdmin && show === "inactive" ? true : undefined });
@@ -62,7 +65,8 @@ function Workers() {
     return !q || w.name.toLowerCase().includes(q) || w.department.toLowerCase().includes(q) || (w.employeeId ?? "").toLowerCase().includes(q);
   });
   const needFace = (rows ?? []).filter((w) => w.active && (!w.enrolled || w.needsReenroll)).length;
-  const chips: [Show, string][] = [["all", "Everyone"], ["needs_face", `Needs a face (${rows ? needFace : "…"})`]];
+  const chips: [Show, string][] = [["all", "Everyone"]];
+  if (enrollmentEnabled) chips.push(["needs_face", `Needs a face (${rows ? needFace : "…"})`]);
   if (isAdmin) chips.push(["inactive", "Inactive"]);
 
   return (
@@ -107,7 +111,7 @@ function Workers() {
       {rows === undefined ? (
         <Loading rows={6} label="Loading workers" />
       ) : rows.length === 0 && show === "all" ? (
-        <Empty title="No workers yet.">{canEdit ? "Add the first worker, then enroll their face." : "An admin or supervisor can add workers."}</Empty>
+        <Empty title="No workers yet.">{canEdit ? "Add the first worker to get started." : "An admin or supervisor can add workers."}</Empty>
       ) : visible.length === 0 ? (
         <Empty title="No workers match." />
       ) : (
@@ -216,6 +220,7 @@ export function DepartmentInput({ value, onChange, departments }: { value: strin
 
 function AddWorker({ onClose, departments }: { onClose: () => void; departments: string[] }) {
   const create = useMutation(api.workers.create);
+  const enroll = import.meta.env.FWG_FACE_MODELS === "ready";
   const [name, setName] = useState("");
   const [employeeId, setEmployeeId] = useState("");
   const [department, setDepartment] = useState("");
@@ -235,7 +240,7 @@ function AddWorker({ onClose, departments }: { onClose: () => void; departments:
     const res = await run(() => create({ name: name.trim(), employeeId: employeeId.trim() || undefined, department: department.trim() }));
     if (res && !closed.current) {
       close();
-      navigate(`/people/${res.workerId}?enroll=1`);
+      navigate(`/people/${res.workerId}${enroll ? "?enroll=1" : ""}`);
     }
   };
   return (
@@ -248,7 +253,7 @@ function AddWorker({ onClose, departments }: { onClose: () => void; departments:
         <div className="flex justify-end gap-2">
           <Button onClick={close}>Cancel</Button>
           <Button type="submit" variant="primary" busy={busy}>
-            Add and enroll face
+            {enroll ? "Add and enroll face" : "Add worker"}
           </Button>
         </div>
       </form>

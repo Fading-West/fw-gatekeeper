@@ -3,7 +3,7 @@ import { useAuthActions } from "@convex-dev/auth/react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import type { MeView } from "../../../domain";
 import { signInErrorText } from "../lib/errors";
-import { Button, Notice, TextInput } from "../ui";
+import { Button, Notice, StagingNotice, TextInput } from "../ui";
 import { PasswordForm } from "./PasswordForm";
 
 function Frame({ title, sub, children }: { title: string; sub: string; children: ReactNode }) {
@@ -11,6 +11,7 @@ function Frame({ title, sub, children }: { title: string; sub: string; children:
     <main className="grid min-h-dvh place-items-center px-4 py-10">
       <div className="w-full max-w-sm">
         <p className="mb-6 text-sm font-semibold text-action">Gatekeeper</p>
+        <StagingNotice />
         <h1 className="text-[28px] leading-tight font-bold tracking-tight">{title}</h1>
         <p className="mt-1 mb-6 text-[15px] text-muted">{sub}</p>
         {children}

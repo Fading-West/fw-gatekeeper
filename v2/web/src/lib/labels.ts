@@ -22,7 +22,7 @@ const minutes = (ms: number) => Math.round(ms / 60_000);
 export const ROLE_TEXT: Record<Role, string> = { admin: "Admin", supervisor: "Supervisor", viewer: "Viewer" };
 export const ROLE_HELP: Record<Role, string> = {
   admin: "Everything, including accounts, kiosks and schedules",
-  supervisor: "Review, fix records, sign off days, enroll faces",
+  supervisor: "Review, fix records, sign off days and add workers",
   viewer: "Read only",
 };
 

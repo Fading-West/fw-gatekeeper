@@ -7,7 +7,7 @@ import { api } from "./convex";
 import { Link, matchPath, navigate, useLocation } from "./lib/router";
 import { makeSession, SessionContext, useSession, useToday } from "./lib/session";
 import { ROLE_TEXT } from "./lib/labels";
-import { Boundary, Button, cx, Loading } from "./ui";
+import { Boundary, Button, cx, Loading, StagingNotice } from "./ui";
 
 const Login = lazy(() => import("./areas/Login"));
 const ChangePassword = lazy(() => import("./areas/Login").then((m) => ({ default: m.ForcedPasswordChange })));
@@ -195,6 +195,7 @@ function Shell() {
       </header>
 
       <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 pt-5 pb-8 md:px-8 md:pt-8 md:pb-12">
+        <StagingNotice />
         <Suspense fallback={<Loading rows={5} />}>
           <Routes />
         </Suspense>

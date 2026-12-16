@@ -1,4 +1,4 @@
-// Browser enrollment (R-ENROLL-*, R-BIO-01): consent -> camera -> 3 good frames -> save template.
+// Browser enrollment (R-ENROLL-*, R-BIO-01): consent -> models -> camera -> 3 good frames -> save template.
 // Lazy chunk: face/web and onnxruntime-web load only when this screen opens (CONTRACT §7.8).
 import { useMutation } from "convex/react";
 import { useEffect, useRef, useState } from "react";
@@ -32,6 +32,8 @@ export function cameraErrorText(e: unknown): string {
 }
 
 export function modelErrorText(e: unknown): string {
+  if (e instanceof Error && e.message.endsWith(": HTTP 404"))
+    return "A face model is missing from this dashboard. Ask an admin to check the deployment.";
   return e instanceof Error && e.message.includes("MODEL_DIGEST_MISMATCH")
     ? "The face models didn't download correctly. Reload the page and try again."
     : "The face models didn't load. Check the connection and try again.";
@@ -72,15 +74,6 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
     if (!navigator.mediaDevices?.getUserMedia)
       return setPhase({ kind: "error", message: "The camera only works over a secure (https) connection.", retry: "camera" });
     try {
-      if (!stream.current) {
-        const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
-        if (closed.current) return s.getTracks().forEach((t) => t.stop());
-        stream.current = s;
-      }
-    } catch (e) {
-      return setPhase({ kind: "error", message: cameraErrorText(e), retry: "camera" });
-    }
-    try {
       if (!engine.current) {
         const eng = await import("../../../face/web").then((m) => m.loadFaceEngine());
         if (closed.current) return; // cancelled or unmounted while loading
@@ -89,6 +82,15 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
     } catch (e) {
       stopCamera();
       return setPhase({ kind: "error", message: modelErrorText(e), retry: "camera" });
+    }
+    try {
+      if (!stream.current) {
+        const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+        if (closed.current) return s.getTracks().forEach((t) => t.stop());
+        stream.current = s;
+      }
+    } catch (e) {
+      return setPhase({ kind: "error", message: cameraErrorText(e), retry: "camera" });
     }
     setPhase({ kind: "capturing" });
   };

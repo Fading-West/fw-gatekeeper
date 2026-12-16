@@ -40,7 +40,7 @@ function TodayBody({ view }: { view: TodayView }) {
       <div className="mt-6 grid grid-cols-1 gap-x-8 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="min-w-0">
           <Boundary>
-            <Attention items={view.attention} />
+            <Attention items={view.attention.filter((item) => item.kind !== "enrollment" || import.meta.env.FWG_FACE_MODELS === "ready")} />
           </Boundary>
           <Workers view={view} />
         </div>
@@ -181,7 +181,7 @@ function Workers({ view }: { view: TodayView }) {
                     <p className="truncate text-[13px] text-muted">
                       {w.department}
                       {w.scheduledStart && w.scheduledEnd && `, ${formatWallTime(w.scheduledStart)}–${formatWallTime(w.scheduledEnd)}`}
-                      {!w.enrolled && ", face not enrolled"}
+                      {import.meta.env.FWG_FACE_MODELS === "ready" && !w.enrolled && ", face not enrolled"}
                     </p>
                   </div>
                   <div className="shrink-0 text-right">
