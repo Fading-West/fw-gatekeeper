@@ -1,4 +1,5 @@
 import { getFunctionName } from "convex/server";
+import { strToU8, zipSync } from "fflate";
 import { readFileSync } from "node:fs";
 import { StrictMode } from "react";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
@@ -130,4 +131,92 @@ it("viewers get no import", async () => {
   const tree = await render();
   expect(text(tree.root)).toContain("Your account can't import workers.");
   expect(tree.root.findAllByProps({ id: "import-paste" })).toHaveLength(0);
+});
+
+const paste = (tree: ReactTestRenderer, value: string) => act(async () => tree.root.findByProps({ id: "import-paste" }).props.onChange({ target: { value } }));
+const boxes = (tree: ReactTestRenderer) => tree.root.findAll((n) => n.type === "input" && n.props.type === "checkbox");
+const select = (tree: ReactTestRenderer, label: string) => tree.root.findAll((n) => typeof n.type === "function" && n.props.label === label)[0];
+
+it("a tick belongs to its row: a different paste with another inactive worker on that line starts unticked", async () => {
+  mocks.workers = [W("w1", "Beth Turner", null, "Framing", { active: false }), W("w2", "Rosa Delgado", null, "Paint", { active: false })];
+  fakeServer();
+  const tree = await render();
+  await paste(tree, "Name\tDept\nBeth Turner\tFraming");
+  expect(boxes(tree).map((b) => b.props.checked)).toEqual([false]);
+  await act(async () => boxes(tree)[0].props.onChange({ target: { checked: true } }));
+  expect(button(tree, /Import 1 worker/)).toBeDefined();
+  // Row 2 is now another inactive worker: reactivating them must be its own choice.
+  await paste(tree, "Name\tDept\nRosa Delgado\tPaint");
+  expect(text(tree.root)).toContain("Rosa Delgado");
+  expect(boxes(tree).map((b) => b.props.checked)).toEqual([false]);
+  expect(button(tree, /Nothing to import/).props.disabled).toBe(true);
+  // The same row again keeps its tick.
+  await act(async () => boxes(tree)[0].props.onChange({ target: { checked: true } }));
+  await paste(tree, "Name\tDept\nRosa Delgado\tPaint\n");
+  expect(boxes(tree).map((b) => b.props.checked)).toEqual([true]);
+});
+
+it("a column choice holds for that text only: a paste with other headings is mapped from its own", async () => {
+  mocks.workers = [];
+  const tree = await render();
+  await paste(tree, "Name\tTeam\tArea\nAna Ruiz\tBlue\tPaint");
+  expect(text(tree.root)).toContain("Blue");
+  await act(async () => select(tree, "Department").props.onChange({ target: { value: "2" } }));
+  expect(text(tree.root)).toContain("Paint");
+  // Editing a value keeps the choice; different headings start over.
+  await paste(tree, "Name\tTeam\tArea\nAna Ruiz\tBlue\tPaint & Finish");
+  expect(text(tree.root)).toContain("Paint & Finish");
+  await paste(tree, "Worker\tDept\nNia Okoro\tYard");
+  expect(select(tree, "Department").props.value).toBe(1);
+  expect(text(tree.root)).toContain("Yard");
+  expect(text(tree.root)).not.toContain("No department");
+});
+
+it("a hidden sheet is never chosen: with data only on hidden sheets, the page says so", async () => {
+  mocks.workers = [];
+  const sheet = (cells: string[]) => strToU8(`<worksheet><sheetData>${cells.map((c, r) => `<row r="${r + 1}"><c r="A${r + 1}" t="inlineStr"><is><t>${c}</t></is></c></row>`).join("")}</sheetData></worksheet>`);
+  const bytes = zipSync({
+    "xl/workbook.xml": strToU8('<workbook><sheets><sheet name="Old list" sheetId="1" state="hidden" r:id="rId1"/><sheet name="Roster" sheetId="2" r:id="rId2"/><sheet name="Notes" sheetId="3" r:id="rId3"/></sheets></workbook>'),
+    "xl/_rels/workbook.xml.rels": strToU8('<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Target="worksheets/sheet3.xml"/></Relationships>'),
+    "xl/worksheets/sheet1.xml": sheet(["Name", "Ana Ruiz"]),
+    "xl/worksheets/sheet2.xml": sheet([]),
+    "xl/worksheets/sheet3.xml": sheet([]),
+  });
+  const tree = await render();
+  await act(async () => tree.root.findByProps({ type: "file" }).props.onChange({ target: { files: [new File([bytes], "roster.xlsx")], value: "x" } }));
+  await flush(() => text(tree.root).includes("roster.xlsx"));
+  expect(select(tree, "Sheet").props.value).toBe(1);
+  expect(tree.root.findAllByType("option").map((o) => o.props.children)).toEqual(["Roster", "Notes"]);
+  expect(text(tree.root)).toContain("This workbook's data is on hidden sheets only (Old list).");
+  expect(text(tree.root)).not.toContain("Ana Ruiz");
+});
+
+it("leaving the page stops the import after the batch in flight", async () => {
+  mocks.workers = [];
+  let release!: () => void;
+  mocks.importRoster.mockImplementation(({ rows }: { rows: RosterImportRow[] }) => new Promise((resolve) => {
+    release = () => resolve(rows.map((r) => ({ key: r.key, status: "created", workerId: `n${r.key}`, reactivated: false, code: null, message: null })));
+  }));
+  const tree = await render();
+  await paste(tree, ["Name\tDept", ...Array.from({ length: 30 }, (_, i) => `Worker ${String.fromCharCode(65 + (i % 26))}${i}\tPaint`)].join("\n"));
+  await act(async () => button(tree, /Import 30 workers/).props.onClick());
+  expect(mocks.importRoster).toHaveBeenCalledTimes(1);
+  await act(async () => tree.unmount());
+  await act(async () => release());
+  await flush();
+  expect(mocks.importRoster).toHaveBeenCalledTimes(1);
+});
+
+it("the Columns panel stays open once a name column is picked; the file picker shows keyboard focus", async () => {
+  mocks.workers = [];
+  const tree = await render();
+  const label = tree.root.findAll((n) => n.type === "label" && n.findAllByProps({ type: "file" }).length > 0)[0];
+  expect(label.props.className).toContain("has-[:focus-visible]:outline-2");
+  await paste(tree, "ID\tWho\tDept\n1001\tAna Ruiz\tPaint");
+  const details = () => tree.root.findByType("details");
+  expect(details().props.open).toBe(true);
+  expect(text(tree.root)).toContain("Choose which column holds the names.");
+  await act(async () => select(tree, "Full name").props.onChange({ target: { value: "1" } }));
+  expect(text(tree.root)).not.toContain("Choose which column holds the names.");
+  expect(details().props.open).toBe(true);
 });

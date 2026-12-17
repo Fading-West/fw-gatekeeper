@@ -1,6 +1,6 @@
 // .xlsx reader: a workbook written by openpyxl (spec/fixtures/roster/messy-roster.xlsx) end to end through the roster
 // parser, and an Excel-shaped one (shared strings, rich text, escapes) built here.
-import { strToU8, zipSync } from "fflate";
+import { strToU8, Zip, ZipDeflate, zipSync } from "fflate";
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { detectMapping, extractRows, planImport } from "../../../domain/roster";
@@ -63,8 +63,78 @@ describe("readXlsx", () => {
     expect(extractRows(sheets[1].rows, detectMapping(sheets[1].rows))).toEqual([{ line: 3, name: "Ana Ruiz", employeeId: "1000", department: "" }]);
   });
 
+  test("malformed refs never land on negative or NaN positions: they take the next position", () => {
+    const sheet = '<worksheet><sheetData>' +
+      '<row r="0"><c r="A0" t="inlineStr"><is><t>Name</t></is></c><c r="123" t="inlineStr"><is><t>ID</t></is></c></row>' +
+      '<row r="abc"><c r="abc" t="inlineStr"><is><t>Ana Ruiz</t></is></c><c r="B" t="inlineStr"><is><t>E1</t></is></c></row>' +
+      '<row><c t="inlineStr"><is><t>Marcus Bell</t></is></c><c><v>1002</v></c></row></sheetData></worksheet>';
+    const [s] = readXlsx(book({ "xl/worksheets/sheet1.xml": sheet }));
+    expect(s.rows).toEqual([["Name", "ID"], ["Ana Ruiz", "E1"], ["Marcus Bell", "1002"]]);
+    expect(Object.keys(s.rows)).toEqual(["0", "1", "2"]);
+    for (const r of s.rows) expect(Object.keys(r)).toEqual(r.map((_, i) => String(i)));
+  });
+
+  test("an out-of-range character reference is a workbook error, not a RangeError", () => {
+    for (const ref of ["&#x110000;", "&#99999999999;"]) {
+      const sheet = `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Ana${ref}</t></is></c></row></sheetData></worksheet>`;
+      expect(() => readXlsx(book({ "xl/worksheets/sheet1.xml": sheet }))).toThrow(XlsxError);
+    }
+    const ok = '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Jos&#xe9; &#128512;</t></is></c></row></sheetData></worksheet>';
+    expect(readXlsx(book({ "xl/worksheets/sheet1.xml": ok }))[0].rows).toEqual([["José 😀"]]);
+  });
+
+  test("relationship targets with ./ and ../ resolve against xl/", () => {
+    const files = {
+      "xl/workbook.xml": strToU8('<workbook><sheets><sheet name="A" sheetId="1" r:id="rId1"/><sheet name="B" sheetId="2" r:id="rId2"/></sheets></workbook>'),
+      "xl/_rels/workbook.xml.rels": strToU8(
+        '<Relationships><Relationship Id="rId1" Target="../xl/worksheets/a.xml"/><Relationship Id="rId2" Target="./worksheets/../worksheets/b.xml"/></Relationships>'),
+      "xl/worksheets/a.xml": strToU8('<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c></row></sheetData></worksheet>'),
+      "xl/worksheets/b.xml": strToU8('<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>b</t></is></c></row></sheetData></worksheet>'),
+    };
+    expect(readXlsx(zipSync(files)).map((s) => [s.name, s.rows])).toEqual([["A", [["a"]]], ["B", [["b"]]]]);
+  });
+
+  test("streamed archives (sizes in data descriptors, as some writers make) read the same", () => {
+    const parts: Uint8Array[] = [];
+    const zip = new Zip((err, chunk) => { if (err) throw err; parts.push(chunk); });
+    const sheet = '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Ana Ruiz</t></is></c><c r="B1"><v>10231</v></c></row></sheetData></worksheet>';
+    for (const [name, body] of Object.entries(bookFiles({ "xl/worksheets/sheet1.xml": sheet }))) {
+      const f = new ZipDeflate(name);
+      zip.add(f);
+      f.push(body, true);
+    }
+    zip.end();
+    const data = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    parts.reduce((at, p) => (data.set(p, at), at + p.length), 0);
+    expect(readXlsx(data)[0].rows).toEqual([["Ana Ruiz", "10231"]]);
+  });
+
+  test("the unpacked-size limit is enforced while inflating, whatever the ZIP headers declare", () => {
+    const huge = `<worksheet><sheetData>${"<row/>".repeat(12 * 1024 * 1024)}</sheetData></worksheet>`; // 72 MB of XML
+    const data = book({ "xl/worksheets/sheet1.xml": huge });
+    // Rewrite every declared uncompressed size (local and central headers) to 100 bytes.
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    for (let i = 0; i + 4 <= data.length; i++) {
+      const sig = view.getUint32(i, true);
+      if (sig === 0x04034b50) view.setUint32(i + 22, 100, true);
+      if (sig === 0x02014b50) view.setUint32(i + 24, 100, true);
+    }
+    expect(() => readXlsx(data)).toThrow("This workbook is too large to import.");
+  }, 60_000);
+
   test("not a workbook: a plain error, not a crash", () => {
     expect(() => readXlsx(strToU8("Name,ID\n"))).toThrow(XlsxError);
     expect(() => readXlsx(zipSync({ "a.txt": strToU8("x") }))).toThrow(/isn't an Excel workbook/);
   });
 });
+
+/** A one-sheet workbook ("Sheet1" -> xl/worksheets/sheet1.xml), with any part replaced. */
+function bookFiles(parts: Record<string, string>): Record<string, Uint8Array> {
+  const files: Record<string, string> = {
+    "xl/workbook.xml": '<workbook><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    "xl/_rels/workbook.xml.rels": '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+    ...parts,
+  };
+  return Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)]));
+}
+const book = (parts: Record<string, string>) => zipSync(bookFiles(parts));

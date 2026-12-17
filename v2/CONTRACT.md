@@ -208,14 +208,19 @@ A purged worker can be re-enrolled only after `setActive(true)`.
 `matchWorker` (employee ID first; else the exact case-insensitive name when exactly one worker has it; a name match
 never overrides a different stored ID, and an ID is not moved onto another worker's name), then runs exactly
 `create`'s or `update`'s checks, writes, recompute and audit (`workers.create` / `workers.update`, details also carry
-`via: "import"`), plus `setActive`'s for `reactivate: true` (admin only). A blank `employeeId`/`department` (null)
+`via: "import"`), plus `setActive`'s check and audit for `reactivate: true` (admin only); a reactivation and its
+field changes are one write with one roster bump and one recompute (on the new department). A supervisor's row that
+matches an inactive worker (their preview lists active workers only) is `skipped` with "Matches an inactive worker.
+An admin must reactivate them…" and no `workerId`. A blank `employeeId`/`department` (null)
 keeps a matched worker's value. Results: `created`, `updated` (`reactivated` when it was inactive), `unchanged` (already
 as asked, whatever the preview said: a retried batch or a re-imported sheet changes nothing), `skipped` (the server's
 match differs from `match`, an inactive match without `reactivate`, or a matching problem), `failed` (a check `create`/
 `update`/`setActive` refuse, with its `code`). Every check runs before the row's first write, so a refused row leaves
-nothing behind and the rest of the batch applies. Never deactivates anyone. Batch size: a row costs about 50 index
-ranges at worst (reactivation + department change with future shift rows; measured 25 rows in 1,024..1,536), so 25
-rows stay far inside Convex's 4,096 (tested at half that limit).
+nothing behind and the rest of the batch applies. Never deactivates anyone. Batch size: a changed row recomputes
+today in the call and hands later dates that already have rows to counted, paged scheduled jobs (`startWorkerLater`,
+as the v1 importer does), so its cost does not grow with future rows: 25 of the costliest rows (reactivation +
+department change) stay inside half of Convex's 4,096 index ranges, and 25 workers with 60 future rows each pass at
+the full limits (both tested).
 
 `kioskEnrollments.approve` applies what a kiosk enrollment held (§6.6): a new worker is inserted
 (`joinedAt` = approval time; employee ID checked again), then the template is stored exactly as

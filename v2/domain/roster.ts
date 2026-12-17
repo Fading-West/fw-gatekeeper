@@ -16,16 +16,14 @@ export const employeeIdOf = (s: string | null | undefined) => {
   return t ? t : null;
 };
 
-/** An ID cell as text: spreadsheets turn IDs into numbers, so "1001.0" -> "1001" and "1.2345E+5" -> "123450". */
-export function idText(s: string): string {
-  const t = clean(s);
-  if (/^[+-]?\d+\.0+$/.test(t)) return t.replace(/\.0+$/, "");
-  if (/^[+-]?\d+(\.\d+)?e[+-]?\d+$/i.test(t)) {
-    const n = Number(t);
-    if (Number.isFinite(n) && Number.isInteger(n)) return BigInt(n).toString();
-  }
-  return t;
-}
+/**
+ * An ID cell as text, exactly as written (trimmed): "1E02", "0E123" and "007" are IDs, never numbers. Numeric .xlsx
+ * cells already arrive as plain digits (web/src/lib/xlsx.ts), so nothing here reads text as a number.
+ */
+export const idText = (s: string) => clean(s);
+
+/** Excel's display form of a long number ("1.23457E+11"): the digits are gone, so the ID can't be recovered. */
+export const shortenedByExcel = (id: string) => /^\d(\.\d+)?E\+\d+$/i.test(id);
 
 /** Name comparison key: exact match ignoring case and spacing. */
 export const nameKey = (s: string) => clean(s).normalize("NFC").toLowerCase();
@@ -75,16 +73,29 @@ export function parseDelimited(text: string, delimiter: string): Grid {
   return rows;
 }
 
+const SAMPLE_CHARS = 64 * 1024;
+const SAMPLE_ROWS = 50;
+
 /**
- * Pasted cells are split on tabs only: a typed list of "Ruiz, Ana" names has no tabs and stays one column.
- * A .csv file uses commas, or semicolons when its first line has more of them (European Excel).
+ * Pasted cells are split on tabs only: a typed list of "Ruiz, Ana" names has no tabs and stays one column, and Excel
+ * copies cells as tab-separated text. A file uses the delimiter that splits its first rows most consistently (outside
+ * quotes; rows with one cell, like a title above the headings, don't count; a tie goes to the one giving more
+ * columns), so one tab inside a CSV cell, or a title row above a semicolon CSV (European Excel), changes nothing.
  */
 export function detectDelimiter(text: string, source: "paste" | "file"): string {
-  if (text.includes("\t")) return "\t";
   if (source === "paste") return "\t";
-  const first = text.replace(/^\ufeff/, "").split(/\r?\n/).find((l) => l.trim()) ?? "";
-  const count = (c: string) => first.split(c).length - 1;
-  return count(";") > count(",") ? ";" : ",";
+  const sample = text.slice(0, SAMPLE_CHARS);
+  let best = { delimiter: ",", rows: 0, width: 0 };
+  for (const delimiter of [",", ";", "\t"]) {
+    let rows = parseDelimited(sample, delimiter).filter((r) => r.some((c) => c.trim()));
+    if (sample.length < text.length) rows = rows.slice(0, -1); // the sample may end mid-row
+    const widths = new Map<number, number>();
+    for (const r of rows.slice(0, SAMPLE_ROWS)) if (r.length > 1) widths.set(r.length, (widths.get(r.length) ?? 0) + 1);
+    for (const [width, n] of widths) {
+      if (n > best.rows || (n === best.rows && width > best.width)) best = { delimiter, rows: n, width };
+    }
+  }
+  return best.delimiter;
 }
 
 export const parseText = (text: string, source: "paste" | "file") => parseDelimited(text, detectDelimiter(text, source));
@@ -330,6 +341,9 @@ export function planImport(rows: SheetRow[], existing: ExistingWorker[], opts: P
     const problem = (message: string, extra: Partial<PlanRow> = {}) => row("problem", { problem: message, include: false, ...extra });
     if (!r.name) return problem(r.employeeId ? `No name for employee ID ${r.employeeId}.` : "No name.");
     if (r.name.length > NAME_MAX) return problem("Name is too long.");
+    if (r.employeeId && shortenedByExcel(r.employeeId)) {
+      return problem(`Employee ID ${r.employeeId} was shortened by Excel. Save the sheet as .xlsx, or format the ID column as Text, and try again.`);
+    }
     const dup = sheetProblem.get(r.line);
     if (dup) return problem(dup);
     const m = matchWorker(r, lookup);

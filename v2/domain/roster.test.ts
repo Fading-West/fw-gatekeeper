@@ -2,7 +2,7 @@
 // duplicates, mapping overrides, CSV quoting, pasted cells, and the preview plan.
 import { describe, expect, test } from "vitest";
 import {
-  columnLabels, detectMapping, employeeIdOf, extractRows, flipName, idText, parseDelimited, parseText, planImport, templateCsv,
+  columnLabels, detectDelimiter, detectMapping, employeeIdOf, extractRows, flipName, idText, parseDelimited, parseText, planImport, templateCsv,
   type ExistingWorker, type Grid, type PlanOptions,
 } from "./roster";
 
@@ -23,6 +23,20 @@ describe("delimited text", () => {
     expect(parseText("Name;Dept\nAna Ruiz;Paint", "file")).toEqual([["Name", "Dept"], ["Ana Ruiz", "Paint"]]);
   });
 
+  test("a file's delimiter is the one that splits its rows most consistently, outside quotes", () => {
+    // One stray tab inside a CSV cell does not make the file TSV.
+    expect(detectDelimiter("Name,ID,Dept\nAna Ruiz,1001,Paint\tA\nMarcus Bell,1002,Yard\n", "file")).toBe(",");
+    // A title row above a semicolon CSV, with commas inside names and a quoted semicolon.
+    const semi = 'Main Plant, Roster\nName;ID;Dept\n"Ruiz, Ana";1001;Paint\n"Bell, Marcus";1002;"Yard;North"\n';
+    expect(detectDelimiter(semi, "file")).toBe(";");
+    expect(parseText(semi, "file")[3]).toEqual(["Bell, Marcus", "1002", "Yard;North"]);
+    // Commas inside every quoted cell of a comma CSV don't count.
+    expect(detectDelimiter('Name,Dept\n"Ruiz; Ana",Paint\n"Bell; Marcus",Yard\n', "file")).toBe(",");
+    expect(detectDelimiter("Name\tID\nAna Ruiz\t1001\nMarcus Bell\t1002\n", "file")).toBe("\t");
+    // Pasted cells stay TSV whatever else they hold.
+    expect(detectDelimiter("Ruiz, Ana;1001\nBell, Marcus;1002", "paste")).toBe("\t");
+  });
+
   test("pasted Excel cells split on tabs; a pasted list without tabs keeps 'Last, First' in one cell", () => {
     expect(parseText("Name\tID\nAna Ruiz\t1001\n", "paste")).toEqual([["Name", "ID"], ["Ana Ruiz", "1001"]]);
     expect(parseText("Ruiz, Ana\nBell, Marcus", "paste")).toEqual([["Ruiz, Ana"], ["Bell, Marcus"]]);
@@ -31,10 +45,11 @@ describe("delimited text", () => {
 });
 
 describe("cells", () => {
-  test("numeric IDs stay text without .0 or exponent; leading zeros kept", () => {
-    expect(idText("1001.0")).toBe("1001");
-    expect(idText("1.2345E+5")).toBe("123450");
-    expect(idText("1.23456789012E+11")).toBe("123456789012");
+  test("text IDs are kept as written: never read as numbers, leading zeros kept", () => {
+    // Text cells (CSV, paste, .xlsx strings) that look like scientific notation are real IDs.
+    expect(idText("1E02")).toBe("1E02");
+    expect(idText("0E123")).toBe("0E123");
+    expect(employeeIdOf("1e02")).toBe("1E02");
     expect(idText(" 007 ")).toBe("007");
     expect(employeeIdOf(" e-12 ")).toBe("E-12");
     expect(employeeIdOf("  ")).toBeNull();
@@ -154,6 +169,14 @@ describe("planImport", () => {
       ["problem", "Employee ID is on rows 4, 5 with different details. Keep one."], ["problem", "Employee ID is on rows 4, 5 with different details. Keep one."],
       ["problem", "Same name on rows 6, 7 without employee IDs to tell them apart."], ["problem", "Same name on rows 6, 7 without employee IDs to tell them apart."],
       ["problem", "Rows 8 and 9 both match Marcus Bell. Keep one of them."], ["problem", "Rows 8 and 9 both match Marcus Bell. Keep one of them."],
+    ]);
+  });
+
+  test("an employee ID Excel shortened to its display form is a problem, not a guessed number", () => {
+    const { rows } = planImport(sheet([["Sam Okafor", "1.23457E+11", "Yard"], ["Ana Ruiz", "1E02", "Paint"]]), existing, OPTS);
+    expect(rows.map((r) => [r.kind, r.employeeId, r.problem])).toEqual([
+      ["problem", "1.23457E+11", "Employee ID 1.23457E+11 was shortened by Excel. Save the sheet as .xlsx, or format the ID column as Text, and try again."],
+      ["new", "1E02", null],
     ]);
   });
 

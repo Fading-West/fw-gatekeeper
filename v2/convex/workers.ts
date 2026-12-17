@@ -9,7 +9,7 @@ import type { ShiftInterval } from "../domain/types";
 import { consistencyGate, meanTemplate } from "../face/web/math";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { activeSchedules, recomputeWorker } from "./engine";
+import { activeSchedules, recomputeWorker, startWorkerLater } from "./engine";
 import { A, ALL, AS, audit, bumpRoster, fail, getSettings, memberActor, normalizeEmployeeId, requireDate, requireMember, requireText } from "./lib";
 
 export function workerRow(w: Doc<"workers">): WorkerRow {
@@ -95,22 +95,45 @@ async function checkWorkerUpdate(
   return next;
 }
 
-/** Write a checked update: roster bump, forward recompute on a department change, audit. */
-async function applyWorkerUpdate(ctx: MutationCtx, actor: Doc<"members">, w: Doc<"workers">, next: WorkerFields, extra: object = {}) {
-  await ctx.db.patch(w._id, { ...next, rosterSequence: await bumpRoster(ctx) });
-  if (next.department !== w.department) await recomputeWorkerForward(ctx, w._id);
-  await audit(ctx, {
-    actor: memberActor(actor), action: "workers.update", targetTable: "workers", targetId: w._id,
-    details: { before: { name: w.name, employeeId: w.employeeId, department: w.department }, after: next, ...extra },
-  });
+/**
+ * Write a checked change in one patch: new fields (from checkWorkerUpdate) and/or a new active state. One roster bump;
+ * one forward recompute when the department or active state changes; audit as `update` and `setActive` do (activate /
+ * deactivate first, then update). `forward: "paged"` (import) recomputes today here and later dates that already have
+ * rows in counted, paged scheduled jobs (startWorkerLater), so a full batch stays bounded however many future rows
+ * each worker has; `"now"` (one worker per call) recomputes up to 100 later dates in this transaction.
+ */
+async function writeWorker(
+  ctx: MutationCtx, actor: Doc<"members">, w: Doc<"workers">, change: { fields?: WorkerFields | null; active?: boolean },
+  opts: { details?: object; forward?: "now" | "paged" } = {},
+) {
+  const fields = change.fields ?? null;
+  const toggles = change.active !== undefined && change.active !== w.active;
+  if (!fields && !toggles) return;
+  const active = toggles ? { active: change.active!, deactivatedAt: change.active ? null : Date.now() } : {};
+  await ctx.db.patch(w._id, { ...fields, ...active, rosterSequence: await bumpRoster(ctx) });
+  if (toggles || (fields && fields.department !== w.department)) {
+    if (opts.forward === "paged") await recomputeTodayThenLater(ctx, w._id);
+    else await recomputeWorkerForward(ctx, w._id);
+  }
+  const actorRef = memberActor(actor);
+  if (toggles) {
+    await audit(ctx, { actor: actorRef, action: change.active ? "workers.activate" : "workers.deactivate", targetTable: "workers", targetId: w._id, details: opts.details });
+  }
+  if (fields) {
+    await audit(ctx, {
+      actor: actorRef, action: "workers.update", targetTable: "workers", targetId: w._id,
+      details: { before: { name: w.name, employeeId: w.employeeId, department: w.department }, after: fields, ...opts.details },
+    });
+  }
 }
 
-/** `workers.setActive` (admin, checked by the caller): no-op when unchanged; else roster bump, recompute, audit. */
-async function setWorkerActive(ctx: MutationCtx, actor: Doc<"members">, w: Doc<"workers">, active: boolean, details?: object) {
-  if (w.active === active) return;
-  await ctx.db.patch(w._id, { active, deactivatedAt: active ? null : Date.now(), rosterSequence: await bumpRoster(ctx) });
-  await recomputeWorkerForward(ctx, w._id);
-  await audit(ctx, { actor: memberActor(actor), action: active ? "workers.activate" : "workers.deactivate", targetTable: "workers", targetId: w._id, details });
+/** Today now; later dates that already have rows in paged scheduled jobs (as the v1 importer does). */
+async function recomputeTodayThenLater(ctx: MutationCtx, workerId: Id<"workers">) {
+  const now = Date.now();
+  const today = factoryDateOf(now, (await getSettings(ctx)).timezone);
+  await recomputeWorker(ctx, workerId, [today], now);
+  const later = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).gt("factoryDate", today)).first();
+  if (later) await startWorkerLater(ctx, workerId, today);
 }
 
 /** R-ENROLL-02/03 + CONTRACT 5.4 checks; returns the mean template. Shared by the dashboard and kiosk enrollment. */
@@ -205,8 +228,7 @@ export const update = mutation({
   handler: async (ctx, a): Promise<null> => {
     const actor = await requireMember(ctx, AS);
     const w = await getWorker(ctx, a.workerId);
-    const next = await checkWorkerUpdate(ctx, actor, w, a);
-    if (next) await applyWorkerUpdate(ctx, actor, w, next);
+    await writeWorker(ctx, actor, w, { fields: await checkWorkerUpdate(ctx, actor, w, a) });
     return null;
   },
 });
@@ -215,7 +237,7 @@ export const setActive = mutation({
   args: { workerId: v.id("workers"), active: v.boolean() },
   handler: async (ctx, { workerId, active }): Promise<null> => {
     const actor = await requireMember(ctx, A);
-    await setWorkerActive(ctx, actor, await getWorker(ctx, workerId), active);
+    await writeWorker(ctx, actor, await getWorker(ctx, workerId), { active });
     return null;
   },
 });
@@ -266,6 +288,7 @@ const importRow = v.object({
 });
 
 const CHANGED = "This worker changed since the preview. Check the preview again.";
+const INACTIVE_FOR_SUPERVISOR = "Matches an inactive worker. An admin must reactivate them before this row can be imported.";
 type Existing = ExistingWorker & { doc: Doc<"workers"> };
 const existing = (doc: Doc<"workers">): Existing => ({ workerId: doc._id, name: doc.name, employeeId: doc.employeeId, department: doc.department, active: doc.active, doc });
 
@@ -312,12 +335,14 @@ async function importOne(ctx: MutationCtx, actor: Doc<"members">, row: RosterImp
     const t = targetFields({ name, employeeId, department: row.department }, m.worker);
     // Already as asked (e.g. a retried batch, or the same sheet imported again): nothing to do, whatever the preview said.
     if (w.active && t.name === w.name && t.employeeId === w.employeeId && t.department === w.department) return result("unchanged", w._id);
+    // A supervisor's preview lists active workers only, so it plans this row as new: say why, without the worker's details.
+    if (!w.active && actor.role !== "admin" && !row.reactivate) return result("skipped", null, INACTIVE_FOR_SUPERVISOR);
     if (row.match !== w._id) return result("skipped", null, CHANGED);
     if (!w.active && !row.reactivate) return result("skipped", w._id, `${w.name} is inactive. Choose to reactivate them to import this row.`);
     const next = await checkWorkerUpdate(ctx, actor, w, t);
     if (!w.active && actor.role !== "admin") fail("FORBIDDEN", "Only an admin can reactivate a worker.");
-    await setWorkerActive(ctx, actor, w, true, { via: "import" });
-    if (next) await applyWorkerUpdate(ctx, actor, w, next, { via: "import" });
+    // Reactivation and the new fields in one write with one recompute (on the new department), never two.
+    await writeWorker(ctx, actor, w, { fields: next, active: true }, { details: { via: "import" }, forward: "paged" });
     await lookup.refresh(w._id);
     return result("updated", w._id, null, !w.active);
   } catch (e) {

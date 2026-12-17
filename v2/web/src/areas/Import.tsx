@@ -1,10 +1,11 @@
 // /people/import: People > Import workers. Upload .xlsx/.csv or paste cells, check the preview, import in batches
 // (workers.importRoster, CONTRACT 5.4). Parsing and matching are domain/roster.ts; the server re-checks every row.
 import { useMutation, useQuery } from "convex/react";
-import { type DragEvent, type ReactNode, useEffect, useMemo, useState } from "react";
+import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { C, type RosterImportResult, type RosterImportRow, type WorkerRow } from "../../../domain";
 import {
-  columnLabels, detectMapping, extractRows, FIELD_LABEL, FIELDS, type Field, type Grid, type Mapping, parseText, type PlanRow, planImport, templateCsv,
+  columnLabels, detectMapping, extractRows, FIELD_LABEL, FIELDS, type Field, type Grid, type Mapping, parseText, type PlanRow, planImport,
+  type SheetRow, templateCsv,
 } from "../../../domain/roster";
 import { api } from "../convex";
 import { downloadCsv } from "../lib/csv";
@@ -63,9 +64,14 @@ async function readFile(file: File): Promise<Extract<Source, { kind: "file" }>> 
     if (text.includes("�")) text = new TextDecoder("windows-1252").decode(bytes);
     sheets = [{ name: file.name, hidden: false, rows: parseText(text, "file") }];
   }
-  const visible = sheets.findIndex((s) => !s.hidden && s.rows.some((r) => r.some((c) => c.trim())));
-  return { kind: "file", id: ++fileCounter, fileName: file.name, sheets, sheet: Math.max(0, visible) };
+  // Never a hidden sheet: the picker lists visible ones only, so the selection always matches what it shows.
+  const visible = sheets.map((s, i) => ({ s, i })).filter(({ s }) => !s.hidden);
+  if (!visible.length) throw new Error("Every sheet in this workbook is hidden. In Excel, unhide the worker list (right-click a sheet tab > Unhide), save, and choose the file again.");
+  const sheet = (visible.find(({ s }) => hasData(s.rows)) ?? visible[0]).i;
+  return { kind: "file", id: ++fileCounter, fileName: file.name, sheets, sheet };
 }
+
+const hasData = (grid: Grid) => grid.some((r) => r.some((c) => c.trim()));
 
 function Importer() {
   const { isAdmin } = useSession();
@@ -79,17 +85,23 @@ function Importer() {
   const [reading, setReading] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const importRoster = useMutation(api.workers.importRoster);
+  // Leaving the page stops the run after the batch in flight (rows already sent are applied; nothing more is sent).
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   // Started from the click (never from an effect, which React may run twice): one batch at a time, from wherever the
   // last attempt stopped. A retried batch is safe: rows already applied come back "unchanged".
   const start = async (rows: PlanRow[], from: RosterImportResult[] = []) => {
     let results = from;
     setJob({ rows, results, error: null });
-    for (let i = results.length; i < rows.length; i += C.rosterImport.batchRows) {
+    for (let i = results.length; i < rows.length && mounted.current; i += C.rosterImport.batchRows) {
       try {
         results = [...results, ...(await importRoster({ rows: rows.slice(i, i + C.rosterImport.batchRows).map(toArg) }))];
-        setJob({ rows, results, error: null });
+        if (mounted.current) setJob({ rows, results, error: null });
       } catch (e) {
-        setJob({ rows, results, error: errorText(e) });
+        if (mounted.current) setJob({ rows, results, error: errorText(e) });
         return;
       }
     }
@@ -122,7 +134,7 @@ function Importer() {
     return <Run job={job} workers={workers} onRetry={() => start(job.rows, job.results)} onDone={reset} />;
   }
   const sourceKey = source.kind === "file" ? `${source.id}:${source.sheet}` : "paste";
-  const empty = !grid.some((r) => r.some((c) => c.trim()));
+  const empty = !hasData(grid);
   return (
     <>
       <SourcePicker source={source} setSource={setSource} paste={paste} setPaste={setPaste} open={open} reading={reading} error={readError} />
@@ -154,6 +166,11 @@ function SourcePicker(p: {
   };
   const file = p.source.kind === "file" ? p.source : null;
   const sheets = file ? file.sheets.map((s, i) => ({ s, i })).filter(({ s }) => !s.hidden) : [];
+  const hiddenWithData = file ? file.sheets.filter((s) => s.hidden && hasData(s.rows)).map((s) => s.name) : [];
+  const emptySheet = !file ? null : hasData(file.sheets[file.sheet].rows) ? null
+    : sheets.some(({ s }) => hasData(s.rows)) ? "This sheet is empty. Pick another sheet."
+    : hiddenWithData.length ? `This workbook's data is on hidden sheets only (${hiddenWithData.join(", ")}). In Excel, unhide the sheet (right-click a sheet tab > Unhide), save, and choose the file again.`
+    : "This file has no rows to import.";
   return (
     <section className="mb-5 rounded-lg border border-line bg-surface p-4">
       {file ? (
@@ -181,6 +198,8 @@ function SourcePicker(p: {
             onDrop={drop}
             className={cx(
               "flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed px-4 py-5 text-center",
+              // The file input is visually hidden inside this label: show keyboard focus on the label instead.
+              "has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-action",
               over ? "border-action bg-action/5" : "border-line hover:border-ink/40",
             )}
           >
@@ -209,6 +228,7 @@ function SourcePicker(p: {
           </div>
         </div>
       )}
+      {emptySheet && <div className="mt-3"><Notice tone="crit">{emptySheet}</Notice></div>}
       {p.error && <div className="mt-3"><Notice tone="crit">{p.error}</Notice></div>}
     </section>
   );
@@ -227,18 +247,26 @@ function Preview({ grid, workers, departments, initialDepartment, onImport }: {
   grid: Grid; workers: WorkerRow[]; departments: string[]; initialDepartment: string; onImport: (rows: PlanRow[]) => void;
 }) {
   const { isAdmin } = useSession();
-  const [override, setOverride] = useState<Mapping | null>(null);
+  const [override, setOverride] = useState<{ sig: string; mapping: Mapping } | null>(null);
   const [defaultDepartment, setDefaultDepartment] = useState(initialDepartment);
-  const [picked, setPicked] = useState<Record<number, boolean>>({});
+  const [picked, setPicked] = useState<Record<string, boolean>>({});
   const auto = useMemo(() => detectMapping(grid), [grid]);
-  const mapping = override ?? auto;
+  // A column choice holds only while the sheet's headings and detected columns stay the same: a different paste starts
+  // from what that text's own headings say. (A file or sheet change remounts this component.)
+  const sig = useMemo(() => JSON.stringify([auto, columnLabels(grid, auto.headerRow)]), [grid, auto]);
+  const mapping = override?.sig === sig ? override.mapping : auto;
+  const setMapping = (m: Mapping) => setOverride({ sig, mapping: m });
   const rows = useMemo(() => extractRows(grid, mapping), [grid, mapping]);
   const known = useMemo(() => [...new Set(departments.map((d) => d.trim()).filter(Boolean))].sort(), [departments]);
   const plan = useMemo(
     () => planImport(rows, workers, { defaultDepartment, canChangeExisting: isAdmin, departments: known }),
     [rows, workers, defaultDepartment, isAdmin, known],
   );
-  const included = (r: PlanRow) => (r.kind === "new" || r.kind === "update" ? picked[r.line] ?? r.include : false);
+  // A tick belongs to the row's content and match, not its line number: when the text or the columns change, a row
+  // that now reads differently (another worker on row 2) starts from its default again; reactivations stay opt-in.
+  const byLine = useMemo(() => new Map(rows.map((r) => [r.line, r])), [rows]);
+  const pickKey = (r: PlanRow) => rowKey(byLine.get(r.line), r.workerId);
+  const included = (r: PlanRow) => (r.kind === "new" || r.kind === "update" ? picked[pickKey(r)] ?? r.include : false);
   const chosen = plan.rows.filter(included);
   const hasName = mapping.columns.name !== null || mapping.columns.first !== null || mapping.columns.last !== null;
   const needsDepartment = rows.some((r) => !r.department);
@@ -256,7 +284,7 @@ function Preview({ grid, workers, departments, initialDepartment, onImport }: {
           {needsDepartment && (
             <DepartmentPicker value={defaultDepartment} onChange={setDefaultDepartment} departments={known} missing={rows.filter((r) => !r.department).length} waiting={waiting} />
           )}
-          <Columns grid={grid} mapping={mapping} setMapping={setOverride} open={!hasName} />
+          <Columns grid={grid} mapping={mapping} setMapping={setMapping} needsName={!hasName} />
         </div>
       </section>
 
@@ -279,7 +307,7 @@ function Preview({ grid, workers, departments, initialDepartment, onImport }: {
         const body = (
           <List>
             {list.map((r) => (
-              <PlanItem key={r.line} r={r} checked={included(r)} onChange={(v) => setPicked((p) => ({ ...p, [r.line]: v }))} />
+              <PlanItem key={r.line} r={r} checked={included(r)} onChange={(v) => setPicked((p) => ({ ...p, [pickKey(r)]: v }))} />
             ))}
           </List>
         );
@@ -310,6 +338,9 @@ function Preview({ grid, workers, departments, initialDepartment, onImport }: {
     </>
   );
 }
+
+const rowKey = (r: SheetRow | undefined, workerId: string | null) =>
+  JSON.stringify([r?.line, r?.name, r?.employeeId, r?.department, workerId]);
 
 function Fold({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -355,13 +386,20 @@ function DepartmentPicker({ value, onChange, departments, missing, waiting }: {
   );
 }
 
-function Columns({ grid, mapping, setMapping, open }: { grid: Grid; mapping: Mapping; setMapping: (m: Mapping) => void; open: boolean }) {
+function Columns({ grid, mapping, setMapping, needsName }: { grid: Grid; mapping: Mapping; setMapping: (m: Mapping) => void; needsName: boolean }) {
+  // Open while no name column is chosen, and stays open once open (picking the name column must not snap it shut).
+  const [open, setOpen] = useState(needsName);
+  const [wasNeeded, setWasNeeded] = useState(needsName);
+  if (needsName !== wasNeeded) {
+    setWasNeeded(needsName);
+    if (needsName) setOpen(true);
+  }
   const labels = columnLabels(grid, mapping.headerRow);
   const found = FIELDS.filter((f) => mapping.columns[f] !== null).map((f) => FIELD_LABEL[f].toLowerCase());
   const set = (f: Field, v: string) => setMapping({ ...mapping, columns: { ...mapping.columns, [f]: v === "" ? null : Number(v) } });
   const headerChoices = Math.min(grid.length, 30);
   return (
-    <details open={open} className="md:col-start-2">
+    <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)} className="md:col-start-2">
       <summary className="cursor-pointer text-sm font-medium">
         Columns <span className="font-normal text-muted">({found.length ? `${mapping.headerRow < 0 ? "guessed" : "found"}: ${found.join(", ")}` : "none found"}). Change</span>
       </summary>

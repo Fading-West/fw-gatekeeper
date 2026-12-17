@@ -1,6 +1,6 @@
 // workers.importRoster (People > Import workers, CONTRACT 5.4): parity with create/update/setActive, per-row results,
 // idempotent reruns, ID conflicts, opt-in reactivation, audit rows, and the batch bound.
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { RosterImportRow } from "../domain/api";
 import { C } from "../domain/constants";
 import { addDays, factoryDateOf, wallTimeToInstant } from "../domain/time";
@@ -154,6 +154,87 @@ describe("workers.importRoster", () => {
     expect((await workers(t))[0]).toMatchObject({ active: true, deactivatedAt: null, department: "Paint" });
     expect((await auditRows(t)).map((a) => a.action)).toEqual(["workers.activate", "workers.update"]);
     expect(await admin.as.mutation(api.workers.importRoster, { rows: [ask(true)] })).toMatchObject([{ status: "unchanged" }]);
+  });
+
+  test("reactivation with a department change is one write: one roster bump, one recompute on the new department, no phantom exception", async () => {
+    vi.useFakeTimers();
+    try {
+      // 10:00 in the factory: a worker active in Framing (07:00-15:30) without a punch would be a missing arrival.
+      const tz = C.factory.defaultTimezone;
+      const day = factoryDateOf(Date.parse("2026-12-09T17:00:00Z"), tz);
+      vi.setSystemTime(wallTimeToInstant(day, "10:00", tz));
+      const t = setup();
+      const admin = await addMember(t, "admin");
+      await addSchedule(t, { start: "07:00", end: "15:30", department: "Framing" });
+      const beth = await addWorker(t, { name: "Beth Turner", department: "Framing", joinedAt: 0 });
+      await patchWorker(t, beth, { active: false, deactivatedAt: 1 });
+      const roster = await counter(t);
+      const res = await admin.as.mutation(api.workers.importRoster, { rows: [row({ name: "Beth Turner", department: "Paint", match: beth, reactivate: true })] });
+      expect(res).toMatchObject([{ status: "updated", reactivated: true }]);
+      expect(await counter(t)).toBe(roster + 1);
+      expect((await workers(t))[0]).toMatchObject({ active: true, deactivatedAt: null, department: "Paint", rosterSequence: roster + 1 });
+      expect(await t.run((ctx) => ctx.db.query("exceptions").collect())).toEqual([]);
+      expect((await auditRows(t)).map((a) => [a.action, JSON.parse(a.details!)])).toEqual([
+        ["workers.activate", { via: "import" }],
+        ["workers.update", { before: { name: "Beth Turner", employeeId: null, department: "Framing" }, after: { name: "Beth Turner", employeeId: null, department: "Paint" }, via: "import" }],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a full batch of workers with many future shift rows stays inside Convex's limits; later dates recompute in scheduled pages", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup({ transactionLimits: true });
+      const admin = await addMember(t, "admin");
+      const tz = C.factory.defaultTimezone;
+      const today = factoryDateOf(Date.now(), tz);
+      const N = C.rosterImport.batchRows;
+      const FUTURE = 60;
+      const ids: Id<"workers">[] = [];
+      for (let i = 0; i < N; i++) {
+        const id = await addWorker(t, { name: `Worker ${i}`, department: "Framing", joinedAt: 0 });
+        ids.push(id);
+        await t.run(async (ctx) => {
+          // Stored future rows (v1 accepted future-dated punches); without their punches a recompute removes them.
+          for (let d = 1; d <= FUTURE; d++) {
+            await ctx.db.insert("shifts", {
+              workerId: id, factoryDate: addDays(today, d), intervals: [], openInRef: null, openInAt: null, hoursMs: null, withheld: [],
+              overnightFrom: null, firstInAt: null, lastOutAt: null, punchCount: 1, scheduleId: null, assignment: "none", arrival: "unscheduled",
+              minutesLate: null, presence: "none", computedAt: 0,
+            });
+          }
+          await ctx.db.patch(id, { active: false, deactivatedAt: 1 });
+        });
+      }
+      const res = await admin.as.mutation(api.workers.importRoster, {
+        rows: ids.map((id, i) => row({ name: `Worker ${i}`, department: "Paint", match: id, reactivate: true })),
+      });
+      expect(res.every((r) => r.status === "updated" && r.reactivated)).toBe(true);
+      // The paged chains are counted, so a closeout waits for them (R-CLOSE-04), and they finish the later dates.
+      expect(await t.run(async (ctx) => (await ctx.db.query("settings").first())?.forwardJobs)).toBe(N);
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(await t.run((ctx) => ctx.db.query("shifts").collect())).toEqual([]);
+      expect(await t.run(async (ctx) => (await ctx.db.query("settings").first())?.forwardJobs)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 120_000);
+
+  test("a supervisor's row that matches an inactive worker says an admin must reactivate them", async () => {
+    const t = setup();
+    const sup = await addMember(t, "supervisor");
+    const beth = await addWorker(t, { name: "Beth Turner", department: "Framing" });
+    await patchWorker(t, beth, { active: false, deactivatedAt: 1 });
+    // The supervisor's preview (active workers only) planned the row as new.
+    const res = await sup.as.mutation(api.workers.importRoster, { rows: [row({ name: "beth turner", department: "Paint" })] });
+    expect(res).toEqual([{
+      key, status: "skipped", workerId: null, reactivated: false, code: null,
+      message: "Matches an inactive worker. An admin must reactivate them before this row can be imported.",
+    }]);
+    expect(fields((await workers(t))[0])).toEqual({ name: "Beth Turner", employeeId: null, department: "Framing", active: false });
+    expect(await auditRows(t)).toEqual([]);
   });
 
   test("a supervisor adds workers but cannot change existing ones (R-AUTH-01); unchanged rows pass", async () => {
