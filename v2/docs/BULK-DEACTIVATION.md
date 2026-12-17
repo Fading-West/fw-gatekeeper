@@ -1,6 +1,6 @@
 # Bulk deactivation in People
 
-Based on the locally recorded staging dashboard candidate `v2/enrollment-ui-dec17` at `59f64c8af487e2a506dab251837d1970d858ccd9`. The pre-review checksum packet for `dc02f8e` does not describe this revision. Regenerate both candidate manifests and verify the current dashboard and backend baselines separately before any rollout.
+The integrated candidate combines version-checked bulk deactivation, optional worker fields, the initial import ledger, signed hours and guarded kiosk enrollment. Earlier standalone dashboard checksums do not cover this build.
 
 ## Admin workflow
 
@@ -24,7 +24,7 @@ Closeout completion waits until all counted chains finish. Before relying on fut
 
 ### Initial import and retirement
 
-The initial ShiftBoard importer is a separate candidate. When integrated, verify its original private receipt before opening the roster for edits. If the import is still being reconciled or automatic retirement is being considered, **stop before confirming any status change**. The bulk screen warns about this dependency. This branch has no import table and cannot independently determine the import phase.
+Verify the [initial ShiftBoard import](SHIFTBOARD-IMPORT.md) and original private receipt before opening the roster for edits. If the import is still being reconciled or automatic retirement is being considered, **stop before confirming any status change**. The bulk screen warns about this dependency. It does not decide whether the owner has released the roster for operational changes.
 
 The import snapshot covers worker fields, roster versions, source bindings and the global counter. A committed change deliberately invalidates the initial snapshot. Individual reactivation advances the version again. Neither changing the status back nor rolling back the UI can make that snapshot intact.
 
@@ -32,27 +32,10 @@ The import snapshot covers worker fields, roster versions, source bindings and t
 2. Compare the reviewed source IDs to their exact internal worker IDs, then reconcile committed deactivations, activations, current versions, later edits and attendance. Investigate unknown replies and missing or conflicting bindings individually. Never match names or infer which people should be active.
 3. Record owner decisions for the affected IDs and obtain separate authorization for any individual corrections. Preserve the original audit trail and verify resulting versions and statuses. Do not retry initial import or retirement to undo an operational change.
 
-When combining the optional-fields branch, keep its version-checked edit arguments and use the same `matchesWorker` predicate in both views. Run the synthetic integration probe with an applied import, bulk deactivation and individual reactivation. Verify the original bindings survive, both automated operations reject, and rejected attempts write nothing.
+## Verification and recovery
 
-## Verification and rollout
+Individual cleanup remains paused. The last owner-reported fictional cohort had 11 inactive and 41 remaining. These numbers are a cross-check only. Before any later authorized use, refresh the target and list, clear every filter and compare each selected worker ID and current version against the approved set. Stop if any ID, version, membership or status is ambiguous or changes, even when the count stays the same. Cancel a preview without confirming.
 
-From `v2/` in a clean checkout with dependencies installed, use the following local checks.
+The integrated regression suites exercise sparse workers, expired admin sessions, namesakes, stale reviews, matching counts with different identities, interrupted retries, paged recomputation and post-import status changes. Only synthetic data belongs in those suites.
 
-```bash
-npm run typecheck
-npm run lint
-npm test -- convex/deactivateReviewed.test.ts convex/access.test.ts convex/review.test.ts web/src/areas/People.test.tsx web/src/areas/BulkDeactivate.test.tsx web/src/areas/Enroll.test.tsx web/src/areas/Schedules.test.tsx
-VITE_CONVEX_URL=https://synthetic.invalid FWG_ENABLE_FACE_MODELS=upstream npm run build
-```
-
-The last command tests compilation only. Discard its output. The synthetic tests use React's test renderer and the in-memory Convex harness.
-
-1. With release authorization, record the current dashboard artifact, backend SHA and target for each environment. Compare this change against both release baselines. Integrate only the reviewed delta, preserving any independent People, import and enrollment changes. No schema migration, data operation or kiosk update is required.
-2. Release the compatible backend **first**. Verify the ordinary list shape is unchanged and the admin full list includes worker versions. Check the admin-only mutation in a fictional test environment. Then build the dashboard with the existing target-specific hosted build script and release that exact revision to staging.
-3. With separate test authorization, use disposable fictional workers. Leave the ten previously deactivated workers alone. Verify admin selection, keyboard cancellation, narrow-screen review, inactive exclusion, concurrent edits, partial progress, retry and audit counts. Check the single-worker controls and preserved history. Verify viewer and supervisor restrictions. Promote the same reviewed delta backend first and dashboard second only after acceptance. Do not perform a production bulk action as a smoke test.
-
-## Rollback
-
-Stop submissions, let in-flight requests settle and reconcile affected IDs against per-worker audit events. Restore the previously recorded dashboard artifact first. The additive backend can remain while old tabs refresh. If necessary, revert only the guarded mutation and admin list addition on the correct backend baseline. Recheck the previous single-worker access controls. No database restore is needed.
-
-Code rollback does not reactivate workers. For a mistaken change, review the exact audited IDs, subsequent edits and current authorization first. Restore only approved workers individually through **People → Inactive → worker → Reactivate**. Verify the activation audit and roster propagation separately. Never reactivate the entire inactive list.
+Stop submissions, allow outstanding requests to settle and reconcile the original IDs and audit entries. Preserve the version-aware APIs, signed-hours readers, protected enrollment states and import ledger even if the bulk UI is withdrawn. See the [integration notes](INTEGRATION.md) for compatibility limits. Code rollback cannot reverse a committed worker change. Restore only individually authorized workers after checking current status and later edits. Verify the resulting audit and roster propagation.
