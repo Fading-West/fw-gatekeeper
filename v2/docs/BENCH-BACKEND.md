@@ -14,7 +14,7 @@ matching site and origin pins and the test switch `synthetic-only-v2`.
 Other origins and the former staging switch are disabled (404). There
 is no connected setup in this build. These checks supplement the offline
 runner, which denies sockets. Do not reuse v1 clients or grant records.
-The ordinary kiosk envelope rejects all three reserved bench headers before `begin`.
+Ordinary handlers reject any of the three reserved bench headers before `begin`.
 A bench request rejects any Authorization header. No ordinary bearer is
 needed or accepted.
 
@@ -71,6 +71,32 @@ completion. No reset, reissue or automatic cleanup exists. Protect the
 grant table and backups as sensitive, including its private ticket salt.
 Do not restore an older grant state into an enabled deployment.
 
+## Required independent monitor
+
+The only supported simulator profile is `synthetic-monitor-v2`. Pin
+`FWG_BENCH_MONITOR_SHA256` before grant issuance. This lowercase SHA-256
+fingerprint of a separate uncompressed P-256 point is persisted on the grant.
+The [client contract](BENCH-CLIENT.md) specifies the exact additional
+`X-Bench-Monitor` signature for preflight and all five effects. Signed
+status stays device-only. The router verifies the monitor against the
+device identity and exact device signing bytes, including route, owner,
+grant, payload and ticket. It checks the pin captured before the first
+await. The transaction checks the grant and current pin, unique observation
+digest, ordering and age under 2,000 ms. No hardware observation is
+independently reconstructed by the backend.
+
+A successful reservation or step appends one `{at,digest}` to
+`observations`. Terminal evidence carries this prefix, `monitor` and
+`leaseUntil`. For unreserved grants the cutoff is grant expiry. Otherwise
+it is the earlier of the last observation stamp plus 12,000 ms and the
+absolute encounter deadline. A stop or finish always prevents continuation.
+The cutoff is an admission limit, with no promise about final commit time.
+The private operator callback `bench.monitorLost({grant,owner,monitor})`
+can stop only that reservation. The simulator registers `bench.expire({})`
+at five-second intervals. Its mutation checks the same absolute cutoffs.
+Tests exercise the registration and mutation separately. No hosted job
+or transport runs in this candidate.
+
 ## Exact signed request
 
 The route is `/kiosk/v1/bench/<operation>`. Send only canonical UTF-8 JSON
@@ -90,18 +116,6 @@ with no trailing LF.
 3. Exact origin
 4. Exact path
 5. Exact canonical body
-
-For reservation and each effect, the [offline client](BENCH-CLIENT.md)
-also supplies `X-Bench-Monitor`. The observer signature binds a distinct
-key to the device fingerprint, exact signed request digest, observation
-time and evidence digest. The key must match the pin at request entry and
-in the transaction. A valid observation is unique, monotonic, never in
-the future and under two seconds old. The first accepted proof starts
-a lease. Further effects require the existing lease and a fresh proof.
-Each accepted proof sets the cutoff to the earlier of its timestamp plus
-12 seconds and the grant deadline. Status cannot extend the lease.
-The isolated expiry job runs every five seconds in tests. Each transaction
-enforces expiry independently of that job.
 
 Only the HTTP action can translate a verified signature into a device
 fingerprint for the internal functions. Every effect transaction rechecks
@@ -193,13 +207,13 @@ sync. A failed request or lost reply can follow a committed write.
 
 ## Stop and reconciliation
 
-A bad signature, foreign identity, wrong owner, invalid envelope, spent
+A bad device signature, foreign identity, wrong owner, invalid envelope, spent
 ticket or out-of-order request cannot consume another step. Once the
 signed preflight or current owner, step and ticket are authenticated,
-a failed health assertion, binding check, time check or invalid step
+a failed monitor proof, health assertion, binding check, time check or invalid step
 payload seals the grant. The first `stop` holds `reason` and `observedAt`.
-Reasons are `monitor`, `monitor-lost`, `monitor-expired`, `health`, `binding`, `payload`, `rollback`, `expired`,
-`signed-deadline`, `skew`, `reconcile` or `operator`. A stop never appends
+Reasons are `health`, `binding`, `payload`, `rollback`, `expired`,
+`signed-deadline`, `skew`, `monitor`, `monitor-expired`, `monitor-lost`, `reconcile` or `operator`. A stop never appends
 a success or erases prior evidence. Finished grants
 remain finished. Even if an error prevents a stop from committing,
 the client must stop locally on **every** failure.
@@ -212,7 +226,7 @@ an operator can use privileged `bench.seal({grant})` to close the slot.
 The independent `bench.reconcile({grant})` query is strictly read-only and
 has no clock dependency. It returns persisted absolute times and no
 computed `expired` flag. An unsealed record alone never proves usability.
-Compare the deadline and expiry to trusted time outside the query.
+Compare the lease, deadline and expiry to trusted time outside the query.
 A backwards jump entirely between observations is undetectable here.
 
 Preserve the private journal, cache and SQLite sidecars. Stop writers,
@@ -231,7 +245,7 @@ ordinary applied, pending and purge evidence separately. Hold on any
 divergence, missing evidence or locally pending write. Never resend or
 delete evidence to resolve ambiguity.
 
-A future connected client would need safe ticket handling, an exclusive durable local
+A future client still needs safe ticket handling, an exclusive durable local
 claim and intent journal, pinned fixture bytes, validation of the complete
 cache before confirmation, no real camera, one negative encounter, no
 punch effects, and fresh uncached clock checks before and after finish.
@@ -247,7 +261,8 @@ and service state again after exit. A server finish alone is insufficient.
 
 From a clean local `v2` directory with existing dependencies and no live
 dotenv files, `python3 -I -B scripts/bench-offline.py` runs TypeScript,
-lint, domain digest tests and the full Convex suite. The Linux launcher
+lint, domain digest tests and the backend suite. Include `worker test` with
+the [synthetic client inputs](BENCH-CLIENT.md) to exercise client integration. The Linux launcher
 fails closed without libseccomp. It denies socket creation and network
 operations for itself and descendants, leaving local IPC socketpairs for
 the test runner. The child environment is allowlisted. No package manager

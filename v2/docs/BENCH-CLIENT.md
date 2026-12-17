@@ -1,7 +1,7 @@
 # Provisional synthetic client for fwg-bench-v2
 
 **Connected testing remains on hold pending independent review.** This code
-exercises the [offline backend](BENCH-BACKEND.md) in this same tree. It has no connected transport,
+exercises the [offline backend](BENCH-BACKEND.md) in this checkout. It has no connected transport,
 live credential source, physical camera, real model loader, service control
 or deployment entry point. Success is labeled `provisional-synthetic-pass`.
 
@@ -11,9 +11,7 @@ V1 can return OK with stale or initial zero queue counters and an unknown
 clock. Queue updates follow a sync loop with a 30-second sleep. Roster sync
 time does not date the counters. Clock state may come from a 30-second cache
 or an earlier boot marker. A new HTTP response cannot refresh these sources.
-See the separate monitor review at commit
-`ff0e271c1c9d13e6793c3c7c7ff0a592c5a90603`, packet
-`v1-monitor-C1lpvzsy/DESIGN.md` lines 20–23 and 133–158.
+See the [collector and failure boundaries](../offline/v1_monitor/INTEGRATION.md).
 
 The client uses synthetic callbacks in its own process. Each check requires
 a fresh challenge echo and monotonic acquisition times after the challenge,
@@ -70,8 +68,8 @@ together. An earlier client or grant is incompatible.
 
 ## Compatibility
 
-Use the handlers, grant schema, monitor and client from this same revision.
-Do not reapply the separate handoffs or reuse old claims.
+Use this client with the matching monitor and grant schema. Do not
+apply older combined patches or reuse old claims.
 The URL prefix is `/kiosk/v1` and the device signing domain is `fwg-bench-v2`.
 
 The only transport is the in-process convex-test HTTP router. Test setup

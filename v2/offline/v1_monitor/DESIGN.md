@@ -1,11 +1,9 @@
 # Kiosk 3 coexistence monitor • offline review only
 
-**Connected use remains blocked.** This design record describes the
-original prototype on the pinned base below. The integrated offline simulator
-now includes an observer signer, process supervision, a guarded client and
-lease enforcement. Its inputs are synthetic. See [the integrated protocol](../../docs/BENCH-CLIENT.md)
-for the implemented checks. The physical collector and connected operation
-remain outside this build.
+This document records the original inert supervisor prototype from
+`ff0e271`. Its source observations and missing-interface notes refer to
+that version. For the implemented offline path and remaining boundaries
+see [the integrated candidate](INTEGRATION.md). Connected use is disabled.
 
 ## Evidence from the pinned source tree
 

@@ -511,7 +511,7 @@ base URL and path. Consumer setup: `docs/activity-feed.md`.
 The isolated negative-fixture protocol uses seven exact POST routes under
 `/kiosk/v1/bench/`. Its [wire contract, gates and reconciliation rules](docs/BENCH-BACKEND.md)
 are separate from §§6.1–6.8. Bench signatures cannot authenticate ordinary requests.
-Ordinary kiosk routes refuse requests carrying either reserved bench header before
+Ordinary kiosk routes refuse requests carrying any reserved bench header before
 authentication effects. Existing bearer-only clients keep their wire format. Kiosks may
 have an internal `registrationRevision` counter, absent on older rows. Member audit rows are indexed
 by target table in creation order. Neither change adds fields to ordinary responses.
@@ -528,7 +528,11 @@ authenticated current request at a disabled switch, site or staging origin
 can only seal the grant and receives 404. Verify the stop before restoration.
 Only internal authorization can create the row. No ordinary kiosk, health, receipt, purge, attendance, supervisor,
 alert or audit write is allowed through these handlers. No public grant management,
-reset, legacy fallback or background work is part of this protocol.
+reset or legacy fallback exists. The [synthetic monitor profile](docs/BENCH-CLIENT.md)
+requires a separate P-256 signature in `X-Bench-Monitor` at reservation and
+all five steps. Terminal evidence includes the monitor fingerprint, six or
+fewer ordered observations and an absolute lease cutoff. An offline-only
+expiry job can stop abandoned grants. It cannot advance or clear them.
 
 ## 7. Face pipeline (B ↔ C ↔ D)
 
