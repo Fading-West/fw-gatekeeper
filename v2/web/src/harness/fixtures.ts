@@ -50,6 +50,7 @@ const W_ROWS: W[] = [
   ["w12", "Grace Liu", "Electrical", "E1012", true],
   ["w13", "Victor Mensah", "Drywall", "E1013", true, { needsReenroll: true }],
   ["w14", "Beth Turner", "Framing", "E1014", false, { active: false, biometricsPurgedAt: at("2026-11-20", "10:15") }],
+  ["w15", "Kai Lindqvist", "", null, false], // imported from a names-only sheet: no department yet
 ];
 const WORKERS: WorkerRow[] = W_ROWS.map(([k, name, department, employeeId, enrolled, extra]) => ({
   workerId: id<"workers">(k),
@@ -94,6 +95,7 @@ const T_ROWS: T[] = [
   ["w8", "not_yet_due", "none", null, null, null, 0],
   ["w9", "not_yet_due", "none", null, null, null, 0],
   ["w11", "on_time", "out", "05:56", ["09:10", "out"], null, 0],
+  ["w15", "on_time", "in", "06:57", ["06:57", "in"], null, 0],
 ];
 const TODAY_WORKERS: TodayWorkerRow[] = T_ROWS.map(([k, arrival, presence, firstIn, last, late, open]) => {
   const w = worker(k);
@@ -354,7 +356,7 @@ const queries: Fx = {
   today: {
     get: ({ date }) => ({
       date, timezone: TZ, computedAt: NOW - 60_000,
-      counts: { expected: 12, present: 9, late: 2, missing: 1, notYetDue: 2, clockedOut: 1, attended: 10, unscheduledIn: 1 },
+      counts: { expected: 13, present: 10, late: 2, missing: 1, notYetDue: 2, clockedOut: 1, attended: 11, unscheduledIn: 1 },
       workers: TODAY_WORKERS,
       departments: [
         { department: "Framing", scheduleName: "Day shift", scheduledStart: "07:00", scheduledEnd: "15:30", expected: 3, present: 2, late: 0, missing: 1, notYetDue: 0, status: "short" },
@@ -362,6 +364,7 @@ const queries: Fx = {
         { department: "Drywall", scheduleName: "Day shift", scheduledStart: "07:00", scheduledEnd: "15:30", expected: 2, present: 2, late: 0, missing: 0, notYetDue: 0, status: "covered" },
         { department: "Paint", scheduleName: "Paint early", scheduledStart: "06:00", scheduledEnd: "14:30", expected: 2, present: 1, late: 1, missing: 0, notYetDue: 0, status: "short" },
         { department: "Finish", scheduleName: "Finish late", scheduledStart: "10:00", scheduledEnd: "18:30", expected: 2, present: 0, late: 0, missing: 0, notYetDue: 2, status: "not_yet_due" },
+        { department: "", scheduleName: "Day shift", scheduledStart: "07:00", scheduledEnd: "15:30", expected: 1, present: 1, late: 0, missing: 0, notYetDue: 0, status: "covered" },
       ],
       attention: [
         ...(RECOMPUTE_STOPPED

@@ -202,8 +202,8 @@ mutation once; `expectedRevision` guards concurrent editors (no request-id recei
 | `workers.list` | query | A S V (`includeInactive`: A) | `{ includeInactive? }` | `WorkerRow[]` (by name) |
 | `workers.get` | query | A S V | `{ workerId, date }` | `WorkerDetail` |
 | `workers.shifts` | query | A S V | `{ workerId, from, to }` (≤31 days) | `ShiftView[]` |
-| `workers.create` | mutation | A S | `{ name, employeeId?, department }` | `{ workerId }` (`EMPLOYEE_ID_TAKEN`) |
-| `workers.update` | mutation | A (S: unchanged values only, R-AUTH-01) | `{ workerId, name?, employeeId?: string \| null, department? }` | `null` (`FORBIDDEN`) |
+| `workers.create` | mutation | A S | `{ name, employeeId?, department }` (`""` = no department) | `{ workerId }` (`EMPLOYEE_ID_TAKEN`) |
+| `workers.update` | mutation | A (S: unchanged values only, R-AUTH-01) | `{ workerId, name?, employeeId?: string \| null, department? }` (`""` clears it) | `null` (`FORBIDDEN`) |
 | `workers.importRoster` | mutation | A S (changes to existing workers and reactivation: A) | `{ rows: RosterImportRow[] }` (1..`rosterImport.batchRows` = **25**) | `RosterImportResult[]` (`INVALID_ARGUMENT` for the batch size; everything else per row) |
 | `workers.setActive` | mutation | A | `{ workerId, active }` | `null` |
 | `workers.saveTemplate` | mutation | A S | `{ workerId, modelVersion, embeddings: number[][], consentAgeMs }` | `SaveTemplateResult` |
@@ -222,8 +222,20 @@ mutation once; `expectedRevision` guards concurrent editors (no request-id recei
 `CONSENT_STALE` (`consentAgeMs` outside 0..**600000**). Server sets `consentAt = now - consentAgeMs`.
 A purged worker can be re-enrolled only after `setActive(true)`.
 
+Department is optional everywhere (`workers.department` is trimmed; `""` = none, shown as "No department"): such a
+worker follows the schedules with no department (R-SCHED-02), Today groups them as one "No department" coverage row
+listed last (R-ATT-05), and the hours CSV leaves the column blank. `""` is never offered or matched as a department name.
+
 `importRoster` (People > Import workers): the dashboard parses the sheet and previews it with
-`domain/roster.ts` (`planImport`); the server trusts none of it. Per row it matches again with the same
+`domain/roster.ts` (`planImport`); the server trusts none of it. Sheet reading (dashboard only): role tags in parentheses
+come off names before matching: trailing groups ("Ana Ruiz (SL)" → "Ana Ruiz") and an all-capitals tag with the words
+after it ("Ana Ruiz (TL) HVAC" → "Ana Ruiz"); the preview shows the original text. Name matching (dashboard and
+server, `nameKey`) ignores role tags on both sides, so a stored "Ana Ruiz (SL)" matches a sheet's "Ana Ruiz" (and the
+reverse) without being renamed, and two stored workers that clean to one name make the row a problem; rows
+with neither a name nor an employee ID (e.g. a cell holding only "(D)") are skipped quietly and counted in the
+preview; a placeholder ID ("F-", "-": a prefix and a dash with nothing after) reads as no ID; ID headings such as
+"Employee ID #", "Emp ID #", "Employee No." and "Badge #" map to the employee ID, "Station" to the department. A row
+without a department imports with the preview's optional "Department for rows without one", or none. Per row it matches again with the same
 `matchWorker` (employee ID first; else the exact case-insensitive name when exactly one worker has it; a name match
 never overrides a different stored ID, and an ID is not moved onto another worker's name), then runs exactly
 `create`'s or `update`'s checks, writes, recompute and audit (`workers.create` / `workers.update`, details also carry

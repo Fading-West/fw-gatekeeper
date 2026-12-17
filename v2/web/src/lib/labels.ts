@@ -20,6 +20,14 @@ import { formatDateTime, formatTime, formatWallTime } from "./time";
 const MAX_H = C.shift.maxShiftHours;
 const minutes = (ms: number) => Math.round(ms / 60_000);
 
+/** Workers may have no department yet (stored as ""): shown as "No department", never as a blank. */
+export const NO_DEPARTMENT = "No department";
+export const departmentText = (d: string | null | undefined) => d?.trim() || NO_DEPARTMENT;
+/** Search by department: a worker without one matches "no department". */
+export const departmentMatches = (d: string, q: string) => departmentText(d).toLowerCase().includes(q);
+/** Department choices for a datalist: known names only, never "" (no department). */
+export const departmentChoices = (ds: Array<string | null | undefined>) => [...new Set(ds.map((d) => d?.trim() ?? "").filter(Boolean))].sort();
+
 export const ROLE_TEXT: Record<Role, string> = { admin: "Admin", supervisor: "Supervisor", viewer: "Viewer" };
 export const ROLE_HELP: Record<Role, string> = {
   admin: "Everything, including accounts, kiosks and schedules",

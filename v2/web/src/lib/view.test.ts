@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { C, type ExceptionType, type ExceptionView, type Id, type TodayWorkerRow } from "../../../domain";
 import { cameraErrorText, modelErrorText } from "../areas/Enroll";
 import { errorText, signInErrorText } from "./errors";
-import { EXCEPTION_TITLE, exceptionHeadline, exceptionWhy, suggestionHelp, suggestionLabel } from "./labels";
+import { departmentChoices, departmentText, EXCEPTION_TITLE, exceptionHeadline, exceptionWhy, suggestionHelp, suggestionLabel } from "./labels";
 import { daysBetween, wallTimeToInstant } from "./time";
 import { filterWorkers, matchesFilter, workerStatus } from "./today";
 import { passwordProblem, pinProblem, rangeProblem, scheduleProblem } from "./validate";
@@ -45,6 +45,13 @@ describe("Today worker list", () => {
     expect(filterWorkers(rows, "in", "").map((r) => r.name)).toEqual(["In", "Late", "Paint Sam"]);
     expect(filterWorkers(rows, "all", "paint").map((r) => r.name)).toEqual(["Paint Sam"]);
     expect(matchesFilter(rows[4], "out")).toBe(true);
+  });
+  it("a worker without a department shows and searches as \"No department\"; \"\" is never a department choice", () => {
+    const none = [...rows, w({ name: "New Hire", department: "" })];
+    expect(filterWorkers(none, "all", "no depart").map((r) => r.name)).toEqual(["New Hire"]);
+    expect(departmentText("")).toBe("No department");
+    expect(departmentText(" Paint ")).toBe("Paint");
+    expect(departmentChoices(["Paint", "", " ", "Framing", "Paint", null])).toEqual(["Framing", "Paint"]);
   });
   it("gives one status per worker with the time that matters", () => {
     expect(workerStatus(rows[0], TZ)).toEqual({ label: "In", tone: "ok", detail: "In since 6:55 AM" });

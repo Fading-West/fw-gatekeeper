@@ -50,15 +50,17 @@ async function flush(ready: () => boolean = () => false) {
   }
 }
 
-it("names-only paste: pick a department, import in bounded batches, then point at face enrollment", async () => {
+it("names-only paste: the optional department for rows without one, import in bounded batches, then point at face enrollment", async () => {
   mocks.workers = [W("w1", "Marcus Bell", "E1001", "Framing")];
   fakeServer();
   const tree = await render();
   const names = Array.from({ length: 30 }, (_, i) => `Worker ${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`);
   await act(async () => tree.root.findByProps({ id: "import-paste" }).props.onChange({ target: { value: ["Bell, Marcus", ...names].join("\n") } }));
-  // Every new row needs a department until one is picked; Marcus is unchanged (matched by name, keeps his).
-  expect(button(tree, /Pick a department first/).props.disabled).toBe(true);
-  expect(text(tree.root)).toContain("30 with problems");
+  // No department is needed: the rows import as they are; Marcus is unchanged (matched by name, keeps his).
+  expect(button(tree, /Import 30 workers/).props.disabled).toBeFalsy();
+  expect(text(tree.root)).toContain("31 rows: 30 new, 0 to update, 1 unchanged.");
+  expect(text(tree.root)).toContain("Department for rows without one (optional)");
+  expect(tree.root.findByProps({ id: "import-department" }).props.placeholder).toBe("No department");
   await act(async () => tree.root.findByProps({ id: "import-department" }).props.onChange({ target: { value: "framing" } }));
   const go = button(tree, /Import 30 workers/);
   await act(async () => go.props.onClick());
@@ -85,9 +87,9 @@ it("xlsx upload: headings below a title, updates shown old -> new, problems and 
   await flush(() => text(tree.root).includes("Will update"));
   const out = text(tree.root);
   expect(out).toContain("messy-roster.xlsx");
-  expect(out).toMatch(/8 rows: 4 new, 2 to update, 0 unchanged, 2 with problems/);
+  expect(out).toMatch(/8 rows: 5 new, 2 to update, 0 unchanged, 1 with problems/);
   expect(out).toContain("Department: Framing → Paint");
-  expect(out).toContain("Needs a department. Pick one above for rows without a department.");
+  expect(out).not.toContain("Needs a department");
   expect(out).toContain("Will reactivate");
   expect(out).toContain("Same as row 6.");
   // Kate O'Brien has no department: the picker shows; the sheet picker lists both visible sheets.
@@ -107,6 +109,28 @@ it("xlsx upload: headings below a title, updates shown old -> new, problems and 
     [13, "Omar Haddad", "1019", "Paint", null],
   ]);
   expect(sent.some((r) => r.reactivate)).toBe(false);
+});
+
+it("no department, role tags and nameless rows: imports with none, shows the sheet's text, skips nameless rows quietly", async () => {
+  mocks.workers = [W("w1", "Marcus Bell", null, "Framing")];
+  fakeServer();
+  const tree = await render();
+  await paste(tree, ["Employee Name\tEmployee ID #", "Quentin Harlow (SL)\tF-", "Marcus Bell (AM / Assist. Super)\t", "(D)\t", "(D)\tX-", "\t-", "Lee Park\t", "Lee Park (CEO)\t", "(D)\tE77"].join("\n"));
+  const out = text(tree.root);
+  expect(out).toContain("5 rows: 2 new, 0 to update, 1 unchanged, 2 with problems.");
+  expect(out).toContain("3 rows without a name were skipped");
+  expect(out).toContain("Rows 4, 5, 6: no name and no employee ID");
+  expect(out).toContain("from: Quentin Harlow (SL)");
+  expect(out).toContain("from: Marcus Bell (AM / Assist. Super)");
+  expect(out).toContain("No name for employee ID E77.");
+  expect(out).toContain("Same as row 7. If they are two people, add employee IDs to tell them apart.");
+  // Placeholder IDs ("F-") are no ID, so they are never a duplicate-ID problem.
+  expect(out).not.toContain("Employee ID is on rows");
+  expect(out).toContain("No department");
+  await act(async () => button(tree, /Import 2 workers/).props.onClick());
+  await flush(() => text(tree.root).includes("Import finished"));
+  const sent = mocks.importRoster.mock.calls.flatMap((c) => c[0].rows as RosterImportRow[]);
+  expect(sent.map((r) => [r.key, r.name, r.employeeId, r.department])).toEqual([[2, "Quentin Harlow", null, null], [7, "Lee Park", null, null]]);
 });
 
 it("a failed batch stops with a retry that resumes where it stopped", async () => {

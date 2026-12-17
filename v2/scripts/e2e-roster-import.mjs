@@ -76,7 +76,8 @@ try {
   await page.locator('input[type="file"]').setInputFiles(XLSX);
   await page.getByText("Will update (1)").waitFor();
   const summaryA = await page.locator('p[aria-live="polite"]').innerText();
-  check("xlsx preview counts before a department is picked", summaryA.includes("8 rows: 5 new, 1 to update, 0 unchanged, 2 with problems"), summaryA);
+  // Kate O'Brien has no department: a new row, not a problem (department is optional); the copy of Rosa is the only problem.
+  check("xlsx preview counts before the optional department is picked", summaryA.includes("8 rows: 6 new, 1 to update, 0 unchanged, 1 with problems"), summaryA);
   await page.locator("#import-department").fill("Yard");
   await page.getByRole("button", { name: "Import 7 workers" }).waitFor();
   await snap(page, "a2-xlsx-preview");

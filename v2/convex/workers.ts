@@ -302,7 +302,8 @@ const existing = (doc: Doc<"workers">): Existing => ({ workerId: doc._id, name: 
 
 /**
  * Matching against the live table (domain/roster.ts matchWorker): IDs by index; names from one scan of the workers
- * table, made only when a row needs it and kept current with this batch's own writes.
+ * table, made only when a row needs it and kept current with this batch's own writes. Names compare by nameKey (case,
+ * spacing and role tags ignored on both sides), so a stored "Quentin Harlow (SL)" matches a sheet's "Quentin Harlow".
  */
 function serverLookup(ctx: MutationCtx) {
   let all: Map<Id<"workers">, Existing> | null = null;

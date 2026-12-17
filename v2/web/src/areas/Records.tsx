@@ -136,7 +136,7 @@ function ScanTable({ rows }: { rows: PunchRow[] }) {
               <td className={cx("px-3 py-2 align-top font-semibold whitespace-nowrap", p.voided && "line-through")}>{formatTime(p.occurredAt, tz)}</td>
               <td className="px-3 py-2 align-top">
                 <span className="font-medium">{p.workerName}</span>
-                <span className="block text-xs text-muted">{p.department}</span>
+                {p.department && <span className="block text-xs text-muted">{p.department}</span>}
                 <span className="block text-xs text-muted md:hidden">{howText(p)}</span>
                 <Markers p={p} className="mt-1 sm:hidden" />
               </td>
