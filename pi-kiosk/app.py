@@ -67,6 +67,8 @@ _status = {
 
 _health_lock = threading.Lock()
 _health = {
+    "camera_generation": 0,
+    "detection_generation": None,
     "last_camera_frame": None,
     "last_detection": None,
     "last_model_inference": None,

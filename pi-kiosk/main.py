@@ -439,7 +439,7 @@ def _run(args):
                 # Use dlib for face DETECTION (finding where the face is)
                 small_rgb = cv2.resize(rgb_frame, (0, 0), fx=0.5, fy=0.5)
                 locs = fr.face_locations(small_rgb, model="hog")
-                web_app.update_health(last_detection=time.monotonic())
+                web_app.update_health(last_detection=time.monotonic(), detection_generation=generation)
                 if detection_faulted:
                     with detect_lock:
                         # Same barrier as publication: a frame from a retired
@@ -704,6 +704,8 @@ def _run(args):
                 camera_invalidated_at[0] = time.monotonic()
                 with detect_lock:
                     camera_generation[0] += 1
+                    # Publish discontinuity before attempting recovery, even on a fast reopen.
+                    web_app.update_health(camera_generation=camera_generation[0])
                     pending_frame[0] = None
                     current_result[0] = None
                 pending_clock[0] = None

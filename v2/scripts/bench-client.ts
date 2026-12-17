@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 
+import type { Monitor } from "./bench-monitor";
 import type { Id } from "../convex/_generated/dataModel";
 import type { T } from "../convex/test.helpers";
 import type { signer } from "../convex/bench.helpers";
@@ -57,7 +58,7 @@ export type Sample = {
   healthy: boolean; watchdog: boolean; resources: boolean; v2Off: boolean; settingsOff: boolean;
 };
 export type LocalRun = {
-  t: T; signer: Awaited<ReturnType<typeof signer>>; root: string;
+  monitor: Monitor; t: T; signer: Awaited<ReturnType<typeof signer>>; root: string;
   pins: { [K in keyof typeof fixed]: string } & { device: string; grant: Id<"benchGrants"> };
   issuedAt: number;
   // Separate test operator, never a device credential. Query after quiescence.
@@ -70,7 +71,7 @@ function checkRoot(r: LocalRun) {
   requireSafe(process.env.VITEST === "true" && process.env.FWG_OFFLINE_TEST === "seccomp-v2" &&
     realpathSync(r.root) === r.root && dir.isDirectory() && !(dir.mode & 0o077) && dir.uid === process.getuid!());
   time(r.issuedAt);
-  requireSafe(hex(r.signer.device));
+  requireSafe(hex(r.signer.device) && hex(r.monitor.fingerprint) && r.monitor.fingerprint !== r.signer.device);
   equal(r.pins, { ...fixed, device: r.signer.device });
   return join(r.root, fixed.grant);
 }
@@ -147,7 +148,7 @@ class Watch {
   }
   check() {
     try {
-      requireSafe(!this.failed && this.r.ntp === this.signingSource);
+      requireSafe(!this.failed && !this.r.monitor.failed && this.r.ntp === this.signingSource);
       const challenge = randomBytes(16).toString("hex");
       const after = performance.now();
       signingClock(this.r);
@@ -211,6 +212,12 @@ async function wire(r: LocalRun, owner: string, op: string, payload: Json, at: n
   const signing = watch?.remaining(3000);
   const headers = await bounded(r.signer.sign(path, body, fixed.origin), signing);
   requireSafe(sha(Buffer.from(headers["x-bench-key"], "base64")) === r.pins.device);
+  if (op !== "status") {
+    requireSafe(watch);
+    const proof = await bounded(r.monitor.attest(r.pins, owner, op, body), watch.remaining(1200));
+    mark(join(r.root, fixed.grant), op + ".proof", { at: proof.at, digest: proof.digest });
+    Object.assign(headers, { "x-bench-monitor": proof.header });
+  }
   const budget = watch?.remaining(3000);
   if (!watch) signingClock(r);
   requireSafe(Date.now() >= at && Date.now() - at <= 5000);
@@ -348,6 +355,8 @@ class Session {
 // worker without waiting for another frame or protocol callback.
 async function supervise(r: LocalRun, path: string, owner: string, watch: Watch) {
   watch.check();
+  await bounded(r.monitor.attest(r.pins, owner, "baseline"), watch.remaining(1200));
+  watch.check();
   const spec = readFileSync("spec/constants.json");
   requireSafe(sha(spec) === specSha);
   equal(C, JSON.parse(spec.toString()));
@@ -407,6 +416,8 @@ async function supervise(r: LocalRun, path: string, owner: string, watch: Watch)
     mark(path, "worker", frames);
     await s.effect("finish", { attemptKey: attempt.key });
     watch.check();
+    await bounded(r.monitor.attest(r.pins, owner, "after_finish"), watch.remaining(1200));
+    watch.check();
     mark(path, "finished");
   } finally {
     clearInterval(timer);
@@ -457,9 +468,9 @@ export type Outcome = "provisional-synthetic-pass" | "blocked" | "claimed" | "ho
   "hold-committed-pending" | "hold-divergent" | "hold-unresolved";
 
 const protocol = "fwg-bench-v2";
-const reasons = ["health", "binding", "payload", "rollback", "expired", "signed-deadline", "skew", "reconcile", "operator"];
+const reasons = ["monitor", "monitor-expired", "health", "binding", "payload", "rollback", "expired", "signed-deadline", "skew", "reconcile", "operator"];
 function claimFor(r: LocalRun, owner: string) {
-  return { owner, protocol, issuedAt: r.issuedAt, binding: sha(canonicalJson(r.pins)) };
+  return { owner, protocol, monitor: r.monitor.fingerprint, issuedAt: r.issuedAt, binding: sha(canonicalJson(r.pins)) };
 }
 
 function classify(path: string, owner: string, state: Json, healthy: boolean, issuedAt: number): Outcome {
@@ -493,13 +504,16 @@ function classify(path: string, owner: string, state: Json, healthy: boolean, is
   // Compare the signed-intent prefix with terminal evidence. A lost preflight
   // can leave a reserved owner with zero steps. A stop never counts as a step.
   const ops = ["preflight", ...sequence];
-  const signedCommits: number[] = [];
   let lastSignedAt: number | null = null;
   let lastMono = -Infinity;
   let lastObserved = issuedAt;
   let acks = 0;
   let intents = 0;
   let confirmation = 0;
+  const observations: { at: number; digest: string }[] = [];
+  const signedCommits: number[] = [];
+  let leaseUntil = expiresAt;
+  const monitor = object(read(path, "claim")).monitor;
   const accepted = reserved ? count + 1 : 0;
   for (const [i, op] of ops.entries()) {
     const hasAck = existsSync(join(path, op + ".ack"));
@@ -523,8 +537,15 @@ function classify(path: string, owner: string, state: Json, healthy: boolean, is
     time(observedAt);
     requireSafe(at >= lastObserved && observedAt >= at && observedAt - at <= 5000 &&
       observedAt < Number(deadline) && observedAt <= now);
+    const proof = object(read(path, op + ".proof"));
+    time(proof.at);
+    requireSafe(hex(proof.digest) && observedAt < leaseUntil && proof.at <= observedAt &&
+      observedAt - proof.at < 2000 && proof.at >= (observations.at(-1)?.at ?? 0) &&
+      !observations.some(p => p.digest === proof.digest));
+    observations.push({ at: proof.at, digest: proof.digest });
+    leaseUntil = Math.min(Number(deadline), proof.at + 12000);
+    if (i) signedCommits.push(at);
     lastObserved = observedAt;
-    if (i > 0) signedCommits.push(at);
     lastSignedAt = at;
     if (op === "confirm_cache") confirmation = at;
     if (op === "rejection") {
@@ -544,8 +565,8 @@ function classify(path: string, owner: string, state: Json, healthy: boolean, is
       lastMono - first.mono < Math.min(60000, Number(deadline) - first.at));
   }
   requireSafe(acks <= accepted && accepted <= intents && intents <= acks + 1);
-  equal(state, { grant: fixed.grant, kioskId: fixed.kioskId, owner: reserved ? owner : null,
-    manifestSha: fixed.manifestSha, sequence: 53, commits, signedCommits, receipt, acknowledged: count >= 3,
+  equal(state, { monitor, observations, leaseUntil, signedCommits, grant: fixed.grant, kioskId: fixed.kioskId, owner: reserved ? owner : null,
+    manifestSha: fixed.manifestSha, sequence: 53, commits, receipt, acknowledged: count >= 3,
     ...event, finished, issuedAt, reservedAt, lastSignedAt, stop, expiresAt, deadline, snapshotMatchesNow: true,
     ordinaryUnchanged: true, appliedBefore: 7, appliedNow: 7, purgeBefore: 12, purgeNow: 12, pendingNow: false });
   const pendingAttempt = cacheEvidence(path, count, Math.max(0, acks - 1), event);
@@ -596,7 +617,14 @@ async function reconcile(r: LocalRun, path: string, watch?: Watch): Promise<Outc
       if (signed) equal(signed, state);
       let healthy = false;
       if (signed && watch && !existsSync(join(path, "seal.intent"))) {
-        try { watch.check(); healthy = true; } catch { /* hold */ }
+        try {
+          watch.check();
+          if (state.finished === true && existsSync(join(path, "finished"))) {
+            await bounded(r.monitor.attest(r.pins, owner, "restored"), watch.remaining(1200));
+            watch.check();
+            healthy = true;
+          }
+        } catch { /* hold */ }
       }
       outcome = classify(path, owner, state, healthy, r.issuedAt);
       if (outcome === "provisional-synthetic-pass") {

@@ -98,13 +98,14 @@ async function inspect(ctx: QueryCtx, p: Pins) {
 export const authorize = internalMutation({
   args: { pins }, returns: v.union(v.null(), v.id("benchGrants")),
   handler: async (ctx, { pins: p }) => {
-    if (!bound(p) || await onlyGrant(ctx)) return null;
+    const monitor = process.env.FWG_BENCH_MONITOR_SHA256;
+    if (!hex(monitor) || monitor === p.device || !bound(p) || await onlyGrant(ctx)) return null;
     const checked = await inspect(ctx, p);
     if (!checked) return null;
     const { baseline, applied, purge } = checked;
     const issuedAt = Date.now();
     return ctx.db.insert("benchGrants", {
-      slot: "kiosk3", ...p, baseline, applied, purge, issuedAt, expiresAt: issuedAt + 300_000,
+      slot: "kiosk3", ...p, monitor, observations: [], baseline, applied, purge, issuedAt, expiresAt: issuedAt + 300_000,
       ticketSalt: crypto.randomUUID(), owner: null, reservedAt: null, lastSignedAt: null, stop: null,
       deadline: null, commits: [], signedCommits: [], receipt: null, attempt: null,
     });
@@ -113,7 +114,25 @@ export const authorize = internalMutation({
 
 // A closed HTTP gate can only restrict the transaction. Never trust an open
 // observation in place of rechecking the binding inside the mutation.
-const request = { gateClosed: v.boolean(), origin: v.string(), device: v.string(), raw: v.string() };
+const proof = v.object({ monitor: v.string(), at: v.number(), digest: v.string() });
+const request = { gateClosed: v.boolean(), origin: v.string(), device: v.string(), raw: v.string(),
+  proof: v.union(v.null(), proof) };
+
+function currentEvidence(g: Grant, p: Infer<typeof proof> | null, now: number) {
+  const last = g.observations.at(-1);
+  if (!p || p.monitor !== g.monitor || g.monitor !== process.env.FWG_BENCH_MONITOR_SHA256 ||
+      p.monitor === g.device || !Number.isSafeInteger(p.at) || p.at > now || now - p.at >= 2000 ||
+      g.observations.length !== (g.owner === null ? 0 : g.commits.length + 1) ||
+      (last && p.at < last.at) || !hex(p.digest) || g.observations.some(x => x.digest === p.digest)) return null;
+  return [...g.observations, { at: p.at, digest: p.digest }];
+}
+
+// Bound silent abandonment separately from freshness of each new proof.
+function leaseUntil(g: Grant) {
+  const last = g.observations.at(-1);
+  return last ? Math.min(last.at + 12000, g.deadline ?? g.expiresAt) : g.expiresAt;
+}
+
 // Bind continuation to the previous response. No status or recovery query
 // exposes a continuation. A lost reply blocks both replay and the next step.
 const ticket = (g: Grant, owner: string, ordinal: number) =>
@@ -140,9 +159,29 @@ async function stop(ctx: MutationCtx, g: Grant, reason: string, observedAt: numb
   return null;
 }
 
-function clockFault(g: Grant, now: number, at: number) {
+function windowFault(g: Grant, now: number) {
   if (now < (g.commits[g.commits.length - 1] ?? g.reservedAt ?? g.issuedAt)) return "rollback";
   if (now >= g.expiresAt || (g.deadline !== null && now >= g.deadline)) return "expired";
+  if (now >= leaseUntil(g)) return "monitor-expired";
+  return null;
+}
+
+// This janitor is not the enforcement boundary. Admission checks the lease
+// transactionally even when background work is late or the host has died.
+export const expire = internalMutation({
+  args: {}, returns: v.null(),
+  handler: async ctx => {
+    const g = await onlyGrant(ctx);
+    if (!g || !syntheticRuntime(g.origin) || g.stop || g.commits.length === effects.length) return null;
+    const now = Date.now();
+    const reason = windowFault(g, now);
+    return reason ? stop(ctx, g, reason, now) : null;
+  },
+});
+
+function clockFault(g: Grant, now: number, at: number) {
+  const fault = windowFault(g, now);
+  if (fault) return fault;
   if (g.lastSignedAt !== null && at < g.lastSignedAt) return "rollback";
   if (Math.abs(now - at) > 5000) return "skew";
   if (at >= Math.min(g.expiresAt, g.deadline ?? g.expiresAt)) return "signed-deadline";
@@ -152,6 +191,8 @@ function clockFault(g: Grant, now: number, at: number) {
 const nullableString = v.union(v.null(), v.string());
 const nullableNumber = v.union(v.null(), v.number());
 const evidence = v.object({
+  monitor: v.string(), observations: v.array(v.object({ at: v.number(), digest: v.string() })),
+  leaseUntil: v.number(),
   grant: v.id("benchGrants"), kioskId: v.id("kiosks"), owner: nullableString, manifestSha: v.string(),
   sequence: v.number(), commits: v.array(v.number()), signedCommits: v.array(v.number()),
   receipt: nullableString, acknowledged: v.boolean(),
@@ -166,6 +207,7 @@ const evidence = v.object({
 async function status(ctx: QueryCtx, g: Grant) {
   const { k, counter, baseline } = await ordinary(ctx, g);
   return {
+    monitor: g.monitor, observations: g.observations, leaseUntil: leaseUntil(g),
     grant: g._id, kioskId: g.kioskId, owner: g.owner, manifestSha: g.manifestSha, sequence: fixture.sequence,
     commits: g.commits, signedCommits: g.signedCommits, receipt: g.receipt, acknowledged: g.commits.length >= 3,
     attemptKey: g.attempt?.key ?? null, finished: g.commits.length === effects.length,
@@ -223,8 +265,10 @@ export const observe = internalMutation({
     if (fault) return stop(ctx, g, fault, now);
     if (!bound(g) || (await inspect(ctx, g))?.baseline !== g.baseline) return stop(ctx, g, "binding", now);
     if (!exact(payload, { ntp: true, v1: true })) return stop(ctx, g, "health", now);
+    const observations = currentEvidence(g, a.proof, now);
+    if (!observations) return stop(ctx, g, "monitor", now);
     const deadline = Math.min(g.expiresAt, now + 60_000);
-    await ctx.db.patch(g._id, { owner, reservedAt: now, deadline, lastSignedAt: at });
+    await ctx.db.patch(g._id, { observations, owner, reservedAt: now, deadline, lastSignedAt: at });
     return {
       grant: g._id, kioskId: g.kioskId, owner, device: g.device, reservedAt: now, deadline,
       ticket: ticket(g, owner, 0), expiresAt: g.expiresAt,
@@ -269,6 +313,8 @@ export const advance = internalMutation({
     const checked = bound(g) && await inspect(ctx, g);
     if (!checked || checked.baseline !== g.baseline) return stop(ctx, g, "binding", now);
     if (ntp !== true || v1 !== true) return stop(ctx, g, "health", now);
+    const observations = currentEvidence(g, a.proof, now);
+    if (!observations) return stop(ctx, g, "monitor", now);
     let { receipt, attempt } = g;
     let reply: Infer<typeof result> = {};
     switch (a.op) {
@@ -308,7 +354,7 @@ export const advance = internalMutation({
     // Sole successful effect, including on open. OCC revalidates the grant and every read
     // above if a concurrent request changes any binding or ordinary receipt.
     await ctx.db.patch(g._id, {
-      lastSignedAt: at, receipt, attempt, commits: [...g.commits, now], signedCommits: [...g.signedCommits, at],
+      observations, lastSignedAt: at, receipt, attempt, commits: [...g.commits, now], signedCommits: [...g.signedCommits, at],
     });
     const nextTicket = a.op === "finish" ? null : ticket(g, owner, g.commits.length + 1);
     return { observedAt: now, deadline: g.deadline, grant: g._id, owner, step: a.op, result: reply, nextTicket };

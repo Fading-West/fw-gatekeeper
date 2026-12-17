@@ -28,7 +28,7 @@ type Envelope = { tokenHash: string; clockMs: number; body: any }; // eslint-dis
 async function envelope(req: Request): Promise<Envelope | Response> {
   // A misrouted signed bench request may never reach ordinary begin(), even
   // if an intermediary also attached a valid kiosk bearer.
-  if (req.headers.has("x-bench-key") || req.headers.has("x-bench-signature")) {
+  if (req.headers.has("x-bench-monitor") || req.headers.has("x-bench-key") || req.headers.has("x-bench-signature")) {
     return error(401, "UNAUTHORIZED", "Kiosk not authorized.");
   }
   const m = /^Bearer (\S+)$/.exec(req.headers.get("Authorization") ?? "");
@@ -68,6 +68,29 @@ route("/supervisors", internal.kioskApi.supervisors);
 route("/punches", internal.kioskApi.punches);
 route("/attempts", internal.kioskApi.attempts);
 
+// An independent P-256 key signs the device fingerprint, exact request
+// digest and fresh observer record. A failed check is passed as null so the
+// mutation can seal only an authenticated, current grant/owner/step.
+async function monitorProof(header: string | null, device: string, message: Uint8Array) {
+  if (!header || header.length > 320) return null;
+  try {
+    const parts = header.split(".");
+    const [key, stamp, digest, signature] = parts;
+    if (parts.length !== 4 || !/^[1-9][0-9]{12}$/.test(stamp) || !/^[a-f0-9]{64}$/.test(digest)) return null;
+    const point = base64ToBytes(key);
+    const sig = base64ToBytes(signature);
+    if (point.length !== 65 || point[0] !== 4 || sig.length !== 64) return null;
+    const monitor = sha256BytesHexSync(point);
+    if (monitor === device) return null;
+    const publicKey = await crypto.subtle.importKey("raw", point as BufferSource,
+      { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    const text = ["fwg-v1-observer-v1", device, sha256BytesHexSync(message), stamp, digest].join("\n");
+    if (await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey,
+        sig as BufferSource, new TextEncoder().encode(text))) return { monitor, at: Number(stamp), digest };
+  } catch { /* Invalid or unsupported proof. */ }
+  return null;
+}
+
 // Separate device proof. Never accept an ordinary bearer or call envelope/begin.
 // Verify the exact bytes, target origin and route before any mutation. The
 // transaction independently checks the verified key against the pinned grant.
@@ -101,7 +124,8 @@ for (const op of operations) {
         const message = new TextEncoder().encode(`fwg-bench-v2\nPOST\n${url.origin}\n${path}\n${raw}`);
         if (!(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey,
           sig as BufferSource, message))) return denied();
-        const signed = { gateClosed, origin: url.origin, device, raw };
+        const proof = op === "status" ? null : await monitorProof(req.headers.get("x-bench-monitor"), device, message);
+        const signed = { gateClosed, origin: url.origin, device, raw, proof };
         const reply = op === "preflight" || op === "status"
           ? await ctx.runMutation(internal.bench.observe, { ...signed, op })
           : await ctx.runMutation(internal.bench.advance, { ...signed, op });

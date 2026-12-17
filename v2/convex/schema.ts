@@ -294,6 +294,8 @@ export default defineSchema({
   // One immutable authorization for the isolated negative fixture. No ordinary receipt fields.
   benchGrants: defineTable({
     slot: v.literal("kiosk3"),
+    monitor: v.string(),
+    observations: v.array(v.object({ at: v.number(), digest: v.string() })),
     origin: v.string(),
     device: v.string(), // fingerprint of independently enrolled signing key
     kioskId: v.id("kiosks"),
