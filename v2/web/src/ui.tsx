@@ -274,7 +274,7 @@ export function useRun() {
 }
 
 /** Modal built on <dialog>: focus trap, Esc to close, and focus return come from the browser. */
-export function Dialog({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+export function Dialog({ open, onClose, title, children, busy }: { open: boolean; onClose: () => void; title: string; children: ReactNode; busy?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   useEffect(() => {
@@ -288,7 +288,11 @@ export function Dialog({ open, onClose, title, children }: { open: boolean; onCl
       ref={ref}
       aria-labelledby={titleId}
       onClose={onClose}
-      onCancel={onClose}
+      onCancel={event => {
+        // The controlled handler may return to results instead of dismissing.
+        event.preventDefault();
+        if (!busy) onClose();
+      }}
       className="m-auto w-[min(32rem,calc(100vw-2rem))] rounded-xl border border-line bg-surface p-0 text-ink shadow-xl backdrop:bg-ink/40"
     >
       {open && (

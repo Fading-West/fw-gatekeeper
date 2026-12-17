@@ -288,6 +288,8 @@ export interface CloseoutListRow {
 // ---------------------------------------------------------------- people
 
 export interface WorkerRow {
+  /** Only on the admin list including inactive workers. Required for reviewed deactivation. */
+  rosterSequence?: number;
   workerId: Id<"workers">;
   name: string;
   employeeId: string | null;

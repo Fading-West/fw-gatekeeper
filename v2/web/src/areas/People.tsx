@@ -1,4 +1,5 @@
 // /people (workers) and /people?tab=schedules.
+import { departmentLabel } from "../../../domain/workerFields";
 import { useMutation, useQuery } from "convex/react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { PendingEnrollmentView, WorkerRow } from "../../../domain";
@@ -7,7 +8,9 @@ import { Link, navigate, setQuery, useLocation } from "../lib/router";
 import { useNow, useSession } from "../lib/session";
 import { formatDateTime } from "../lib/time";
 import { Boundary, Button, Confirm, cx, Dialog, Empty, List, Loading, Notice, PageHeader, Pill, Section, TextInput, type Tone, useRun } from "../ui";
+import { BulkDeactivate } from "./BulkDeactivate";
 import { Schedules } from "./Schedules";
+import { matchesWorker } from "./workerFilter";
 
 export function faceStatus(w: Pick<WorkerRow, "active" | "enrolled" | "needsReenroll" | "biometricsPurgedAt">): { text: string; tone: Tone } {
   if (!w.active) return { text: "Inactive", tone: "info" };
@@ -50,7 +53,7 @@ export default function People() {
 type Show = "all" | "needs_face" | "inactive";
 
 function Workers() {
-  const { canEdit, isAdmin } = useSession();
+  const { canEdit, isAdmin, me } = useSession();
   const { query } = useLocation();
   const enrollmentEnabled = import.meta.env.FWG_FACE_MODELS === "ready";
   const filter = query.get("show");
@@ -58,12 +61,7 @@ function Workers() {
   const [search, setSearch] = useState("");
   const [adding, setAdding] = useState(false);
   const rows = useQuery(api.workers.list, { includeInactive: isAdmin && show === "inactive" ? true : undefined });
-  const q = search.trim().toLowerCase();
-  const visible = (rows ?? []).filter((w) => {
-    if (show === "needs_face" && !(w.active && (!w.enrolled || w.needsReenroll))) return false;
-    if (show === "inactive" && w.active) return false;
-    return !q || w.name.toLowerCase().includes(q) || w.department.toLowerCase().includes(q) || (w.employeeId ?? "").toLowerCase().includes(q);
-  });
+  const visible = (rows ?? []).filter(w => matchesWorker(w, search, show));
   const needFace = (rows ?? []).filter((w) => w.active && (!w.enrolled || w.needsReenroll)).length;
   const chips: [Show, string][] = [["all", "Everyone"]];
   if (enrollmentEnabled) chips.push(["needs_face", `Needs a face (${rows ? needFace : "…"})`]);
@@ -76,8 +74,8 @@ function Workers() {
           <PendingEnrollments />
         </Boundary>
       )}
-      <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-        <div role="group" aria-label="Show" className="flex gap-1.5">
+      <div className="mb-3 flex flex-col gap-2 xl:flex-row xl:items-center">
+        <div role="group" aria-label="Show" className="flex flex-wrap gap-1.5">
           {chips.map(([id, label]) => (
             <button
               key={id}
@@ -90,8 +88,8 @@ function Workers() {
             </button>
           ))}
         </div>
-        <div className="flex gap-2 sm:ml-auto">
-          <label className="flex-1 sm:w-56">
+        <div className="flex flex-wrap gap-2 xl:ml-auto">
+          <label className="min-w-40 flex-1 sm:w-56">
             <span className="sr-only">Search workers</span>
             <input
               type="search"
@@ -101,6 +99,9 @@ function Workers() {
               className="min-h-10 w-full rounded-md border border-line bg-surface px-3 text-sm"
             />
           </label>
+          {isAdmin && show !== "inactive" && (
+            <BulkDeactivate key={me?.memberId} search={search} needsFace={show === "needs_face"} />
+          )}
           {canEdit && (
             <Button variant="primary" onClick={() => setAdding(true)}>
               Add worker
@@ -123,9 +124,9 @@ function Workers() {
                 <Link href={`/people/${w.workerId}`} className="flex items-center gap-3 px-4 py-2.5 no-underline hover:bg-paper">
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[15px] font-medium">{w.name}</p>
-                    <p className="truncate text-[13px] text-muted">
-                      {w.department}
-                      {w.employeeId && `, ID ${w.employeeId}`}
+                    <p className="break-words text-[13px] text-muted">
+                      {departmentLabel(w.department)}
+                      {w.employeeId ? `, ID ${w.employeeId}` : `, worker ${w.workerId}`}
                     </p>
                   </div>
                   {f.tone !== "ok" && <Pill tone={f.tone}>{f.text}</Pill>}

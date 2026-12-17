@@ -74,6 +74,7 @@ const MATRIX: Array<[string, Role[], (as: Caller, c: Ctx) => Promise<unknown>]> 
   ["workers.create", AS, (as) => as.mutation(api.workers.create, { name: "Nia", department: "Paint" })],
   ["workers.update", A, (as, c) => as.mutation(api.workers.update, { workerId: c.workerId, name: "Renamed" })], // S: unchanged values only, below
   ["workers.setActive", A, (as, c) => as.mutation(api.workers.setActive, { workerId: c.workerId, active: false })],
+  ["workers.deactivateReviewed", A, (as, c) => as.mutation(api.workers.deactivateReviewed, { workerId: c.workerId, expectedRosterSequence: 1 })],
   ["workers.saveTemplate", AS, (as, c) => as.mutation(api.workers.saveTemplate, {
     workerId: c.workerId, modelVersion: "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512", embeddings: [unit(1), unit(1, 0.1), unit(1, 0.05)], consentAgeMs: 1000,
   })],

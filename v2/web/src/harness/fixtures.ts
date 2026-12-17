@@ -376,7 +376,9 @@ const queries: Fx = {
     },
   },
   workers: {
-    list: ({ includeInactive }) => WORKERS.filter((w) => includeInactive || w.active),
+    list: ({ includeInactive }) => includeInactive
+      ? WORKERS.map((w, i) => ({ ...w, rosterSequence: i + 1 }))
+      : WORKERS.filter(w => w.active),
     get: ({ workerId }): WorkerDetail => {
       const w = worker(workerId) ?? WORKERS[0];
       const s = scheduleFor(w.department);
@@ -430,6 +432,12 @@ const mutations: Fx = {
   kiosks: { issueCredential: ({ kioskId }) => ({ kioskId, token: `${C.kioskProtocol.credentialPrefix}q7Vd2mXkP0aZ3nL8sR5tW1yB4cE6gH9jK2mN5pQ8rS0`, issuedAt: NOW }) },
   workers: {
     create: () => ({ workerId: id("w9") }),
+    deactivateReviewed: ({ workerId, expectedRosterSequence }) => {
+      const i = WORKERS.findIndex(w => w.workerId === workerId);
+      if (i < 0) return "missing";
+      if (!WORKERS[i].active) return "inactive";
+      return expectedRosterSequence === i + 1 ? "deactivated" : "changed";
+    },
     saveTemplate: ({ workerId }) => ({ workerId, templateUpdatedAt: NOW, keptIndexes: [0, 1, 2] }),
     purgeBiometrics: () => ({ purgedAt: NOW }),
   },

@@ -8,7 +8,7 @@ import type { ShiftInterval } from "../domain/types";
 import { consistencyGate, meanTemplate } from "../face/web/math";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { activeSchedules, recomputeWorker } from "./engine";
+import { activeSchedules, recomputeWorker, startWorkerLater } from "./engine";
 import { A, ALL, AS, audit, bumpRoster, fail, getSettings, memberActor, normalizeEmployeeId, requireDate, requireMember, requireText } from "./lib";
 
 export function workerRow(w: Doc<"workers">): WorkerRow {
@@ -42,8 +42,9 @@ export async function assertEmployeeIdFree(ctx: QueryCtx, employeeId: string | n
 export async function recomputeWorkerForward(ctx: MutationCtx, workerId: Id<"workers">) {
   const now = Date.now();
   const today = factoryDateOf(now, (await getSettings(ctx)).timezone);
-  const later = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).gt("factoryDate", today)).take(100);
-  await recomputeWorker(ctx, workerId, [today, ...later.map((s) => s.factoryDate)], now);
+  const later = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).gt("factoryDate", today)).first();
+  await recomputeWorker(ctx, workerId, [today], now);
+  if (later) await startWorkerLater(ctx, workerId, today);
 }
 
 export async function insertWorker(ctx: MutationCtx, a: { name: string; employeeId?: string | null; department: string }, joinedAt = Date.now()) {
@@ -104,7 +105,8 @@ export const list = query({
     const rows = includeInactive && m.role === "admin"
       ? await ctx.db.query("workers").collect()
       : await ctx.db.query("workers").withIndex("by_active", (q) => q.eq("active", true)).collect();
-    return rows.map(workerRow).sort((a, b) => a.name.localeCompare(b.name));
+    return rows.map(w => includeInactive ? { ...workerRow(w), rosterSequence: w.rosterSequence } : workerRow(w))
+      .sort((a, b) => a.name.localeCompare(b.name));
   },
 });
 
@@ -174,16 +176,35 @@ export const update = mutation({
   },
 });
 
+async function changeActive(ctx: MutationCtx, actor: Doc<"members">, w: Doc<"workers">, active: boolean) {
+  if (w.active === active) return;
+  await ctx.db.patch(w._id, { active, deactivatedAt: active ? null : Date.now(), rosterSequence: await bumpRoster(ctx) });
+  await recomputeWorkerForward(ctx, w._id);
+  await audit(ctx, { actor: memberActor(actor), action: active ? "workers.activate" : "workers.deactivate", targetTable: "workers", targetId: w._id });
+}
+
 export const setActive = mutation({
   args: { workerId: v.id("workers"), active: v.boolean() },
   handler: async (ctx, { workerId, active }): Promise<null> => {
     const actor = await requireMember(ctx, A);
-    const w = await getWorker(ctx, workerId);
-    if (w.active === active) return null;
-    await ctx.db.patch(w._id, { active, deactivatedAt: active ? null : Date.now(), rosterSequence: await bumpRoster(ctx) });
-    await recomputeWorkerForward(ctx, w._id);
-    await audit(ctx, { actor: memberActor(actor), action: active ? "workers.activate" : "workers.deactivate", targetTable: "workers", targetId: w._id });
+    await changeActive(ctx, actor, await getWorker(ctx, workerId), active);
     return null;
+  },
+});
+
+// One transaction per reviewed worker keeps forward recomputation bounded.
+// A stale retry must never undo a later reactivation, even if the name is unchanged.
+export const deactivateReviewed = mutation({
+  args: { workerId: v.id("workers"), expectedRosterSequence: v.number() },
+  returns: v.union(v.literal("deactivated"), v.literal("inactive"), v.literal("changed"), v.literal("missing")),
+  handler: async (ctx, { workerId, expectedRosterSequence }) => {
+    const actor = await requireMember(ctx, A);
+    const w = await ctx.db.get(workerId);
+    if (!w) return "missing" as const;
+    if (!w.active) return "inactive" as const;
+    if (w.rosterSequence !== expectedRosterSequence) return "changed" as const;
+    await changeActive(ctx, actor, w, false);
+    return "deactivated" as const;
   },
 });
 

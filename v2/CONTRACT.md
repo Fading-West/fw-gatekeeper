@@ -188,6 +188,7 @@ mutation once; `expectedRevision` guards concurrent editors (no request-id recei
 | `workers.setActive` | mutation | A | `{ workerId, active }` | `null` |
 | `workers.saveTemplate` | mutation | A S | `{ workerId, modelVersion, embeddings: number[][], consentAgeMs }` | `SaveTemplateResult` |
 | `workers.purgeBiometrics` | mutation | A | `{ workerId, reason }` | `{ purgedAt }` |
+| `workers.deactivateReviewed` | mutation | A | `{ workerId, expectedRosterSequence }` | `deactivated`, `inactive`, `changed` or `missing` |
 | `kioskEnrollments.list` | query | A S | `{}` | `PendingEnrollmentView[]` (pending only, oldest first) |
 | `kioskEnrollments.approve` | mutation | A S, not the PIN's owner | `{ pendingId }` | `{ workerId }` (`FORBIDDEN`; `INVALID_ARGUMENT` when decided or expired) |
 | `kioskEnrollments.reject` | mutation | A S | `{ pendingId }` | `null` (`INVALID_ARGUMENT` when decided) |
@@ -195,6 +196,15 @@ mutation once; `expectedRevision` guards concurrent editors (no request-id recei
 | `schedules.create` | mutation | A | `{ name, days, start, end, department?: string \| null }` | `{ scheduleId }` |
 | `schedules.update` | mutation | A | `{ scheduleId, name?, days?, start?, end?, department? }` | `null` |
 | `schedules.remove` | mutation | A | `{ scheduleId }` | `null` (sets inactive) |
+
+The admin `workers.list({ includeInactive: true })` response includes each worker's `rosterSequence`.
+[Bulk deactivation](docs/BULK-DEACTIVATION.md) checks this reviewed version inside each transaction,
+then follows the same deactivation, roster, recomputation and audit path as `workers.setActive`.
+Other list responses are unchanged. Only `deactivated` writes anything.
+The worker change and today's recompute commit together. Existing future shift dates trigger
+the counted, paged worker recompute and closeout gate. A committed outcome is historical.
+Display current roster state independently and keep the original selection and earlier attempts
+throughout retries. A worker write invalidates any initial import snapshot even if later reversed.
 
 `saveTemplate`: `embeddings` are 2..5 L2-normalized 512-d vectors from `face/web`; the server re-runs
 `consistencyGate` (`face/web/math.ts`) and stores `meanTemplate` (R-ENROLL-02/03). Errors:
