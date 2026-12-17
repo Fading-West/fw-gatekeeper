@@ -202,6 +202,9 @@ correction for that worker lands on that date or a neighbouring date, when sched
 (R-SCHED-04), and every **5 minutes** for today and yesterday so time-based checks (missing,
 still clocked in) appear on time. A recompute that changes nothing writes nothing; the 5-minute pass
 records, per date, when it last looked at every row, and that counts as the rows' last check.
+Deactivating or reactivating a worker recomputes their yesterday the way the 5-minute pass covers it
+from then on (every row of an active worker, a still-open clock-in of an inactive one), so a pass
+already under way never counts a row it skipped as checked.
 **CHANGED** (v2 review, Dec 2026): every pass used to rewrite every row with a new timestamp.
 
 **R-EXC-03 Cleared automatically.** If new evidence means the problem no longer exists (for example
@@ -386,9 +389,9 @@ v1 marked a kiosk alert as sent only after delivery, so the next check tried aga
 
 **R-SYS-01 A stopped recompute is shown, not hidden.** If the recompute after a schedule change (or a
 worker's recompute of later dates) fails or is canceled, Today shows "Attendance stopped updating after
-a schedule change" (critical) and Settings explains it; days can still be signed off (R-CLOSE-04). An
-admin's "Recompute again" restarts each stopped recompute where it stopped, and is audited. New in v2
-(v2 review, Dec 2026).
+a schedule change" (critical, listed first) and Settings explains it; days can still be signed off
+(R-CLOSE-04). An admin's "Recompute again" restarts each stopped recompute where it stopped (in batches
+of **100**), and is audited when it restarted something. New in v2 (v2 review, Dec 2026).
 
 **R-RETAIN-01 Recognition attempts are kept 90 days.** A daily job deletes recognition attempts whose
 factory date is more than **90 days** ago (the same 90 days kiosks keep refused scans), a batch at a

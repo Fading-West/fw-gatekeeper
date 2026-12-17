@@ -111,6 +111,19 @@ export function sameShift(existing: Doc<"shifts">, row: Omit<Doc<"shifts">, "_id
   return canonicalJson(stored) === canonicalJson(row);
 }
 
+/**
+ * The dates before today that an active/inactive change must recompute: yesterday when the engine cron covers the
+ * worker's row there under the new state (every row of an active worker, an open row of an inactive one; see `tick`).
+ * That is exactly what the next cron pass would recompute, but a pass already under way chose its workers by the old
+ * state and its recomputeMarks entry would vouch for a row it never evaluated (R-EXC-02, R-CLOSE-04).
+ */
+export async function activeChangePastDates(ctx: QueryCtx, worker: Doc<"workers">, today: string): Promise<string[]> {
+  const yesterday = addDays(today, -1);
+  if (worker.active) return [yesterday];
+  const row = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", worker._id).eq("factoryDate", yesterday)).unique();
+  return row && row.openInAt !== null ? [yesterday] : [];
+}
+
 /** Effective-punch write for (W, D): recompute D-1..D+1 (CONTRACT 4). */
 export const recomputeAround = (ctx: MutationCtx, workerId: Id<"workers">, date: string, now?: number) =>
   recomputeWorker(ctx, workerId, [addDays(date, -1), date, addDays(date, 1)], now);
