@@ -335,8 +335,8 @@ test("simultaneous cancellation and apply never partially commit or retire a new
 
 // Independent review regressions. No external clients, live data or physical devices.
 const schedule = (t: T) => addSchedule(t, { start: "07:00", end: "15:00", days: [3] });
-const close = (d: Awaited<ReturnType<typeof prepare>>) =>
-  d.as.mutation(api.closeouts.save, { date, action: "complete", expectedRevision: null });
+const close = (d: Awaited<ReturnType<typeof prepare>>, expectedReviewDigest: string | undefined) =>
+  d.as.mutation(api.closeouts.save, { date, action: "complete", expectedRevision: null, expectedReviewDigest });
 
 test.each(["06:00", "07:00"])("the whole scheduled roster is visible at commit at %s", async time => {
   const d = await prepare();
@@ -345,7 +345,7 @@ test.each(["06:00", "07:00"])("the whole scheduled roster is visible at commit a
   await d.apply();
   const v = await d.as.query(api.closeouts.get, { date });
   expect(v).toMatchObject({ canComplete: false, current: { expected: 72, notYetDue: 72 } });
-  await expectCode(close(d), "CLOSEOUT_ACK_REQUIRED");
+  await expectCode(close(d, v.reviewDigest), "CLOSEOUT_ACK_REQUIRED");
   expect((await d.apply()).created).toBe(0);
   await expectCode(d.retire(), "INVALID_ARGUMENT");
   expect(await d.t.run(ctx => ctx.db.query("shifts").collect())).toHaveLength(72);
@@ -379,7 +379,9 @@ test.each(["ambiguous", "overnight", "recompute"])("unresolved scheduling (%s) l
 test("a competing closeout cannot sign an empty roster then admit the import", async () => {
   const d = await prepare();
   await schedule(d.t);
-  const [sign, load] = await Promise.allSettled([close(d), d.apply()]);
+  const preview = await d.as.query(api.closeouts.get, { date });
+  expect(preview.reviewDigest).toBeDefined();
+  const [sign, load] = await Promise.allSettled([close(d, preview.reviewDigest), d.apply()]);
   expect([sign, load].filter(r => r.status === "fulfilled")).toHaveLength(1);
   const s = await state(d.t);
   const v = await d.as.query(api.closeouts.get, { date });

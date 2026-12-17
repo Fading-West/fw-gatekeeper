@@ -165,6 +165,7 @@ test.each([1, 100, 101, 125])("all %i future shifts recalculate with closeout pr
     expect(await jobs()).toBe(1);
     await expectCode(as.mutation(api.closeouts.save, {
       date: today, action: "complete", expectedRevision: null, notes: "Synthetic closeout",
+      expectedReviewDigest: (await as.query(api.closeouts.get, { date: today })).reviewDigest,
     }), "INVALID_ARGUMENT");
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     expect(await jobs()).toBe(0);

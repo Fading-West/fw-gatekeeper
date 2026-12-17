@@ -82,6 +82,32 @@ it("does not offer deactivation in the inactive filter or for an all-inactive ro
   expect(find("Review selection")!.props.disabled).toBe(true);
 });
 
+it("previews exactly 41 active fictional IDs, excludes 11 inactive and blocks same-count replacements", async () => {
+  mock.rows = Array.from({ length: 52 }, (_, i) =>
+    row(`fixture-${i}`, i + 1, "Fictional worker", "", i >= 11));
+  await mount();
+  await click("Deactivate workers");
+  await click("Select shown (41)");
+  await click("Review selection");
+  const reviewed = () => dialog().findAllByType("li").map(item => content(item).split("Worker ref ")[1]);
+  const expected = mock.rows.slice(11).map(w => w.workerId);
+  expect(reviewed()).toEqual(expected);
+  expect(find("Deactivate 41 workers")).toBeDefined();
+  mock.rows[0] = { ...mock.rows[0], active: true, rosterSequence: 53 };
+  mock.rows[11] = { ...mock.rows[11], active: false, rosterSequence: 54 };
+  await refresh();
+  expect(find("Deactivate 41 workers")).toBeUndefined();
+  expect(content(dialog())).toContain("Already inactive");
+  await click("Cancel");
+  await click("Deactivate workers");
+  expect(content(dialog())).toContain("0 selected");
+  await click("Select shown (41)");
+  await click("Review selection");
+  expect(reviewed()).toEqual([mock.rows[0].workerId, ...expected.slice(1)]);
+  await click("Cancel");
+  expect(mock.send).not.toHaveBeenCalled();
+});
+
 it("selects exact IDs across filters, distinguishes namesakes, and sends only after review", async () => {
   await mount();
   await act(async () => tree.root.findByProps({ type: "search" }).props.onChange({ target: { value: "paint" } }));
