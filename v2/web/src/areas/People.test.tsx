@@ -24,3 +24,39 @@ it.each(["cancel", "unmount"])("does not navigate after create completes followi
   expect(mocks.navigate).not.toHaveBeenCalled();
   if (exit === "cancel") { expect(tree.root.findAllByType("form")).toHaveLength(1); expect(name().props.value).toBe("Worker B draft"); await act(async () => tree.unmount()); }
 });
+async function openAdd() {
+  let tree!: ReactTestRenderer;
+  await act(async () => { tree = create(<People />); });
+  const button = (label: string) => tree.root.findAllByType("button").find(b => b.children.includes(label))!;
+  await act(async () => button("Add worker").props.onClick());
+  const name = () => tree.root.findAllByType("input").find(i => i.props.autoFocus)!;
+  const dept = () => tree.root.findAllByType("input").find(i => i.props.list === "departments")!;
+  return { tree, button, name, dept };
+}
+it("Save and add another stays on People, keeps the department and clears the name for the next person", async () => {
+  mocks.create.mockResolvedValue({ workerId: "worker-a" });
+  const { tree, button, name, dept } = await openAdd();
+  await act(async () => { name().props.onChange({ target: { value: "Worker A" } }); dept().props.onChange({ target: { value: "Assembly" } }); });
+  await act(async () => button("Save and add another").props.onClick());
+  expect(mocks.create).toHaveBeenCalledWith({ name: "Worker A", employeeId: undefined, department: "Assembly" });
+  expect(mocks.navigate).not.toHaveBeenCalled();
+  expect(name().props.value).toBe("");
+  expect(dept().props.value).toBe("Assembly");
+  expect(JSON.stringify(tree.toJSON())).toContain("Added Worker A.");
+  expect(button("Done")).toBeTruthy();
+});
+it("several names pasted into the name field open the import preview with them", async () => {
+  const { peekImportDraft } = await import("../lib/importDraft");
+  const { name, dept } = await openAdd();
+  await act(async () => dept().props.onChange({ target: { value: "Paint" } }));
+  const preventDefault = vi.fn();
+  await act(async () => name().props.onPaste({ clipboardData: { getData: () => "Ana Ruiz\nMarcus Bell\n" }, preventDefault }));
+  expect(preventDefault).toHaveBeenCalled();
+  expect(mocks.navigate).toHaveBeenCalledWith("/people/import");
+  expect(peekImportDraft()).toEqual({ text: "Ana Ruiz\nMarcus Bell\n", department: "Paint" });
+  // One name pastes normally.
+  mocks.navigate.mockClear();
+  const one = await openAdd();
+  await act(async () => one.name().props.onPaste({ clipboardData: { getData: () => "Ana Ruiz" }, preventDefault: vi.fn() }));
+  expect(mocks.navigate).not.toHaveBeenCalled();
+});

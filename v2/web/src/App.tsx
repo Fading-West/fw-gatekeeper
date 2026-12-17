@@ -15,6 +15,7 @@ const Today = lazy(() => import("./areas/Today"));
 const Review = lazy(() => import("./areas/Review"));
 const People = lazy(() => import("./areas/People"));
 const Worker = lazy(() => import("./areas/Worker"));
+const Import = lazy(() => import("./areas/Import"));
 const Kiosks = lazy(() => import("./areas/Kiosks"));
 const Records = lazy(() => import("./areas/Records"));
 const Settings = lazy(() => import("./areas/Settings"));
@@ -73,6 +74,7 @@ const ROUTES: { pattern: string; render: (p: Record<string, string>) => ReactNod
   { pattern: "/", render: () => <Today /> },
   { pattern: "/review", render: () => <Review /> },
   { pattern: "/people", render: () => <People /> },
+  { pattern: "/people/import", render: () => <Import /> }, // before /people/:id
   { pattern: "/people/:id", render: (p) => <Worker workerId={p.id} /> },
   { pattern: "/kiosks", render: () => <Kiosks /> },
   { pattern: "/records", render: () => <Records /> },

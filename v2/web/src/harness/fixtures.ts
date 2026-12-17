@@ -448,6 +448,10 @@ const mutations: Fx = {
   kiosks: { issueCredential: ({ kioskId }) => ({ kioskId, token: `${C.kioskProtocol.credentialPrefix}q7Vd2mXkP0aZ3nL8sR5tW1yB4cE6gH9jK2mN5pQ8rS0`, issuedAt: NOW }) },
   workers: {
     create: () => ({ workerId: id("w9") }),
+    // New rows get fresh ids (no face yet); one row shows how a refused row is reported.
+    importRoster: ({ rows }) => rows.map((r) => r.employeeId === "1019"
+      ? { key: r.key, status: "failed" as const, workerId: null, reactivated: false, code: "EMPLOYEE_ID_TAKEN" as const, message: "Another worker already has this employee ID." }
+      : { key: r.key, status: r.match ? ("updated" as const) : ("created" as const), workerId: r.match ?? id<"workers">(`new-${r.key}`), reactivated: r.reactivate, code: null, message: null }),
     saveTemplate: ({ workerId }) => ({ workerId, templateUpdatedAt: NOW, keptIndexes: [0, 1, 2] }),
     purgeBiometrics: () => ({ purgedAt: NOW }),
   },

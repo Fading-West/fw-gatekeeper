@@ -54,6 +54,9 @@
     "consentMaxAgeMs": 600000,
     "kioskApprovalDays": 7
   },
+  "rosterImport": {
+    "batchRows": 25
+  },
   "face": {
     "modelVersion": "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512",
     "modelRepo": "immich-app/buffalo_s",
