@@ -870,8 +870,9 @@ apply ends with `wal_checkpoint(TRUNCATE)`, so a purged template is overwritten 
 **Sync thread** every 30 s: heartbeat → supervisors (if digest changed) → roster (if needed) →
 punches (batches of 100, oldest first) → attempts. 401 halts uploads until the next cycle.
 
-**Display** (`ui.py`, bound to 127.0.0.1 only): `GET /` (single HTML page, inline CSS/JS, large type,
-high contrast, clock, status line, recent 6 punches), `GET /events` (SSE of display state),
+**Display** (`ui.py`, bound to 127.0.0.1 only): `GET /` (single HTML page, inline CSS/JS, v1's camera view:
+large mirrored preview with the face box, result card, clock in the factory time zone, status line, recent 6 punches,
+no pointer), `GET /events` (SSE of display state, with `face` box fractions and `timezone`),
 `GET /frame.jpg` (latest preview JPEG; the page polls it), `GET /stream.mjpg` (MJPEG preview for diagnostics), `POST /pin` (`{pin, memberId?}`; `choose` when the PIN fits
 several supervisors), `POST /manual` (refused with a notice while there is no usable `sealingKey`), `POST /enroll/*`,
 `GET /healthz` → `{"ok": true, "version": "2.0.0", "state": "Idle"}` (ok=false while Degraded for

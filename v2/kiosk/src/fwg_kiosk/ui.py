@@ -18,25 +18,74 @@ BOUNDARY = "fwg-kiosk-preview-3f9c1e7a5b2d4c8e"
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Clock in</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-*{box-sizing:border-box}body{margin:0;font:24px/1.3 system-ui,sans-serif;background:#0b1d33;color:#fff;
-height:100vh;display:flex;flex-direction:column;transition:background .2s}
-body.welcome{background:#0d5e2b}body.not_recognized{background:#8a1c1c}body.unavailable{background:#7a4b00}
-body.supervisor{background:#2b2f36}
-header,footer{display:flex;justify-content:space-between;align-items:center;padding:16px 28px;font-size:26px}
-#clock{font-size:44px;font-weight:700}main{flex:1;display:flex;flex-direction:column;align-items:center;
-justify-content:center;text-align:center;padding:0 24px}#title{font-size:68px;font-weight:800;margin:0}
-#detail{font-size:34px;opacity:.9;margin-top:16px}#prev{width:320px;border-radius:8px;margin-top:24px;opacity:.85}
-#recent{list-style:none;margin:0;padding:0;font-size:22px;opacity:.85}button,input,select{font:inherit;
-padding:14px 20px;border-radius:10px;border:0;margin:6px}button{background:#fff;color:#111;font-weight:700}
-.pad{position:fixed;inset:0;background:#000d;display:none;align-items:center;justify-content:center}
-.pad>div{background:#1d232b;padding:28px;border-radius:16px;max-width:760px;width:94vw;max-height:94vh;overflow:auto}
+/* The V1 kiosk's camera view (pi-kiosk/templates/index.html): a large live feed with a coloured box on the
+   face, a result card under it (coloured left edge, glyph, big words), a narrow side column, gold accents. */
+:root{--bg-0:#0c0c0d;--bg-2:#1d1f23;--ink:#f4f2ef;--muted:#9ea1a8;--gold:#b8860b;--ok:#2fa36b;--bad:#bf4934;
+--amber:#e0a343;--line:#2f3238;--panel:linear-gradient(180deg,#ffffff05,#ffffff03)}
+*{box-sizing:border-box;margin:0;padding:0;cursor:none}html,body{height:100%;overflow:hidden}
+body{height:100vh;display:grid;grid-template-rows:auto minmax(0,1fr) auto;color:var(--ink);
+font:16px/1.3 "Segoe UI","Helvetica Neue",sans-serif;background:radial-gradient(1200px 500px at 90% -20%,#b8860b2e,
+transparent 60%),radial-gradient(800px 400px at -10% 120%,#b8860b1f,transparent 70%),var(--bg-0)}
+header,footer{display:flex;justify-content:space-between;align-items:center;gap:14px;overflow:hidden;background:#0c0c0dd9}
+header{min-height:52px;padding:10px 14px;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:baseline;gap:10px;min-width:0}
+.brand b{font-size:1.05rem;letter-spacing:.12rem;color:var(--gold);flex-shrink:0}
+#kiosk,#date{color:var(--muted);font-size:.78rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.when{display:flex;align-items:baseline;gap:10px;font-variant-numeric:tabular-nums;flex-shrink:0}
+#clock{font-size:1.2rem;font-weight:600;line-height:1}
+main{display:grid;grid-template-columns:minmax(0,1fr) clamp(220px,24vw,260px);gap:10px;padding:10px 12px;
+min-height:0;overflow:hidden}
+.stage,.side{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px;min-height:0;
+overflow:hidden}
+.stage{display:grid;grid-template-rows:minmax(0,1fr) auto;gap:8px}
+.cam{position:relative;border:1px solid #3a3d43;border-radius:10px;overflow:hidden;background:#000;min-height:0}
+/* Mirrored, as in V1, so workers see themselves as in a mirror; #face is placed to match. */
+#prev{width:100%;height:100%;object-fit:cover;display:block;transform:scaleX(-1)}
+#face{position:absolute;border:3px solid var(--gold);pointer-events:none}
+body.welcome #face{border-color:#00c800}body.not_recognized #face{border-color:#dc0000}
+.card{background:var(--bg-2);border:1px solid var(--line);border-left:6px solid var(--gold);border-radius:10px;
+padding:14px 18px;display:flex;align-items:center;gap:16px;overflow:hidden}
+#glyph{font-size:clamp(2rem,6vw,4rem);font-weight:700;line-height:1;flex-shrink:0;min-width:1em;text-align:center}
+#glyph:empty{display:none}.words{flex:1;min-width:0}
+#title{font-size:clamp(1.5rem,4.5vw,3.2rem);font-weight:700;line-height:1.15;overflow-wrap:break-word;
+text-wrap:balance}
+#detail{color:var(--muted);font-size:clamp(1rem,2.4vw,1.6rem);margin-top:4px;overflow-wrap:break-word}#detail:empty{display:none}
+body.welcome .card{border-left-color:var(--ok)}body.welcome #title,body.welcome #glyph{color:var(--ok)}
+body.not_recognized .card,body.unavailable .card{border-left-color:var(--bad)}
+body.not_recognized #title,body.not_recognized #glyph,body.unavailable #title,body.unavailable #glyph{color:var(--bad)}
+.side{display:flex;flex-direction:column;gap:8px}
+.side h2{color:var(--gold);font-size:.84rem;letter-spacing:.04rem;text-transform:uppercase}
+#recent{list-style:none;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#0f1114;
+min-height:0;flex:1}
+#recent li{padding:7px 8px;border-bottom:1px solid #22252a;display:grid;grid-template-columns:auto minmax(0,1fr) auto;
+gap:8px;font-size:.78rem;align-items:center}
+#recent li>:nth-child(2){overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.pill{font-size:.65rem;border-radius:999px;padding:2px 6px;text-transform:uppercase;letter-spacing:.03rem;white-space:nowrap}
+.pill.in{background:#2fa36b33;color:#87dfb3}.pill.out{background:#bf493433;color:#ff9e8f}
+footer{border-top:1px solid var(--line);color:var(--muted);font-size:.74rem;padding:6px 12px}
+footer span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#status.ok{color:#87dfb3}#status.warn{color:var(--amber)}#status.bad{color:#ff9e8f}
+button,input,select{font:inherit;padding:12px 16px;border-radius:7px;margin:5px;border:1px solid var(--line);
+background:#0f1114;color:var(--ink)}
+button{border-color:#6d5520;background:#b8860b24;color:#f0d18b;font-weight:600}
+button:disabled{opacity:.5}.side>button{width:100%;margin:0;padding:8px 10px;font-size:.8rem}
+.pad{position:fixed;inset:0;background:#000000b8;display:none;align-items:center;justify-content:center;font-size:22px}
+.pad>div{background:var(--bg-2);border:1px solid #6d5520;border-radius:12px;padding:24px;max-width:760px;width:94vw;
+max-height:94vh;overflow:auto;box-shadow:0 20px 60px #0009}
+.pad h2{color:var(--gold);font-size:1.1em;margin:8px 0}
 .keys{display:grid;grid-template-columns:repeat(3,1fr)}.keys button{font-size:40px;padding:18px}
-#pin{font-size:40px;letter-spacing:12px;text-align:center;width:100%}.msg{overflow-wrap:anywhere;min-height:1.4em;color:#ffd27a}
-h2{margin:8px 0}.row{display:flex;flex-wrap:wrap;align-items:center}
+#pin{font-size:40px;letter-spacing:12px;text-align:center;width:100%;margin:5px 0}
+.msg{overflow-wrap:anywhere;min-height:1.4em;color:#ffd27a}.row{display:flex;flex-wrap:wrap;align-items:center}
+@media (max-width:1100px),(max-height:640px){header{padding:8px 10px;min-height:46px}.brand b{font-size:.96rem}
+#kiosk,#date{font-size:.74rem}#clock{font-size:1.08rem}main{grid-template-columns:minmax(0,1fr) 228px;gap:8px;padding:8px 10px}
+.stage,.side{padding:8px;border-radius:10px}.card{gap:10px;padding:8px 10px}footer{font-size:.7rem;padding:5px 10px}}
 </style></head><body class="ready">
-<header><span id="kiosk"></span><span id="clock"></span></header>
-<main><h1 id="title">Starting…</h1><div id="detail"></div><img id="prev" alt=""></main>
-<footer><span id="status"></span><ul id="recent"></ul><button onclick="openPad()">Supervisor</button></footer>
+<header><div class="brand"><b>FW GATEKEEPER</b><span id="kiosk"></span></div>
+<div class="when"><span id="clock">--:--:--</span><span id="date"></span></div></header>
+<main><section class="stage"><div class="cam"><img id="prev" alt=""><div id="face" hidden></div></div>
+<div class="card"><div id="glyph" aria-hidden="true"></div><div class="words"><h1 id="title">Starting…</h1><div id="detail"></div></div></div>
+</section><aside class="side"><button onclick="openPad()">Supervisor</button><h2>Today log</h2><ul id="recent"></ul></aside></main>
+<footer><span id="status"></span></footer>
 <div class="pad" id="pad"><div><h2>Supervisor PIN</h2><input id="pin" type="password" inputmode="numeric" readonly>
 <div class="keys" id="keys"></div><div class="msg" id="pinmsg"></div><div class="row" id="who"></div>
 <button onclick="sendPin()">Enter</button><button onclick="closePad()">Cancel</button></div></div>
@@ -56,8 +105,18 @@ The worker agrees to have a face template saved for clocking in.</label>
 let tok=null,choice=null,padTimer=0;const $=id=>document.getElementById(id);
 const keys=$('keys');[1,2,3,4,5,6,7,8,9,'⌫',0,'C'].forEach(k=>{const b=document.createElement('button');
 b.textContent=k;b.onclick=()=>{idlePad(60);const p=$('pin');p.value=k==='C'?'':k==='⌫'?p.value.slice(0,-1):(p.value+k).slice(0,8)};keys.append(b)});
-function tick(){$('clock').textContent=new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}
+// The factory's time zone (from the server's settings), as punch times use; the browser's until it is known.
+let tz;function when(o){const n=new Date();try{return n.toLocaleString('en-US',{...o,timeZone:tz})}catch{return n.toLocaleString('en-US',o)}}
+function tick(){$('clock').textContent=when({hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:true});
+$('date').textContent=when({weekday:'short',month:'short',day:'numeric'})}
 setInterval(tick,1000);tick();
+// The face box: f is [x1,y1,x2,y2] as fractions of the camera frame; drawn over the mirrored, cropped feed.
+let face=null;function placeFace(){const b=$('face'),img=$('prev'),W=b.parentElement.clientWidth,H=b.parentElement.clientHeight;
+ if(!face){b.hidden=true;return}
+ const nw=img.naturalWidth||4,nh=img.naturalHeight||3,k=Math.max(W/nw,H/nh),w=nw*k,h=nh*k,[x1,y1,x2,y2]=face;
+ Object.assign(b.style,{left:(W-w)/2+(1-x2)*w+'px',top:(H-h)/2+y1*h+'px',width:(x2-x1)*w+'px',height:(y2-y1)*h+'px'});b.hidden=false}
+addEventListener('resize',placeFace);
+const GLYPH={welcome:'✓',not_recognized:'✗',unavailable:'✗'},esc=t=>String(t).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json',
 'X-Session':tok||''},body:JSON.stringify(b||{})});return r.json()}
 function resetSup(){invalidateConsent();showReference(null);for(const id of ['w','ew','nn','nd','ne'])$(id).value=''}
@@ -134,7 +193,10 @@ if(o.startsWith('blob:'))URL.revokeObjectURL(o)}}catch{}finally{clearTimeout(t);
 preview();
 new EventSource('/events').onmessage=ev=>{const d=JSON.parse(ev.data);document.body.className=d.kind;
 $('title').textContent=d.title;$('detail').textContent=d.detail;$('kiosk').textContent=d.kiosk;$('status').textContent=d.status;
-$('recent').innerHTML=d.recent.map(p=>`<li>${p.time} ${p.type==='in'?'in':'out'} · ${p.name.replace(/</g,'&lt;')}</li>`).join('');
+$('glyph').textContent=GLYPH[d.kind]||'';face=d.face||null;placeFace();
+if((d.timezone||undefined)!==tz){tz=d.timezone||undefined;tick()}
+$('status').className=d.status==='Online'?'ok':d.status.startsWith('Offline')?'warn':'bad';
+$('recent').innerHTML=d.recent.map(p=>`<li><span class="pill ${p.type==='in'?'in':'out'}">${p.type==='in'?'clock in':'clock out'}</span><span>${esc(p.name)}</span><span>${esc(p.time)}</span></li>`).join('');
 $('adm').textContent=`Waiting to upload: ${d.queued}${d.waiting?` (${d.waiting})`:''}. Refused by server: ${d.quarantined}${d.rejected?` (${d.rejected})`:''}.`+(d.clockStatus==='skewed'?' Clock is off; check the network time.':'');
 $('manualoff').textContent=d.manualOff?'Manual punches are off: the server has not given this kiosk a PIN sealing key. Tell an admin.':'';
 if(d.kind!=='supervisor'&&tok){tok=null;resetSup();$('sup').style.display='none'}};
