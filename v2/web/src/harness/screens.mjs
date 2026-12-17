@@ -25,15 +25,16 @@ const consent = async (page) => {
 };
 
 // A messy pasted roster against the harness workers: a title row, "Last, First" names, an update, an unchanged row,
-// an inactive match, a duplicate ID and rows without a department.
+// an inactive match, a duplicate ID, rows without a department, role tags, a placeholder ID and tag-only rows.
 const ROSTER = [
-  "December roster", "", "Emp #\tName\tDept",
-  "E1001\tBell, Marcus\tPaint", "E1002\tNair, Priya\tElectrical", "1015\tDelgado, Rosa\tPaint", "1016\tNguyen,  Linh\tframing",
-  "E1014\tTurner, Beth\tFraming", "1017\tPark, Jae\t", "1018\tOkafor, Sam\t", "1015\tHaddad, Omar\tPaint", "1019\tLe, Minh\tYard",
+  "December roster", "", "Employee ID #\tName\tDept",
+  "E1001\tBell, Marcus\tPaint", "E1002\tNair, Priya (SL)\tElectrical", "1015\tDelgado, Rosa\tPaint", "1016\tNguyen,  Linh\tframing",
+  "E1014\tTurner, Beth\tFraming", "1017\tPark, Jae (AM / Assist. Super)\t", "F-\tOkafor, Sam\t", "1015\tHaddad, Omar\tPaint", "1019\tLe, Minh\tYard",
+  "\t(D)\t", "\t(D)\t",
 ].join("\n");
-const pasteRoster = async (page) => {
+const pasteRoster = async (page, department = "Yard") => {
   await page.locator("#import-paste").fill(ROSTER);
-  await page.locator("#import-department").fill("Yard");
+  if (department) await page.locator("#import-department").fill(department);
 };
 const addAnother = async (page) => {
   await page.getByRole("button", { name: "Add worker" }).click();
@@ -71,6 +72,10 @@ const SHOTS = [
   ["people-add-another", "/people", addAnother],
   ["people-import", "/people/import"],
   ["people-import-preview", "/people/import", (p) => pasteRoster(p)],
+  ["people-import-no-department", "/people/import", async (p) => {
+    await pasteRoster(p, "");
+    await p.getByText(/rows without a name were skipped/).click();
+  }],
   ["people-import-xlsx", "/people/import", async (p) => {
     await p.locator('input[type="file"]').setInputFiles(fileURLToPath(new URL("../../../spec/fixtures/roster/messy-roster.xlsx", import.meta.url)));
     await p.getByText("Will update").waitFor();

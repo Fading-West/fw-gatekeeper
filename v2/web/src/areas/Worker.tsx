@@ -3,7 +3,7 @@ import { useMutation, useQuery } from "convex/react";
 import { type FormEvent, lazy, Suspense, useState } from "react";
 import type { Id, ScheduleAssignmentKind, ShiftView, WorkerDetail } from "../../../domain";
 import { api } from "../convex";
-import { ARRIVAL_TEXT, WITHHELD_TEXT } from "../lib/labels";
+import { ARRIVAL_TEXT, departmentChoices, departmentText, WITHHELD_TEXT } from "../lib/labels";
 import { Link, setQuery, useLocation } from "../lib/router";
 import { useSession, useToday } from "../lib/session";
 import { addDays, formatDate, formatDateTime, formatDuration, formatTime, formatWallTime } from "../lib/time";
@@ -41,7 +41,7 @@ function WorkerPage({ w }: { w: WorkerDetail }) {
       <header className="mb-5">
         <h1 className="text-2xl font-bold tracking-tight">{w.name}</h1>
         <p className="mt-0.5 flex flex-wrap items-center gap-2 text-sm text-muted">
-          {w.department}
+          <span>{departmentText(w.department)}</span>
           {w.employeeId && <span>ID {w.employeeId}</span>}
           <Pill tone={f.tone}>{f.text}</Pill>
         </p>
@@ -198,7 +198,7 @@ function DetailsForm({ w }: { w: WorkerDetail }) {
   const dirty = name.trim() !== w.name || employeeId.trim().toUpperCase() !== (w.employeeId ?? "") || department.trim() !== w.department;
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !department.trim()) return setError("Name and department can't be empty.");
+    if (!name.trim()) return setError("Name can't be empty.");
     setSaved(false);
     const ok = await run(() =>
       update({ workerId: w.workerId, name: name.trim(), employeeId: employeeId.trim() || null, department: department.trim() }).then(() => true),
@@ -210,7 +210,7 @@ function DetailsForm({ w }: { w: WorkerDetail }) {
       <form onSubmit={submit} className="flex flex-col gap-3 rounded-lg border border-line bg-surface px-4 py-4">
         <TextInput label="Full name" value={name} onChange={(e) => setName(e.target.value)} />
         <TextInput label="Employee ID" value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} />
-        <DepartmentInput value={department} onChange={setDepartment} departments={[...new Set((departments ?? []).map((d) => d.department))].sort()} />
+        <DepartmentInput value={department} onChange={setDepartment} departments={departmentChoices((departments ?? []).map((d) => d.department))} />
         {error && <Notice tone="crit">{error}</Notice>}
         {saved && !dirty && <Notice tone="ok">Saved. Kiosks pick up the change within a minute.</Notice>}
         <div>

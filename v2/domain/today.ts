@@ -37,7 +37,8 @@ export function departmentCoverage(rows: CoverageInput[], shiftEnded: (end: Wall
     if (g.expected > 0 && due === 0) status = "not_yet_due";
     return { ...g, status };
   });
-  return out.sort((a, b) => b.missing + b.late - (a.missing + a.late) || a.department.localeCompare(b.department));
+  // Workers without a department form one "No department" group, listed last.
+  return out.sort((a, b) => Number(!a.department) - Number(!b.department) || b.missing + b.late - (a.missing + a.late) || a.department.localeCompare(b.department));
 }
 
 /** Today worker order: missing, late, in, not yet due, out, then everyone else. */

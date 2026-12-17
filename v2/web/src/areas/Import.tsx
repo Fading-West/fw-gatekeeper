@@ -11,6 +11,7 @@ import { api } from "../convex";
 import { downloadCsv } from "../lib/csv";
 import { errorText } from "../lib/errors";
 import { clearImportDraft, peekImportDraft } from "../lib/importDraft";
+import { departmentText } from "../lib/labels";
 import { Link } from "../lib/router";
 import { useSession } from "../lib/session";
 import { Boundary, Button, Checkbox, cx, Empty, List, Loading, Notice, Pill, Section, Select, type Tone } from "../ui";
@@ -269,20 +270,15 @@ function Preview({ grid, workers, departments, initialDepartment, onImport }: {
   const included = (r: PlanRow) => (r.kind === "new" || r.kind === "update" ? picked[pickKey(r)] ?? r.include : false);
   const chosen = plan.rows.filter(included);
   const hasName = mapping.columns.name !== null || mapping.columns.first !== null || mapping.columns.last !== null;
-  const needsDepartment = rows.some((r) => !r.department);
-  const waiting = plan.rows.filter((r) => r.needsDepartment).length;
-  const problems = plan.rows.filter((r) => r.kind === "problem");
-  const problemNote = problems.length && problems.every((r) => r.needsDepartment)
-    ? "Pick a department above to include these."
-    : waiting ? "Pick a department above for rows without one; fix the others in the sheet." : "Fix these in the sheet; they are not imported.";
+  const withoutDepartment = plan.rows.filter((r) => !byLine.get(r.line)?.department).length;
   const count = (k: PlanRow["kind"]) => plan.rows.filter((r) => r.kind === k).length;
 
   return (
     <>
       <section className="mb-5 rounded-lg border border-line bg-surface p-4">
         <div className="grid gap-4 md:grid-cols-2">
-          {needsDepartment && (
-            <DepartmentPicker value={defaultDepartment} onChange={setDefaultDepartment} departments={known} missing={rows.filter((r) => !r.department).length} waiting={waiting} />
+          {withoutDepartment > 0 && (
+            <DepartmentPicker value={defaultDepartment} onChange={setDefaultDepartment} departments={known} missing={withoutDepartment} />
           )}
           <Columns grid={grid} mapping={mapping} setMapping={setMapping} needsName={!hasName} />
         </div>
@@ -291,14 +287,22 @@ function Preview({ grid, workers, departments, initialDepartment, onImport }: {
       <div className="sticky top-12 z-10 -mx-4 mb-4 border-y border-line bg-paper/95 px-4 py-3 backdrop-blur md:top-0 md:mx-0 md:rounded-lg md:border">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <p className="flex-1 text-sm" aria-live="polite">
-            {rows.length} {rows.length === 1 ? "row" : "rows"}: <b>{count("new")} new</b>, <b>{count("update")} to update</b>, {count("unchanged")} unchanged
+            {plan.rows.length} {plan.rows.length === 1 ? "row" : "rows"}: <b>{count("new")} new</b>, <b>{count("update")} to update</b>, {count("unchanged")} unchanged
             {count("problem") > 0 && <>, <span className="font-semibold text-crit">{count("problem")} with problems</span></>}.
           </p>
           <Button variant="primary" disabled={!chosen.length} onClick={() => onImport(chosen)}>
-            {chosen.length ? `Import ${chosen.length} ${chosen.length === 1 ? "worker" : "workers"}` : waiting ? "Pick a department first" : "Nothing to import"}
+            {chosen.length ? `Import ${chosen.length} ${chosen.length === 1 ? "worker" : "workers"}` : "Nothing to import"}
           </Button>
         </div>
       </div>
+
+      {plan.skipped.length > 0 && (
+        <Fold title={`${plan.skipped.length} ${plan.skipped.length === 1 ? "row without a name was" : "rows without a name were"} skipped`} quiet>
+          <p className="text-sm text-muted">
+            {plan.skipped.length === 1 ? "Row" : "Rows"} {plan.skipped.join(", ")}: no name and no employee ID (for example only a tag like “(D)”). Nothing is imported from {plan.skipped.length === 1 ? "it" : "them"}.
+          </p>
+        </Fold>
+      )}
 
       {!hasName && <div className="mb-4"><Notice tone="crit">Choose which column holds the names.</Notice></div>}
       {GROUPS.map((g) => {
@@ -314,7 +318,7 @@ function Preview({ grid, workers, departments, initialDepartment, onImport }: {
         return g.kind === "unchanged" ? (
           <Fold key={g.kind} title={`Unchanged (${list.length})`}>{body}</Fold>
         ) : (
-          <Section key={g.kind} title={`${g.title} (${list.length})`} aside={g.kind === "problem" ? problemNote : undefined}>
+          <Section key={g.kind} title={`${g.title} (${list.length})`} aside={g.kind === "problem" ? "Fix these in the sheet; they are not imported." : undefined}>
             {body}
           </Section>
         );
@@ -327,7 +331,7 @@ function Preview({ grid, workers, departments, initialDepartment, onImport }: {
               <li key={w.workerId} className="px-4 py-2 text-[15px]">
                 {w.name}
                 <span className="text-[13px] text-muted">
-                  {" "}{w.department}
+                  {" "}{departmentText(w.department)}
                   {w.employeeId && `, ID ${w.employeeId}`}
                 </span>
               </li>
@@ -342,45 +346,40 @@ function Preview({ grid, workers, departments, initialDepartment, onImport }: {
 const rowKey = (r: SheetRow | undefined, workerId: string | null) =>
   JSON.stringify([r?.line, r?.name, r?.employeeId, r?.department, workerId]);
 
-function Fold({ title, children }: { title: string; children: ReactNode }) {
+function Fold({ title, children, quiet }: { title: string; children: ReactNode; quiet?: boolean }) {
   return (
-    <details className="mb-6">
-      <summary className="mb-2 cursor-pointer text-base font-semibold">{title}</summary>
+    <details className={quiet ? "mb-4" : "mb-6"}>
+      <summary className={cx("mb-2 cursor-pointer", quiet ? "text-sm text-muted" : "text-base font-semibold")}>{title}</summary>
       {children}
     </details>
   );
 }
 
-function DepartmentPicker({ value, onChange, departments, missing, waiting }: {
-  value: string; onChange: (v: string) => void; departments: string[]; missing: number; waiting: number;
+function DepartmentPicker({ value, onChange, departments, missing }: {
+  value: string; onChange: (v: string) => void; departments: string[]; missing: number;
 }) {
   return (
     <div className="flex flex-col gap-1">
       <label htmlFor="import-department" className="text-sm font-medium">
-        Department for rows without one
+        Department for rows without one <span className="font-normal text-muted">(optional)</span>
       </label>
       <input
         id="import-department"
         list="import-departments"
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder="Pick or type a department"
+        placeholder="No department"
         aria-describedby="import-department-hint"
-        aria-invalid={waiting > 0 || undefined}
-        className={`min-h-10 w-full rounded-md border bg-surface px-3 text-[15px] text-ink placeholder:text-muted/70 focus:border-action ${waiting ? "border-crit border-2" : "border-line"}`}
+        className="min-h-10 w-full rounded-md border border-line bg-surface px-3 text-[15px] text-ink placeholder:text-muted/70 focus:border-action"
       />
       <datalist id="import-departments">
         {departments.map((d) => (
           <option key={d} value={d} />
         ))}
       </datalist>
-      {waiting > 0 && (
-        <p className="text-[13px] font-semibold text-crit">
-          Pick or type one to import {waiting === 1 ? "the 1 new worker" : `the ${waiting} new workers`} without a department.
-        </p>
-      )}
       <p id="import-department-hint" className="text-[13px] text-muted">
-        {missing} {missing === 1 ? "row has" : "rows have"} no department. New workers get this one; existing workers keep theirs. Schedules are matched by department.
+        {missing} {missing === 1 ? "row has" : "rows have"} no department. New workers get this one, or none if left empty (set it later on
+        the worker's page); existing workers keep theirs. Schedules are matched by department.
       </p>
     </div>
   );
@@ -432,11 +431,12 @@ const FIELD_TEXT = { name: "Name", employeeId: "Employee ID", department: "Depar
 
 function PlanItem({ r, checked, onChange }: { r: PlanRow; checked: boolean; onChange: (v: boolean) => void }) {
   const selectable = r.kind === "new" || r.kind === "update";
-  const detail = [r.department || "No department", r.employeeId && `ID ${r.employeeId}`].filter(Boolean).join(", ");
+  const detail = [departmentText(r.department), r.employeeId && `ID ${r.employeeId}`].filter(Boolean).join(", ");
   const label = (
     <>
       <span className="font-medium">{r.name || "(no name)"}</span>
       <span className="text-[13px] text-muted"> row {r.line}</span>
+      {r.original && <span className="block text-[13px] text-muted">from: {r.original}</span>}
       {r.reactivate && <Pill tone="warn" className="ml-2">Will reactivate</Pill>}
       <span className="block text-[13px] text-muted">{detail}</span>
     </>

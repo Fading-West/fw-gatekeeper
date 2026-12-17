@@ -170,7 +170,9 @@ kept, shown with a warning, and raise R-EXC-SCHED. v1: `convex/scheduleTimes.ts:
 
 **R-SCHED-02 Which schedule applies.** For a worker on a date, look at active schedules for that
 weekday. If any match the worker's department (case and spaces ignored), use those; otherwise use
-schedules with no department. v1: `convex/scheduleAssignment.ts:16-22`.
+schedules with no department. A worker may have no department (stored empty; set later on their
+page): they always use the schedules with no department. v1: `convex/scheduleAssignment.ts:16-22`,
+`convex/workers.ts:65-66` (department optional there too).
 
 **R-SCHED-03 No guessing between schedules.** If exactly one schedule applies, it is used. If none
 applies, the worker is "unscheduled". If more than one applies, nothing is picked ("ambiguous");
@@ -202,7 +204,10 @@ less than **16 hours** old (this covers night shifts that started yesterday). v1
 
 **R-ATT-05 Department coverage.** For each department+schedule group: "covered"; "short" if anyone
 is missing or late; "critical" if nobody due is present and someone is missing or the shift has not
-ended; "not yet due" if nobody is due yet. v1: `convex/shiftBriefing.ts:632-645`.
+ended; "not yet due" if nobody is due yet. Workers without a department form one "No department"
+group per schedule. v1: `convex/shiftBriefing.ts:587, 632-645`. **CHANGED**: v1 named that group
+"Unassigned" and sorted it with the others (most missing + late first); v2 always lists it last, so a
+roster loaded before departments are assigned does not push every named department down.
 
 ## 8. Exceptions (things a supervisor must look at)
 

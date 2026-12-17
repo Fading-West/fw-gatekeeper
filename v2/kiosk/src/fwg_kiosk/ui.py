@@ -39,7 +39,7 @@ h2{margin:8px 0}.row{display:flex;flex-wrap:wrap;align-items:center}
 <h2>Record a punch</h2><div class="msg" id="manualoff"></div><div class="row"><select id="w"></select>
 <button onclick="manual('in')">Clock in</button><button onclick="manual('out')">Clock out</button></div>
 <h2>Enroll a face</h2><div class="row"><select id="ew"></select><input id="nn" placeholder="or new name">
-<input id="nd" placeholder="department"><input id="ne" placeholder="employee ID (optional)"></div>
+<input id="nd" placeholder="department (optional)"><input id="ne" placeholder="employee ID (optional)"></div>
 <label class="row"><input type="checkbox" id="consent" onchange="consentAt=performance.now()">
 The worker agrees to have a face template saved for clocking in.</label>
 <button onclick="enroll()">Look at the camera and start</button>
@@ -68,7 +68,7 @@ async function manual(t){if(!$('w').value){$('supmsg').textContent='Choose a wor
 const r=await post('/manual',{workerId:$('w').value,type:t});$('supmsg').textContent=r.message}
 async function enroll(){if(!$('consent').checked){$('supmsg').textContent='Tick the consent box first.';return}
 const w=$('ew').value?{id:$('ew').value}:{new:{name:$('nn').value.trim(),department:$('nd').value.trim(),employeeId:$('ne').value.trim()||null}};
-if(!w.id&&(!w.new.name||!w.new.department)){$('supmsg').textContent='Choose a worker or type a name and department.';return}
+if(!w.id&&!w.new.name){$('supmsg').textContent='Choose a worker or type a name.';return}
 $('supmsg').textContent='Hold still and look at the camera…';
 const r=await post('/enroll/submit',{worker:w,consentAgeMs:Math.round(performance.now()-consentAt)});$('supmsg').textContent=r.message;
 if(r.ok)resetSup()}

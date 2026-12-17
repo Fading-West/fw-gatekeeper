@@ -4,6 +4,7 @@ import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from
 import type { PendingEnrollmentView, WorkerRow } from "../../../domain";
 import { api } from "../convex";
 import { isList, setImportDraft } from "../lib/importDraft";
+import { departmentChoices, departmentMatches, departmentText } from "../lib/labels";
 import { Link, navigate, setQuery, useLocation } from "../lib/router";
 import { useNow, useSession } from "../lib/session";
 import { formatDateTime } from "../lib/time";
@@ -60,7 +61,7 @@ function Workers() {
   const visible = (rows ?? []).filter((w) => {
     if (show === "needs_face" && !(w.active && (!w.enrolled || w.needsReenroll))) return false;
     if (show === "inactive" && w.active) return false;
-    return !q || w.name.toLowerCase().includes(q) || w.department.toLowerCase().includes(q) || (w.employeeId ?? "").toLowerCase().includes(q);
+    return !q || w.name.toLowerCase().includes(q) || departmentMatches(w.department, q) || (w.employeeId ?? "").toLowerCase().includes(q);
   });
   const needFace = (rows ?? []).filter((w) => w.active && (!w.enrolled || w.needsReenroll)).length;
   const chips: [Show, string][] = [["all", "Everyone"], ["needs_face", `Needs a face (${rows ? needFace : "…"})`]];
@@ -138,7 +139,7 @@ function Workers() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[15px] font-medium">{w.name}</p>
                     <p className="truncate text-[13px] text-muted">
-                      {w.department}
+                      {departmentText(w.department)}
                       {w.employeeId && `, ID ${w.employeeId}`}
                     </p>
                   </div>
@@ -149,7 +150,7 @@ function Workers() {
           })}
         </List>
       )}
-      {adding && <AddWorker onClose={() => setAdding(false)} departments={[...new Set((rows ?? []).map((w) => w.department))].sort()} />}
+      {adding && <AddWorker onClose={() => setAdding(false)} departments={departmentChoices((rows ?? []).map((w) => w.department))} />}
     </>
   );
 }
@@ -192,7 +193,7 @@ function PendingRow({ p }: { p: PendingEnrollmentView }) {
           {expired && <Pill tone="warn">Expired</Pill>}
         </p>
         <p className="text-[13px] text-muted">
-          {p.department}
+          {departmentText(p.department)}
           {p.employeeId && `, ID ${p.employeeId}`}. Saved at {p.kioskName} by {p.supervisorName}, {formatDateTime(p.submittedAt, tz)}.
           {!p.canApprove && !expired && " Someone else must approve it, because your PIN was used."}
         </p>
@@ -219,10 +220,17 @@ function PendingRow({ p }: { p: PendingEnrollmentView }) {
   );
 }
 
+/** Optional: a worker without a department follows the default schedules until one is set on their page. */
 export function DepartmentInput({ value, onChange, departments }: { value: string; onChange: (v: string) => void; departments: string[] }) {
   return (
     <>
-      <TextInput label="Department" list="departments" value={value} onChange={(e) => onChange(e.target.value)} required hint="Schedules are matched by department." />
+      <TextInput
+        label="Department (optional)"
+        list="departments"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        hint="Schedules are matched by department. It can stay empty and be set later."
+      />
       <datalist id="departments">
         {departments.map((d) => (
           <option key={d} value={d} />
@@ -250,7 +258,7 @@ function AddWorker({ onClose, departments }: { onClose: () => void; departments:
   };
   /** "enroll": add, then go to the face scan. "another": add and stay, keeping the department for the next person. */
   const save = async (then: "enroll" | "another") => {
-    if (!name.trim() || !department.trim()) return setError("Enter a name and a department.");
+    if (!name.trim()) return setError("Enter a name.");
     const res = await run(() => create({ name: name.trim(), employeeId: employeeId.trim() || undefined, department: department.trim() }));
     if (!res || closed.current) return;
     if (then === "enroll") {

@@ -3,7 +3,7 @@ import { useQuery } from "convex/react";
 import { useState } from "react";
 import type { AttentionItem, DepartmentCoverage, DepartmentRow, KioskSummary, TodayView } from "../../../domain";
 import { api } from "../convex";
-import { KIOSK_WARNING_TEXT, rejectedText } from "../lib/labels";
+import { departmentText, KIOSK_WARNING_TEXT, rejectedText } from "../lib/labels";
 import { Link, setQuery, useLocation } from "../lib/router";
 import { useNow, useSession, useToday } from "../lib/session";
 import { formatAgo, formatDate, formatTime, formatWallTime } from "../lib/time";
@@ -179,7 +179,7 @@ function Workers({ view }: { view: TodayView }) {
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[15px] font-medium">{w.name}</p>
                     <p className="truncate text-[13px] text-muted">
-                      {w.department}
+                      {departmentText(w.department)}
                       {w.scheduledStart && w.scheduledEnd && `, ${formatWallTime(w.scheduledStart)}–${formatWallTime(w.scheduledEnd)}`}
                       {!w.enrolled && ", face not enrolled"}
                     </p>
@@ -226,7 +226,7 @@ function Departments({ rows }: { rows: DepartmentRow[] }) {
             return (
               <li key={d.department + d.scheduleName} className="px-4 py-3">
                 <div className="flex items-baseline justify-between gap-2">
-                  <p className="min-w-0 truncate font-medium">{d.department}</p>
+                  <p className={cx("min-w-0 truncate font-medium", !d.department && "text-muted")}>{departmentText(d.department)}</p>
                   <Pill tone={COVERAGE[d.status].tone}>{COVERAGE[d.status].text}</Pill>
                 </div>
                 <p className="text-[13px] text-muted">

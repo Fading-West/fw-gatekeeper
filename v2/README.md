@@ -78,7 +78,7 @@ npm run e2e -- --backend-only                                    # no face/kiosk
 `npm run convex:local`).
 
 Loading the worker list from Excel: People > Import (admins and supervisors) takes an .xlsx, a .csv, or cells pasted
-from Excel (a names-only list works too), finds the heading row, previews new / changed / unchanged rows and problems,
+from Excel (a names-only list works too; departments are optional and can be set later), finds the heading row, previews new / changed / unchanged rows and problems,
 then imports in batches; re-importing the same sheet changes nothing. Its end-to-end check against a real local
 backend and the real dashboard in headless Chromium (stop `npm run convex:local` first; it needs a fresh `.convex/`):
 `PLAYWRIGHT_MODULE=<playwright>/index.mjs bash scripts/e2e-roster-import.sh` (ports via `E2E_CLOUD_PORT`,

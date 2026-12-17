@@ -60,3 +60,15 @@ it("several names pasted into the name field open the import preview with them",
   await act(async () => one.name().props.onPaste({ clipboardData: { getData: () => "Ana Ruiz" }, preventDefault: vi.fn() }));
   expect(mocks.navigate).not.toHaveBeenCalled();
 });
+it("department is optional: a worker is added without one, and the field says it can be set later", async () => {
+  mocks.create.mockResolvedValue({ workerId: "worker-a" });
+  const { tree, button, name, dept } = await openAdd();
+  expect(dept().props.required).toBeFalsy();
+  const out = JSON.stringify(tree.toJSON());
+  expect(out).toContain("Department (optional)");
+  expect(out).toContain("Schedules are matched by department. It can stay empty and be set later.");
+  await act(async () => name().props.onChange({ target: { value: "Worker A" } }));
+  await act(async () => button("Save and add another").props.onClick());
+  expect(mocks.create).toHaveBeenCalledWith({ name: "Worker A", employeeId: undefined, department: "" });
+  expect(out).not.toContain("Enter a name and a department.");
+});
