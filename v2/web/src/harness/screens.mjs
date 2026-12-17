@@ -43,6 +43,16 @@ const addAnother = async (page) => {
   await page.getByText("Added Rosa Delgado").waitFor();
 };
 
+const addAdmin = async (page) => {
+  await page.getByRole("button", { name: "Add account" }).click();
+  const dialog = page.locator("dialog[open]");
+  await dialog.getByLabel("Name", { exact: true }).fill("Sam Rivera");
+  await dialog.getByLabel("Email").fill("sam@example.com");
+  await dialog.getByRole("radio", { name: /^Admin/ }).check();
+  await dialog.getByRole("button", { name: "Create account" }).click();
+  await page.getByText("won't be shown again").waitFor();
+};
+
 /** [name, url, optional interaction] */
 const SHOTS = [
   ["login", "/login?signedout=1"],
@@ -87,6 +97,18 @@ const SHOTS = [
   ["records", "/records"],
   ["records-hours", "/records?tab=hours", (p) => p.getByRole("button", { name: "Show hours" }).click()],
   ["settings", "/settings"],
+  ["settings-add-account", "/settings", (p) => p.getByRole("button", { name: "Add account" }).click()],
+  ["settings-sign-in-card", "/settings", addAdmin],
+  ["settings-reset-form", "/settings", async (p) => {
+    await p.getByRole("button", { name: "Manage Pat Singh" }).click();
+    await p.getByRole("button", { name: "Reset password" }).click();
+  }],
+  ["settings-reset-card", "/settings", async (p) => {
+    await p.getByRole("button", { name: "Manage Pat Singh" }).click();
+    await p.getByRole("button", { name: "Reset password" }).click();
+    await p.locator("dialog[open] form").getByRole("button", { name: "Reset password" }).click();
+    await p.getByText("won't be shown again").waitFor();
+  }],
   ["settings-recompute-stopped", "/settings?recompute=stopped"],
   ["today-recompute-stopped", "/?recompute=stopped"],
   ["error-state", "/?fail=today:get"],

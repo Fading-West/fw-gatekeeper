@@ -84,6 +84,12 @@ backend and the real dashboard in headless Chromium (stop `npm run convex:local`
 `PLAYWRIGHT_MODULE=<playwright>/index.mjs bash scripts/e2e-roster-import.sh` (ports via `E2E_CLOUD_PORT`,
 `E2E_SITE_PORT`, `E2E_DASHBOARD_PORT`; screenshots in `E2E_SHOTS_DIR`).
 
+Adding dashboard accounts: Settings > Add account (admins) asks for a name, an email and a role, and fills in a
+temporary password; Create account shows a one-time sign-in card (link, email, password) with Copy. No email is sent.
+They choose their own password at first sign-in. Manage > Reset password shows the same card. End to end, same
+setup as the import check: `PLAYWRIGHT_MODULE=<playwright>/index.mjs bash scripts/e2e-dashboard.sh scripts/e2e-add-account.mjs`
+(adds an admin, then signs in as them in a fresh browser with the copied details).
+
 Importing v1 data (here: synthetic exports and the local backend):
 `npm run import:v1 -- --export spec/fixtures/v1-export --actor-email admin@example.com [--dry-run]`.
 It prints a summary and writes a JSON report (`--report FILE`). A rerun updates what changed in v1

@@ -56,7 +56,8 @@ export function Button({
 
 // ---------------------------------------------------------------- form fields
 
-const control =
+/** Class names of a text field's input, for inputs laid out by hand inside a Field. */
+export const control =
   "w-full min-h-10 rounded-md border border-line bg-surface px-3 text-[15px] text-ink placeholder:text-muted/70 focus:border-action";
 
 export function Field({
