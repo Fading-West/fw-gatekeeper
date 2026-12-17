@@ -105,6 +105,7 @@ for (const op of operations) {
       // Latch before the first await. Even if restored during verification, a
       // disabled request can only seal a valid current grant, never advance it.
       const gateClosed = !enabled(url.origin);
+      const monitorPin = process.env.FWG_BENCH_MONITOR_SHA256;
       const denied = () => gateClosed ? hidden() : error(403, "BENCH_DENIED", "Bench request denied.");
       if (url.href !== url.origin + path || req.headers.has("authorization") ||
           req.headers.get("content-type") !== "application/json" ||
@@ -125,7 +126,8 @@ for (const op of operations) {
         if (!(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey,
           sig as BufferSource, message))) return denied();
         const proof = op === "status" ? null : await monitorProof(req.headers.get("x-bench-monitor"), device, message);
-        const signed = { gateClosed, origin: url.origin, device, raw, proof };
+        const signed = { gateClosed, origin: url.origin, device, raw,
+          proof: proof && proof.monitor === monitorPin ? proof : null };
         const reply = op === "preflight" || op === "status"
           ? await ctx.runMutation(internal.bench.observe, { ...signed, op })
           : await ctx.runMutation(internal.bench.advance, { ...signed, op });

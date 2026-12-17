@@ -39,11 +39,11 @@ async function signer() {
   return {
     monitor: hash(rawKey),
     device: hash(point),
-    async sign(path: string, raw: string, origin = site, at = Date.now()) {
+    async sign(path: string, raw: string, origin = site, at = Date.now(), target = hash(point)) {
       const data = Buffer.from(`fwg-bench-v2\nPOST\n${origin}\n${path}\n${raw}`);
       const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, data);
       const digest = hash(data);
-      const text = ["fwg-v1-observer-v1", hash(point), digest, at, digest].join("\n");
+      const text = ["fwg-v1-observer-v1", target, digest, at, digest].join("\n");
       const proof = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, observer.privateKey, Buffer.from(text));
       const header = [rawKey.toString("base64"), at, digest, Buffer.from(proof).toString("base64")].join(".");
       return { "x-bench-monitor": header, "content-type": "application/json", "x-bench-key": point.toString("base64"),
@@ -767,7 +767,7 @@ test.each(["missing", "bad signature", "body", "route", "future", "stale", "rota
     if (fault === "bad signature") headers.set(field, headers.get(field)!.slice(0, -9) + "AAAAAAAA=");
     if (fault === "body") headers.set(field, (await r.device.sign(path, body + " "))[field]);
     if (fault === "route") headers.set(field, (await r.device.sign(prefix + "finish", body))[field]);
-    if (fault === "wrong key") headers.set(field, (await (await signer()).sign(path, body))[field]);
+    if (fault === "wrong key") headers.set(field, (await (await signer()).sign(path, body, site, start, r.device.device))[field]);
     if (fault === "rotation") vi.stubEnv("FWG_BENCH_MONITOR_SHA256", "d".repeat(64));
     if (fault === "future") headers.set(field, (await r.device.sign(path, body, site, start + 1))[field]);
     if (fault === "stale") vi.setSystemTime(start + 2000);
@@ -823,3 +823,36 @@ test("monitor loss is owner-bound and races the actual current effect", async ()
   expect((await r.post("open", r.payloads[0])).status).toBe(403);
   expect(await ordinary(r.t)).toEqual(r.before);
 });
+
+test("a monitor pin restored during device verification still fences the current effect", async () => {
+  const r = await rig();
+  const path = prefix + "open";
+  const body = canonicalJson(r.makeBody(r.payloads[0]));
+  const headers = await r.device.sign(path, body);
+  const verify = crypto.subtle.verify.bind(crypto.subtle);
+  vi.stubEnv("FWG_BENCH_MONITOR_SHA256", "");
+  const spy = vi.spyOn(crypto.subtle, "verify").mockImplementationOnce(async (...args) => {
+    vi.stubEnv("FWG_BENCH_MONITOR_SHA256", r.device.monitor);
+    return verify(...args);
+  });
+  try {
+    expect((await r.t.fetch(path, { method: "POST", body, headers })).status).toBe(403);
+    expect(await r.evidence()).toMatchObject({ commits: [], stop: { reason: "monitor" } });
+  } finally { spy.mockRestore(); }
+});
+
+for (const [i, op] of steps.entries()) {
+  test("device signature and ticket alone cannot authorize " + op, async () => {
+    const r = await rig();
+    await r.through(i);
+    const previous = await r.record();
+    const path = prefix + op;
+    const body = canonicalJson(r.makeBody(r.payloads[i]));
+    const headers = new Headers(await r.device.sign(path, body));
+    headers.delete("x-bench-monitor");
+    expect((await r.t.fetch(path, { method: "POST", body, headers })).status).toBe(403);
+    expect(await r.record()).toEqual({ ...previous, stop: { reason: "monitor", observedAt: start } });
+    expect((await r.post(op, r.payloads[i])).status).toBe(403);
+    expect(await ordinary(r.t)).toEqual(r.before);
+  });
+}
