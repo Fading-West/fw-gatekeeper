@@ -14,18 +14,21 @@ const mock = vi.hoisted(() => ({
   target: { deployment: "https://synthetic-a.convex.cloud", timezone: "UTC" },
   schedule: "c".repeat(64) as string | null,
   coverage: null as { scheduled: number; unscheduled: number; inactive: number } | null,
-  approve: vi.fn(), apply: vi.fn(), query: vi.fn(),
+  fresh: vi.fn(), approve: vi.fn(), apply: vi.fn(), query: vi.fn(),
 }));
 vi.mock("../lib/session", () => ({ useSession: () => ({ isAdmin: mock.admin, tz: "UTC", me: { memberId: "a" } }) }));
 vi.mock("convex/react", () => ({
+  useConvex: () => ({ query: mock.fresh }),
   useQuery: (_: unknown, args: { header: PacketHeader; rowsHash: string }) => {
     mock.query(args);
-    return {
+    const snapshot = {
       phase: mock.phase, reason: mock.reason, approvalId: mock.id, target: mock.target,
       digest: mock.digest === undefined ? headerDigest(args.header, args.rowsHash, mock.target) : mock.digest,
       scheduleDigest: mock.phase === "ready" || mock.phase === "approved" ? mock.schedule : null,
       coverage: mock.phase === "approved" || mock.phase === "applied" ? mock.coverage : null,
     };
+    mock.fresh.mockResolvedValue(snapshot);
+    return snapshot;
   },
   useMutation: (ref: Parameters<typeof getFunctionName>[0]) => getFunctionName(ref).endsWith(":apply") ? mock.apply : mock.approve,
 }));
@@ -185,8 +188,8 @@ it("a deterministic refusal says nothing was written and requires fresh confirma
   await click("Record approval");
   expect(rendered()).toContain("Refused: Schedules changed. Nothing was written.");
   expect(rendered()).not.toContain("Response uncertain");
-  expect(checkbox()!.props.checked).toBe(false);
-  expect(button("Record approval")!.props.disabled).toBe(true);
+  expect(checkbox()).toBeUndefined();
+  expect(button("Record approval")).toBeUndefined();
   await paint({ schedule: "f".repeat(64) });
   await check();
   await click("Record approval");
@@ -288,4 +291,27 @@ it.each([
   expect(rendered()).toContain(message);
   expect(checkbox()).toBeUndefined();
   expect(text()).not.toContain("Record approval");
+});
+
+it("a changed target cannot restore an old confirmation when the original target returns", async () => {
+  await open();
+  await check();
+  await paint({ target: { ...target, timezone: "America/Chicago" } });
+  expect(checkbox()).toBeUndefined();
+  await paint({ target });
+  expect(button("Record approval")!.props.disabled).toBe(true);
+});
+
+it("blocks closing during a fresh check and cancels dispatch when admin access disappears", async () => {
+  await open();
+  await check();
+  let finish!: () => void;
+  const snapshot = await mock.fresh();
+  mock.fresh.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(snapshot); }));
+  await click("Record approval");
+  expect(button("Close preview")!.props.disabled).toBe(true);
+  await paint({ admin: false });
+  await act(async () => finish());
+  expect(mock.approve).not.toHaveBeenCalled();
+  expect(tree.toJSON()).toBeNull();
 });

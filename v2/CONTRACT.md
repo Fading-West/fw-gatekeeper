@@ -197,14 +197,20 @@ dual-version schema and reader even if the advisory UI and query are disabled.
 
 ### 5.4 People
 
-The one-time [ShiftBoard initial import](docs/SHIFTBOARD-IMPORT.md) adds six administrator-only functions.
+The one-time [initial workbook import](docs/SHIFTBOARD-IMPORT.md) adds six administrator-only functions.
 All check session expiry on execution. Packet v3 (`domain/shiftBoardImport.ts`) carries `version: 3`, the input and
-review hashes, reviewer, `asOf`, workbook provenance `source: { workbookSha256, sheet }`, the owner-authorized `count`
+review hashes, reviewer, `asOf`, workbook provenance `source: { workbookSha256, sheet, namedRoster? }`, the owner-authorized `count`
 (1..250, a transaction bound, not a cohort choice) and exactly `count` rows. Each row has a `sourceRow` (original
 1-based sheet row, strictly ascending) and a `sourceId` unique under the employee-ID alias fold: either opaque with no `!` or exactly
 `<sheet>!<sourceRow>`. The digest is
 `headerDigest(header, rowsDigest(rows), { deployment, timezone })`. The server never pads, truncates or splits.
 Every row requires an explicit active decision and a source status (boolean or verified absence as null).
+
+The owner-selected workbook uses `namedRoster: { roleOnlyRows, representedOnce }`. Four distinct role-only
+rows are excluded. The 160-row selection requires `representedOnce: null`. The provisional 159-row
+selection requires an explicit `{ retainedRow, additionalRow }` mapping. Only the retained row is selected.
+All rows must be active with exact sheet locators and no employee numbers. The receipt returns the
+sealed source for these packets. This records provenance without verifying identity.
 
 A same-day approval pin and separate device-free attestation are required for initial writes. Approval requires
 `expectedScheduleDigest` equal to the current active-schedule digest. It stores that digest and the reviewed
@@ -215,7 +221,7 @@ transaction. Approval, apply, readiness and retirement require a quiet target: n
 counter, no schedule rebuild or forward jobs, and no device or attendance evidence. Evidence is any row in
 `kiosks`, `benchGrants`, `alertEpisodes`, `alertEmails`, `pendingEnrollments`, `cancelledEnrollmentKeys`,
 `recognitionAttempts`, `punches`, `corrections`, `shifts`, `exceptions`, `closeouts` or `closeoutHistory`, any
-audit row with a kiosk actor or targeting those tables or `workers`, or a member with kiosk PIN failures.
+audit row with kiosk actor kind, a kiosk actor ID or targeting those tables or `workers`, or a member with kiosk PIN failures.
 Evidence is never deleted to qualify a site.
 
 `shiftBoardImports` stores approval metadata, lifecycle, `version`, `count`, `source`, `rowsHash`,
@@ -224,21 +230,22 @@ digest of the record and roster. The snapshot verifies `count` rows for v3. Reco
 v2 receipts of exactly 84 rows, verified with the unchanged algorithm. A legacy approval can be cancelled but
 never applied. Existing worker and V1 shapes stay unchanged.
 
-`readiness` takes `{ header, rowsHash }` before any row is sent. The server computes the digest for its own target
-and returns `{ phase, reason, approvalId, digest, target, scheduleDigest, coverage }`. `phase` is `ready`,
+`readiness` takes `{ header, rowsHash, checkId? }` before any row is sent. The server computes the digest for its own target
+and returns `{ phase, reason, approvalId, digest, target, scheduleDigest, coverage, schedules? }`. `phase` is `ready`,
 `approved`, `applied`, `blocked` or `reconcile`. `reason` is null or one of `invalid` (malformed header, digest
 null), `not-enabled`, `device-free`, `date`, `consumed` (review already used by a cancelled record), `occupied`
 (another record or approver holds the slot), `not-quiet`, `schedule-changed`, `receipt`, `retired` or `legacy`.
 `scheduleDigest` is set only for `ready` and `approved`. `coverage` comes from the stored record for `approved`
-and `applied`. `applied` is still reported after the pin is removed.
+and `applied`. Ready and approved previews include active schedule definitions when present. A fresh
+`checkId` separates the click-time query from the preview subscription. `applied` is still reported after the pin is removed.
 
 | Function | Kind | Roles | Args | Returns |
 |---|---|---|---|---|
-| `shiftBoardImport.readiness` | query | A | `{ header, rowsHash }` | `{ phase, reason, approvalId, digest, target, scheduleDigest, coverage }` |
+| `shiftBoardImport.readiness` | query | A | `{ header, rowsHash, checkId? }` | `{ phase, reason, approvalId, digest, target, scheduleDigest, coverage, schedules? }` |
 | `shiftBoardImport.approve` | mutation | A | `{ batch, digest, ownerApproved: true, expectedScheduleDigest }` | approval ID |
 | `shiftBoardImport.recover` | query | A (approver) | `{ digest }` | current approval ID |
 | `shiftBoardImport.apply` | mutation | A (approver) | `{ approvalId, digest, batch, expectedScheduleDigest }` | `{ created, active, inactive }` |
-| `shiftBoardImport.receipt` | query | A | `{ approvalId, digest }` | `{ state, bindings, intact }` |
+| `shiftBoardImport.receipt` | query | A | `{ approvalId, digest }` | `{ state, bindings, intact, source? }` |
 | `shiftBoardImport.retire` | mutation | A | `{ approvalId, digest, expectedState, reason }` | `{ deactivated }` |
 
 | Function | Kind | Roles | Args | Returns |

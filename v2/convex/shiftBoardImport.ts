@@ -4,7 +4,7 @@ import { canonicalJson, sha256HexSync } from "../domain/digest";
 import { resolveSchedule } from "../domain/engine";
 import {
   cleanText, deviceFreeDigest, directoryDigest, headerDigest, LEGACY_SHIFTBOARD_SIZE, PACKET_VERSION, rowsDigest,
-  scheduleDigest, SHIFTBOARD_MAX_ROWS, structuralProblem, validSheet, aliasKey,
+  scheduleDigest, SHIFTBOARD_MAX_ROWS, structuralProblem, validSheet, validNamedRoster, aliasKey,
   type ImportTarget, type PacketHeader, type ReviewedDirectory,
 } from "../domain/shiftBoardImport";
 import { factoryDateOf, isFactoryDate, minuteFloor, wallTimeToInstant } from "../domain/time";
@@ -14,9 +14,8 @@ import { activeSchedules, recomputeWorker } from "./engine";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { A, audit, bumpRoster, fail, getSettings, memberActor, normalizeEmployeeId, requireDate, requireMember, requireText, rosterCounter } from "./lib";
-import { importCoverage, importState, sourceBinding } from "./schema";
+import { importCoverage, importState, sourceBinding, workbookSource as source } from "./schema";
 
-const source = v.object({ workbookSha256: v.string(), sheet: v.string() });
 const headerFields = {
   version: v.literal(3), inputHash: v.string(), reviewHash: v.string(), asOf: v.string(), reviewer: v.string(),
   source, count: v.number(),
@@ -74,6 +73,8 @@ function headerValid(h: PacketHeader, rowsHash: string) {
   return h.version === PACKET_VERSION && hash(h.inputHash) && hash(h.reviewHash) && hash(rowsHash) &&
     cleanText(h.reviewer) && cleanText(h.asOf) && isFactoryDate(h.asOf) &&
     hash(h.source.workbookSha256) && validSheet(h.source.sheet) &&
+    (h.source.namedRoster === undefined || (validNamedRoster(h.source.namedRoster)
+      && h.count === (h.source.namedRoster.representedOnce ? 159 : 160))) &&
     Number.isSafeInteger(h.count) && h.count >= 1 && h.count <= SHIFTBOARD_MAX_ROWS;
 }
 
@@ -139,6 +140,8 @@ function requireNotStarted(starts: Iterable<string>, asOf: string, timezone: str
 
 async function hasEvidence(ctx: QueryCtx) {
   for (const table of EVIDENCE_TABLES) if (await ctx.db.query(table).first()) return true;
+  // A partial restore can retain either side of the actor record independently.
+  if (await ctx.db.query("auditLog").withIndex("by_actor_kind", q => q.eq("actorKind", "kiosk")).first()) return true;
   if (await ctx.db.query("auditLog").withIndex("by_actor_kiosk", q => q.gt("actorKioskId", null)).first()) return true;
   for (const t of EVIDENCE_AUDIT_TARGETS) {
     if (await ctx.db.query("auditLog").withIndex("by_table", q => q.eq("targetTable", t)).first()) return true;
@@ -268,8 +271,13 @@ async function seal(ctx: QueryCtx, doc: Approval) {
 // for its own target, so a pin copied from another deployment reads "not-enabled". Deterministic refusals
 // are returned, not thrown. The authoritative checks still run again inside each write transaction.
 export const readiness = query({
-  args: { header, rowsHash: v.string() },
+  // A unique click-time argument forces a separate query from the cached subscription.
+  args: { header, rowsHash: v.string(), checkId: v.optional(v.string()) },
   returns: v.object({
+    schedules: v.optional(v.array(v.object({
+      _id: v.id("schedules"), name: v.string(), days: v.array(v.number()), start: v.string(), end: v.string(),
+      department: v.union(v.string(), v.null()), active: v.boolean(),
+    }))),
     phase, reason, approvalId: v.union(v.id("shiftBoardImports"), v.null()), digest: v.union(v.string(), v.null()),
     target: v.object({ deployment: v.string(), timezone: v.string() }),
     scheduleDigest: v.union(v.string(), v.null()), coverage: v.union(importCoverage, v.null()),
@@ -277,8 +285,9 @@ export const readiness = query({
   handler: async (ctx, a) => {
     const actor = await admin(ctx);
     const target = await targetOf(ctx);
-    type Extra = { approvalId?: Id<"shiftBoardImports">; digest?: string; scheduleDigest?: string; coverage?: Coverage | null };
+    type Extra = { schedules?: ScheduleDef[]; approvalId?: Id<"shiftBoardImports">; digest?: string; scheduleDigest?: string; coverage?: Coverage | null };
     const out = (phase: "ready" | "approved" | "applied" | "blocked" | "reconcile", reason: Reason | null, x: Extra = {}) => ({
+      ...(x.schedules?.length ? { schedules: x.schedules } : {}),
       phase, reason, approvalId: x.approvalId ?? null, digest: x.digest ?? null, target,
       scheduleDigest: x.scheduleDigest ?? null, coverage: x.coverage ?? null,
     });
@@ -295,9 +304,9 @@ export const readiness = query({
       if (doc.version !== PACKET_VERSION) return out("reconcile", "legacy", mine);
       const problem = await writeProblem(ctx, digest, a.header.asOf, target);
       if (problem) return out("blocked", problem, mine);
-      const schedules = scheduleDigest(await activeSchedules(ctx));
-      if (schedules !== doc.scheduleDigest) return out("reconcile", "schedule-changed", mine);
-      return out("approved", null, { ...mine, scheduleDigest: schedules });
+      const schedules = await activeSchedules(ctx);
+      if (scheduleDigest(schedules) !== doc.scheduleDigest) return out("reconcile", "schedule-changed", mine);
+      return out("approved", null, { ...mine, schedules, scheduleDigest: doc.scheduleDigest });
     }
     // The digest binds the review hash, so a cancelled review covers a cancelled digest too.
     const used = await ctx.db.query("shiftBoardImports").withIndex("by_review_hash", q => q.eq("reviewHash", a.header.reviewHash)).take(8);
@@ -305,7 +314,8 @@ export const readiness = query({
     if (doc || await slotTaken(ctx)) return out("blocked", "occupied", { digest });
     const problem = await writeProblem(ctx, digest, a.header.asOf, target);
     if (problem) return out("blocked", problem, { digest });
-    return out("ready", null, { digest, scheduleDigest: scheduleDigest(await activeSchedules(ctx)) });
+    const schedules = await activeSchedules(ctx);
+    return out("ready", null, { digest, schedules, scheduleDigest: scheduleDigest(schedules) });
   },
 });
 
@@ -419,14 +429,14 @@ export const receipt = query({
   args: key,
   returns: v.object({
     state: importState,
-    bindings: v.array(sourceBinding), intact: v.boolean(),
+    bindings: v.array(sourceBinding), intact: v.boolean(), source: v.optional(source),
   }),
   handler: async (ctx, a) => {
     await admin(ctx);
     const doc = await find(ctx, a);
     await requireScope(ctx, doc);
     const committed = doc.state === "applied" || doc.state === "retired";
-    return { state: doc.state, bindings: doc.bindings, intact: committed && await intact(ctx, doc) };
+    return { state: doc.state, bindings: doc.bindings, ...(doc.source?.namedRoster ? { source: doc.source } : {}), intact: committed && await intact(ctx, doc) };
   },
 });
 

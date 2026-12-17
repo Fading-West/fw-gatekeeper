@@ -8,8 +8,9 @@ import { parseArgs } from "node:util";
 import {
   aliasKey, cleanText, LEGACY_SHIFTBOARD_SIZE, PACKET_VERSION, SHIFTBOARD_MAX_ROWS, SHIFTBOARD_MAX_SOURCE_ROW,
   structuralProblem, validSheet, type ReviewedDirectory, type WorkbookSource,
-  locatorProblem,
+  locatorProblem, validNamedRoster,
 } from "../domain/shiftBoardImport";
+import { canonicalJson } from "../domain/digest";
 import { planDirectory } from "./import-directory";
 
 const APPLICATION_ID = 0x47524b31; // dedicated local rehearsal store
@@ -41,10 +42,12 @@ function sourceKey(value: unknown, synthetic: boolean): string {
 }
 
 function provenance(value: unknown): WorkbookSource {
-  object(value, "workbookSha256 sheet");
+  object(value, "workbookSha256 sheet namedRoster");
   requireThat(typeof value.workbookSha256 === "string" && /^[a-f0-9]{64}$/.test(value.workbookSha256)
     && validSheet(value.sheet), "invalid-provenance");
-  return { workbookSha256: value.workbookSha256, sheet: value.sheet };
+  const { namedRoster } = value;
+  requireThat(namedRoster === undefined || validNamedRoster(namedRoster), "invalid-named-roster");
+  return { workbookSha256: value.workbookSha256, sheet: value.sheet, ...(namedRoster ? { namedRoster } : {}) };
 }
 
 function sourceRow(value: unknown): number {
@@ -99,7 +102,7 @@ export function projectDirectory(input: string, review: string, asOf: string, sy
   if (v3) {
     workbook = provenance(source.source);
     const reviewed = provenance(owner.source);
-    requireThat(reviewed.workbookSha256 === workbook.workbookSha256 && reviewed.sheet === workbook.sheet, "source-mismatch");
+    requireThat(canonicalJson(reviewed) === canonicalJson(workbook), "source-mismatch");
     requireThat(typeof owner.count === "number" && Number.isSafeInteger(owner.count)
       && owner.count >= 1 && owner.count <= SHIFTBOARD_MAX_ROWS, "invalid-count");
     size = owner.count;
@@ -127,6 +130,7 @@ export function projectDirectory(input: string, review: string, asOf: string, sy
     object(row, v3 ? "sourceId sourceRow name department employeeId status" : "sourceId name department employeeId status");
     const sourceId = sourceKey(row.sourceId, synthetic);
     if (v3) {
+      if (workbook?.namedRoster) requireThat(row.employeeId == null, "omit-workbook-number");
       // Original sheet order, as reviewed. Never reorder silently.
       const at = sourceRow(row.sourceRow);
       requireThat(at > last, "source-row-order");

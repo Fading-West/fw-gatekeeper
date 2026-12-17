@@ -17,7 +17,26 @@ export type ReviewedRow = WorkerFields & {
   sourceActive: boolean | null; // explicit null only for a source with no supplied status
 };
 
-export type WorkbookSource = { workbookSha256: string; sheet: string };
+// An explicit owner selection, never inferred from names, row count or department.
+// The additional physical row remains traceable through the retained row's binding.
+export type NamedRoster = {
+  roleOnlyRows: number[];
+  representedOnce: { retainedRow: number; additionalRow: number } | null;
+};
+export type WorkbookSource = { workbookSha256: string; sheet: string; namedRoster?: NamedRoster };
+
+const physical = (r: unknown): r is number =>
+  typeof r === "number" && Number.isSafeInteger(r) && r >= 1 && r <= SHIFTBOARD_MAX_SOURCE_ROW;
+
+export function validNamedRoster(value: unknown): value is NamedRoster {
+  if (!value || typeof value !== "object" || Object.keys(value).length !== 2
+      || !("roleOnlyRows" in value) || !("representedOnce" in value)) return false;
+  const { roleOnlyRows: roles, representedOnce: pair } = value;
+  if (!Array.isArray(roles) || roles.length !== 4 || !roles.every(physical) || new Set(roles).size !== 4) return false;
+  return pair === null || (!!pair && typeof pair === "object" && Object.keys(pair).length === 2
+    && "retainedRow" in pair && "additionalRow" in pair && physical(pair.retainedRow) && physical(pair.additionalRow)
+    && pair.retainedRow !== pair.additionalRow && !roles.includes(pair.retainedRow) && !roles.includes(pair.additionalRow));
+}
 
 export type ReviewedDirectory = {
   version: typeof PACKET_VERSION;
@@ -94,11 +113,17 @@ export function structuralProblem(b: ReviewedDirectory): string | null {
   if (!b.source || !hex(b.source.workbookSha256) || !validSheet(b.source.sheet)) return "provenance";
   if (!Number.isSafeInteger(b.count) || b.count < 1 || b.count > SHIFTBOARD_MAX_ROWS) return "count";
   if (!Array.isArray(b.rows) || b.rows.length !== b.count) return "wrong-count";
+  const named = b.source.namedRoster;
+  if (named !== undefined && (!validNamedRoster(named) || b.count !== (named.representedOnce ? 159 : 160))) return "named-count";
+  const pair = named?.representedOnce;
+  if (pair && !b.rows.some(r => r.sourceRow === pair.retainedRow)) return "missing-retained-row";
   const ids = new Set<string>();
   let last = 0;
   for (const r of b.rows) {
     if (!Number.isSafeInteger(r.sourceRow) || r.sourceRow <= last || r.sourceRow > SHIFTBOARD_MAX_SOURCE_ROW) return "source-row";
     last = r.sourceRow;
+    if (named && (named.roleOnlyRows.includes(r.sourceRow) || pair?.additionalRow === r.sourceRow
+        || r.sourceId !== `${b.source.sheet}!${r.sourceRow}` || !r.active || r.employeeId != null)) return "named-roster";
     if (!cleanText(r.sourceId) || r.sourceId !== r.sourceId.trim()) return "source-id";
     if (locatorProblem(r.sourceId, b.source.sheet, r.sourceRow)) return "source-reference";
     const k = aliasKey(r.sourceId);

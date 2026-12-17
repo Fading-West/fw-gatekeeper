@@ -93,3 +93,29 @@ test("requires the workbook flag and refuses the legacy 84-row format", () => {
   expect(existsSync(join(dir, "legacy"))).toBe(false);
   expect(existsSync(join(dir, "no-workbook"))).toBe(false);
 });
+
+test.each([159, 160])("named workbook CLI preserves %i decisions and every excluded row without copying numbers", n => {
+  const roleOnlyRows = [2, 37, 74, 149];
+  const representedOnce = n === 159 ? { retainedRow: 3, additionalRow: 165 } : null;
+  const source = { sheet: "Roster", workbookSha256: hash(workbook), namedRoster: { roleOnlyRows, representedOnce } };
+  const directory = Array.from({ length: 164 }, (_, i) => i + 2)
+    .filter(row => !roleOnlyRows.includes(row) && row !== representedOnce?.additionalRow)
+    .map(sourceRow => ({ sourceRow, sourceId: "Roster!" + sourceRow, name: [3, 165].includes(sourceRow) ? "Generated Twin" : "Generated " + sourceRow }));
+  const compile = (out: string) => {
+    const input = canonicalJson({ source, synthetic: false, asOf: date, directory });
+    save("input.json", input);
+    save("review.json", canonicalJson({ synthetic: false, asOf: date, source, inputSha256: hash(input), count: n,
+      ownerApproved: true, reviewedBy: "Generated", decisions: directory.map(({ sourceRow, sourceId }) =>
+        ({ sourceId, sourceRow, action: "create", status: "active" })) }));
+    save("workbook.xlsx", workbook);
+    return cli(out, "--workbook", join(dir, "workbook.xlsx"));
+  };
+  expect(compile("named").status).toBe(0);
+  const { batch, active } = readPacket(readFileSync(join(dir, "named"), "utf8"), target);
+  expect(batch.source).toEqual(source);
+  expect(active).toBe(n);
+  expect(batch.rows.map(r => r.sourceRow)).toEqual(directory.map(r => r.sourceRow));
+  Object.assign(directory[n - 1], { employeeId: "00123" });
+  expect(compile("forbidden").status).toBe(1);
+  expect(existsSync(join(dir, "forbidden"))).toBe(false);
+});

@@ -254,7 +254,7 @@ const auditOnly = ["kiosks", "benchGrants", "alertEpisodes", "alertEmails", "pen
   "recognitionAttempts", "punches", "corrections", "shifts", "exceptions", "closeouts", "closeoutHistory", "workers",
 ].map(table => `audit:${table}` as const);
 const residuals = ["cancelledEnrollmentKeys", "alertEpisodes", "alertEmails", "benchGrants", "kioskActorEnrollment",
-  "kioskActorOther", "enrollmentDecision", "pinFailures", ...auditOnly] as const;
+  "kioskActorOther", "kioskKindOnly", "enrollmentDecision", "pinFailures", ...auditOnly] as const;
 type Residual = typeof residuals[number];
 
 function seed(t: T, kind: Residual, memberId: Id<"members">) {
@@ -283,6 +283,9 @@ function seed(t: T, kind: Residual, memberId: Id<"members">) {
       await ctx.db.delete(workerId);
     } else if (kind === "kioskActorEnrollment") {
       await lib.audit(ctx, { actor: { kind: "kiosk", id: kioskId }, action: "kioskEnrollments.submit", targetTable: "pendingEnrollments", targetId: "synthetic" });
+    } else if (kind === "kioskKindOnly") {
+      await ctx.db.insert("auditLog", { actorKind: "kiosk", actorKioskId: null, actorMemberId: null,
+        action: "synthetic.restore", targetTable: "settings", targetId: "synthetic", at: now, reason: null, details: null });
     } else if (kind === "kioskActorOther") {
       await lib.audit(ctx, { actor: { kind: "kiosk", id: kioskId }, action: "synthetic.other", targetTable: "settings", targetId: "synthetic" });
     } else if (kind === "enrollmentDecision") {

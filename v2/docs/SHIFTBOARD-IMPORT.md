@@ -1,4 +1,4 @@
-# ShiftBoard initial import
+# Initial workbook import
 
 This is a local candidate for one owner-reviewed directory extracted from a pinned workbook. The owner
 review states the cohort size; nothing here pads, truncates, splits or chooses rows. Initial writes
@@ -22,7 +22,7 @@ use. A zero queue report, recent heartbeat, or empty database cannot rule out of
   and no device or attendance evidence of any kind: kiosk rows (including retired devices), bench
   grants, alert episodes or emails, enrollment requests or cancelled enrollment keys, recognition
   attempts, punches, corrections, shifts, exceptions, closeouts or closeout history, kiosk-actor audit
-  entries, audit entries targeting any of those, or kiosk PIN failures. A partial restore that removed
+  entries (including a surviving kiosk actor kind without its ID or an ID without the kind), audit entries targeting any of those, or kiosk PIN failures. A partial restore that removed
   the kiosk but kept any one of these still blocks the import. Never delete evidence to qualify a site.
   Existing admin accounts and schedules are compatible. The guards run again on every write.
 - Have the owner confirm source freshness, authority, effective date, explicit decisions and schedule
@@ -38,13 +38,30 @@ use. A zero queue report, recent heartbeat, or empty database cannot rule out of
   or partial coverage is acceptable is the owner's decision; the dashboard only shows it.
   Do not backdate, change a schedule or infer eligibility to get an import through.
 
-## Owner decisions still open
+## Owner-selected workbook
 
-These are not decided here. Record each with the owner before any live use.
+The workbook is the sole source. Include every named person, including subcontractors, as active.
+Exclude the four role-only placeholders. Omit employee numbers entirely from the extract and the
+review. Use only the original sheet and row for each source ID. Gatekeeper generates the worker IDs.
 
-- The authoritative workbook revision, the sheet and the exact selection of rows (and therefore the count).
-- Whether the shown schedule coverage, including zero, is acceptable on the effective date.
-- Whether retirement requires an independent second approval.
+For this cohort, require the same `source.namedRoster` in both the extract and the owner review.
+The offline compiler, dashboard reader and server check it. The operator must verify this scope before
+pinning a digest. Older general-purpose packets remain compatible and do not express this policy.
+Removing or changing the scope invalidates the original digest.
+
+- `roleOnlyRows` lists four distinct physical sheet row numbers. None can be selected.
+- `representedOnce: null` requires 160 separate active rows.
+- `representedOnce: { retainedRow, additionalRow }` requires 159 active rows. Both numbers must be
+  distinct from the placeholders and each other. Only the retained row appears in the selection.
+  The source in the receipt links the other row to that retained row's system-generated worker ID.
+  Keep the original row numbers even across gaps. Never infer a relationship from equal names.
+- The 159-person choice is provisional. Verify the pair with the owner before live attendance or
+  biometric enrollment. The metadata records a selection, not proof of identity. Use a fresh review
+  if the decision changes. No live import is authorized.
+
+The workbook hash and physical rows bind the selection. The owner still needs to confirm the exact
+revision, sheet, rows, identity decision, effective date and schedule coverage. Recovery authority,
+payroll and cutover remain open. No automated rule determines whether zero coverage is acceptable.
 
 ## Independent review and release gates
 
@@ -121,7 +138,7 @@ npm run --silent import:packet -- --input "$SOURCE" --review "$DECISIONS" --work
 ```
 
 The designated fictional staging URL is excluded. The disconnected product build also has no eligible
-backend. In a separately authorized build an admin can open People → Initial ShiftBoard import. Opening
+backend. In a separately authorized build an admin can open People → Initial workbook import. Opening
 the packet checks it locally and requests readiness using only the packet header and a digest of the
 rows. The server returns its own deployment, timezone and digest. The dashboard sends nothing further
 unless all three equal the local values; otherwise it shows a target or digest mismatch. Confirm the
@@ -130,15 +147,18 @@ approval. A missing department or employee ID shows as an italic *none*, distinc
 
 Only an enabled and pinned target can offer approval. Record approval, then separately confirm creation
 after reading the coverage line: "On <date>: S of A active workers have a scheduled shift; U have no
-matching schedule; I inactive." The confirmation clears whenever the phase, approval ID, schedule digest
-or coverage changes. No confirmation or button is shown while a request is in flight. Immediately before
-each send the dashboard checks that the factory date still equals the packet date; after midnight it
-refuses locally and asks you to reload the packet. Each transaction validates the scope and current
+matching schedule; I inactive." When active schedules exist, the preview also shows the applicable shift
+and whether it comes from the department or default schedule. The confirmation clears whenever the
+target, digest, phase, approval ID, schedule definitions or coverage changes. No confirmation or button is shown while a request is in flight. Immediately before
+each send the dashboard uses a unique check ID to query readiness separately from the subscription.
+It verifies the target, digest, approval and schedule state again, recomputes the local packet digest
+and checks the factory date before and after the query. A mismatch withholds the rows. The close
+button stays disabled until the request settles. Each transaction validates the scope and current
 authorization again. A readiness result cannot guarantee the later transaction. Closing the preview
 cannot cancel a submitted request.
 
 A server refusal is deterministic: the dashboard shows "Refused: … Nothing was written." and waits for
-readiness and a fresh confirmation. Any other failure shows "Response uncertain". That clears only when
+a changed readiness result or reopening the packet and a fresh confirmation. Any other failure shows "Response uncertain". That clears only when
 readiness shows the step the request would have produced (an approval ID after approval, the committed
 receipt after creation), and then only the resulting state is shown.
 
@@ -217,3 +237,14 @@ The tests use synthetic identities, invented workbook bytes, in-memory Convex ha
 requests and local SQLite. They exercise 159- and 160-row cohorts without employee IDs. The harness
 serializes top-level transactions. Verify hosted races, real network loss, offline devices and the
 operator controls independently before considering any live use.
+
+
+## Hosted checks still required
+
+The local capacity tests exercise 159 and 160 active workers with 200 active schedules. Verify the
+hosted transaction budgets for index ranges, documents and bytes read and written, execution time,
+argument and response size, stored receipt size and concurrent retries. Include the schedule payload
+and both roster conflict indexes. Confirm the audit index `by_actor_kind` is ready before use.
+An emulator result cannot establish hosted headroom. A capacity failure must abort the entire operation.
+Do not split the approved cohort or bypass a guard. Test genuine browser subscription delays, changing
+sessions, stale responses and loss of connectivity before release.

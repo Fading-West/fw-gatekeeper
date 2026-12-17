@@ -25,7 +25,7 @@ export function readPacket(raw: string, target: ImportTarget) {
   requireValid(canonicalJson(packet) === raw.trim(), "canonical");
   fields(packet, "version inputHash reviewHash reviewer asOf source count rows", "fields");
   requireValid(packet.version === 3, "version");
-  fields(packet.source, "workbookSha256 sheet", "provenance");
+  fields(packet.source, "workbookSha256 sheet namedRoster", "provenance");
   requireValid(cleanText(packet.asOf) && isFactoryDate(packet.asOf), "date");
   requireValid(Array.isArray(packet.rows), "rows");
   const employees = new Set<string>();
