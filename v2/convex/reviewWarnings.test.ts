@@ -283,3 +283,27 @@ test("a page revision catches both a skipped pair and a replacement at unchanged
   expect(restart.revision).toBe(replacement.revision);
   expect(new Set([...restart.rows, ...replacement.rows].map(r => r.ref)).size).toBe(before.total);
 });
+
+test("a change confined to the exported hours invalidates review even with identical counts and blockers", async () => {
+  const d = await setupDay();
+  await d.a(punchRow(d.worker, "in", start));
+  await d.a(punchRow(d.worker, "out", end));
+  const seen = await d.get();
+  const viewer = await addMember(d.t, "viewer");
+  expect((await viewer.as.query(api.closeouts.get, { date })).reviewDigest).toBeUndefined();
+  // Isolate the projection used by records.hours from the other digest inputs.
+  await d.t.run(async ctx => {
+    const shift = (await ctx.db.query("shifts").withIndex("by_date", q => q.eq("factoryDate", date)).unique())!;
+    await ctx.db.patch(shift._id, { hoursMs: shift.hoursMs! - 1 });
+  });
+  const fresh = await d.get();
+  expect(fresh.current).toEqual(seen.current);
+  expect(fresh.blockerDigest).toBe(seen.blockerDigest);
+  expect(fresh.reviewDigest).not.toBe(seen.reviewDigest);
+  const before = await signatures(d);
+  await expectCode(d.as.mutation(api.closeouts.save, {
+    date, action: "complete", expectedRevision: null, acknowledge: true, notes: "Reviewed",
+    blockerDigest: seen.blockerDigest, expectedReviewDigest: seen.reviewDigest,
+  }), "CLOSEOUT_REVIEW_CHANGED");
+  expect(await signatures(d)).toEqual(before);
+});
