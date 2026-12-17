@@ -17,7 +17,7 @@ export const ALL: Role[] = ["admin", "supervisor", "viewer"];
 export const AS: Role[] = ["admin", "supervisor"];
 export const A: Role[] = ["admin"];
 
-/** Signed-in member with a current session, or null. Privileged operations can check the deadline before cron cleanup. */
+/** Mutations always check the deadline. Sensitive queries can also opt in before cron cleanup. */
 export async function currentMember(ctx: QueryCtx | MutationCtx, checkExpiry = false): Promise<Doc<"members"> | null> {
   const userId = await getAuthUserId(ctx);
   if (!userId) return null;
@@ -27,7 +27,7 @@ export async function currentMember(ctx: QueryCtx | MutationCtx, checkExpiry = f
   if (!sessionId) return null;
   const session = await ctx.db.get(sessionId);
   if (!session || session.userId !== userId) return null;
-  if (checkExpiry && (!Number.isFinite(session.expirationTime) || session.expirationTime <= Date.now())) return null;
+  if ((checkExpiry || "insert" in ctx.db) && (!Number.isFinite(session.expirationTime) || session.expirationTime <= Date.now())) return null;
   if (member.sessionRevokedAt !== null && session._creationTime <= member.sessionRevokedAt) return null;
   return member;
 }
@@ -68,7 +68,28 @@ export async function getSettings(ctx: QueryCtx | MutationCtx): Promise<{ factor
 export const validSequence = (value: number, head: number) =>
   Number.isSafeInteger(head) && head >= 0 && Number.isSafeInteger(value) && value >= 0 && value <= head;
 
-export function purgePending(applied: number | null, head: number, purge: number | null) {
+type Kiosk = Doc<"kiosks">;
+
+function hasRosterConflict(k: Kiosk, head: number) {
+  const r = k.pendingReceipt;
+  return !!k.rosterConflict || !validSequence(k.rosterAppliedSequence ?? 0, head)
+    || (r !== null && (!validSequence(r.sequence, head) || !validSequence(r.sinceSequence ?? 0, r.sequence)));
+}
+
+export function trustedApplied(k: Kiosk, head: number) {
+  return hasRosterConflict(k, head) ? null : k.rosterAppliedSequence;
+}
+
+// Return an error response (never throw) on device routes so the marker commits.
+// Keep both original sequences and the pending receipt for independent reconciliation.
+export async function markRosterConflict(ctx: MutationCtx, k: Kiosk, head: number) {
+  if (!hasRosterConflict(k, head)) return false;
+  if (!k.rosterConflict) await ctx.db.patch(k._id, { rosterConflict: { head, detectedAt: Date.now() } });
+  return true;
+}
+
+export function purgePending(k: Kiosk, head: number, purge: number | null) {
+  const applied = trustedApplied(k, head);
   return purge !== null && (!validSequence(purge, head) || applied === null || !validSequence(applied, head) || applied < purge);
 }
 
@@ -81,6 +102,15 @@ export async function rosterCounter(ctx: QueryCtx | MutationCtx) {
 export async function bumpRoster(ctx: MutationCtx, purge = false): Promise<number> {
   const { value, doc } = await rosterCounter(ctx);
   const next = value + 1;
+  if (!validSequence(value, value) || !Number.isSafeInteger(next)) fail("INVALID_ARGUMENT", "Reconcile the roster counter.");
+  // Every increment crosses exactly one integer. Even a device that never reconnects
+  // must not gain a valid ack (or receipt) by coincidence. Read both index ranges
+  // before advancing, in the same transaction, including when a batch spans many steps.
+  const applied = await ctx.db.query("kiosks").withIndex("by_applied_sequence", q => q.eq("rosterAppliedSequence", next)).collect();
+  const pending = await ctx.db.query("kiosks").withIndex("by_pending_sequence", q => q.eq("pendingReceipt.sequence", next)).collect();
+  for (const k of new Map([...applied, ...pending].map(k => [k._id, k])).values()) {
+    await markRosterConflict(ctx, k, value);
+  }
   if (doc) await ctx.db.patch(doc._id, { value: next, ...(purge ? { lastPurgeSequence: next } : {}) });
   else await ctx.db.insert("rosterCounter", { key: "roster", value: next, lastPurgeSequence: purge ? next : null });
   return next;

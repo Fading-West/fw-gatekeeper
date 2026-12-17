@@ -268,16 +268,22 @@ export default defineSchema({
     })),
     clock: nullable(v.object({ offsetMs: v.number(), ntpSynced: v.boolean(), observedAt: v.number() })),
     rosterAppliedSequence: nullable(v.number()),
+    // A conflict remains even if the roster later passes the suspect sequence.
+    rosterConflict: v.optional(v.object({ head: v.number(), detectedAt: v.number() })),
     pendingReceipt: nullable(v.object({
       id: v.string(),
       sequence: v.number(),
       sinceSequence: nullable(v.number()), // null = full roster
+      // Missing on legacy receipts. Only explicit null proves the final page was issued.
+      continuation: v.optional(nullable(v.object({ cursor: v.string(), after: v.number() }))),
       issuedAt: v.number(),
     })),
     legacyId: nullable(v.string()),
   })
     .index("by_active", ["active"])
     .index("by_credential_hash", ["credentialHash"])
+    .index("by_applied_sequence", ["rosterAppliedSequence"])
+    .index("by_pending_sequence", ["pendingReceipt.sequence"])
     .index("by_legacy_id", ["legacyId"]),
 
   // One immutable authorization for the isolated negative fixture. No ordinary receipt fields.

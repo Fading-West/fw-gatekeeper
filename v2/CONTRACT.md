@@ -140,6 +140,10 @@ Password rule: `accounts.minPasswordLength` + `accounts.passwordRule`; **10** fa
 checks per hour (R-AUTH-*). Disabling a member or changing/resetting a password sets
 `sessionRevokedAt`; JWTs from sessions created before it are rejected (v1 `convex/access.ts:51-68`).
 
+Member mutations check for a finite, unexpired session at execution, including ordinary and
+bulk worker changes. The shared action authorization query also checks expiry. Session cleanup
+still invalidates subscriptions. Expiration at the exact deadline denies access.
+
 ### 5.2 Today
 
 | Function | Kind | Roles | Args | Returns |
@@ -352,7 +356,12 @@ client never sends a sequence.
   "cursor": "c_…", "done": false }
 ```
 Next pages: `{ "cursor": "c_…", "receiptId": "r_8f1d…" }` until `"done": true`. Pages hold ≤200
-workers ordered by `rosterSequence` (index `by_roster_sequence`, `> sinceSequence`). Inactive or purged
+workers. A pending receipt stores an optional `continuation` with the exact next opaque cursor
+and its server-owned position. The server rotates the cursor on each page and sets the field
+to null only when it returns the final page. Missing (legacy) state cannot authorize an ack.
+Skipped, repeated or replaced cursors and premature acks return 409. Restart with a null cursor.
+A final page proves issuance only. The kiosk remains responsible for applying the roster.
+Rows are ordered by `rosterSequence` (index `by_roster_sequence`, `> sinceSequence`). Inactive or purged
 workers always have `template: null`. Templates whose `modelVersion` ≠ current are sent as `null`.
 
 Kiosk apply (one SQLite transaction): upsert every row; `mode:"full"` also deletes local workers not
@@ -366,6 +375,14 @@ request fails. Preserve local and server evidence and reconcile the target befor
 Success sets `rosterAppliedSequence = receipt.sequence` and clears `pendingReceipt`. Invalid acknowledgments
 appear as null on heartbeat and the kiosk list. Only valid acknowledgments at or above a valid
 `rosterCounter.lastPurgeSequence` confirm a purge (R-BIO-04).
+
+A device with an invalid applied sequence or future pending receipt retains its evidence and
+gets a persistent `rosterConflict` marker (counter at detection and time). Heartbeat and roster
+routes record conflicts. Each increment also checks the applied and pending sequence indexes
+at the new value before advancing, including for disconnected devices. Conflict returns null
+for the displayed applied sequence, keeps active purge warnings pending and blocks roster
+transfer and acknowledgment with 409. Other uploads remain available. Neither counter growth
+nor a full request resolves the marker. Reconciliation requires separate authorization.
 
 ### 6.3 `POST /supervisors`
 

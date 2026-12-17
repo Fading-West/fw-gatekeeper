@@ -58,7 +58,7 @@ export const list = query({
 export const authorize = internalQuery({
   args: { roles: v.array(role), allowPasswordChange: v.optional(v.boolean()) },
   handler: async (ctx, { roles, allowPasswordChange }) => {
-    const m = await requireMember(ctx, roles, { allowPasswordChange });
+    const m = await requireMember(ctx, roles, { allowPasswordChange, checkExpiry: true });
     return { memberId: m._id, email: m.email, role: m.role };
   },
 });

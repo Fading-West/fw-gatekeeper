@@ -89,7 +89,7 @@ export async function buildToday(ctx: QueryCtx, date: string): Promise<TodayView
     attention.push({ kind: "kiosk", severity: critical ? "critical" : "warning", label: `${k.name} ${what}`, href: "/kiosks", count: 1 });
   }
   const { value, lastPurgeSequence } = await rosterCounter(ctx);
-  const purgePending = kiosks.filter((k) => needsPurgeAck(k.rosterAppliedSequence, value, lastPurgeSequence)).length;
+  const purgePending = kiosks.filter((k) => needsPurgeAck(k, value, lastPurgeSequence)).length;
   if (purgePending) attention.push({ kind: "purge", severity: "warning", label: `Face data removal not yet confirmed by ${purgePending} kiosk${purgePending > 1 ? "s" : ""}`, href: "/kiosks", count: purgePending });
   const prev = addDays(date, -1);
   const prevCloseout = await ctx.db.query("closeouts").withIndex("by_date", (q) => q.eq("factoryDate", prev)).unique();

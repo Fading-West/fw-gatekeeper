@@ -8,7 +8,7 @@ import type { AttemptDecision } from "../domain/types";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
-import { A, ALL, AS, audit, fail, memberActor, requireDate, requireMember, requireText, purgePending, rosterCounter, validSequence } from "./lib";
+import { A, ALL, AS, audit, fail, memberActor, requireDate, requireMember, requireText, purgePending, rosterCounter, trustedApplied } from "./lib";
 import { kioskDirection } from "./schema";
 
 export function kioskRow(k: Doc<"kiosks">, head: number, lastPurgeSequence: number | null): KioskRow {
@@ -17,8 +17,8 @@ export function kioskRow(k: Doc<"kiosks">, head: number, lastPurgeSequence: numb
     lastSeenAt: k.lastSeenAt,
     credential: k.credentialHash ? "active" : k.credentialRevokedAt !== null ? "revoked" : "none",
     credentialIssuedAt: k.credentialIssuedAt, health: k.health, clock: k.clock,
-    rosterAppliedSequence: validSequence(k.rosterAppliedSequence ?? 0, head) ? k.rosterAppliedSequence : null,
-    purgePending: k.active && purgePending(k.rosterAppliedSequence, head, lastPurgeSequence),
+    rosterAppliedSequence: trustedApplied(k, head),
+    purgePending: k.active && purgePending(k, head, lastPurgeSequence),
     settings: k.settings,
   };
 }
