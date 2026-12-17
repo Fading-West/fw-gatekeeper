@@ -741,3 +741,71 @@ test("an ordinary round trip with identical clock, applied sequence and receipt 
     stop: { reason: "binding" }, owner: null, appliedBefore: 53, appliedNow: 53, pendingNow: false,
   });
 });
+
+test.each(["missing", "bad signature", "body", "route", "future", "stale", "rotation", "wrong key"])(
+  "device alone cannot authorize an effect with %s monitor evidence", async fault => {
+    const r = await rig();
+    const path = prefix + "open";
+    const body = canonicalJson(r.makeBody(r.payloads[0]));
+    const headers = new Headers(await r.device.sign(path, body));
+    const field = "x-bench-monitor";
+    if (fault === "missing") headers.delete(field);
+    if (fault === "bad signature") headers.set(field, headers.get(field)!.slice(0, -9) + "AAAAAAAA=");
+    if (fault === "body") headers.set(field, (await r.device.sign(path, body + " "))[field]);
+    if (fault === "route") headers.set(field, (await r.device.sign(prefix + "finish", body))[field]);
+    if (fault === "wrong key") headers.set(field, (await (await signer()).sign(path, body))[field]);
+    if (fault === "rotation") vi.stubEnv("FWG_BENCH_MONITOR_SHA256", "d".repeat(64));
+    if (fault === "future") headers.set(field, (await r.device.sign(path, body, site, start + 1))[field]);
+    if (fault === "stale") vi.setSystemTime(start + 2000);
+    expect((await r.t.fetch(path, { method: "POST", body, headers })).status).toBe(403);
+    expect(await r.evidence()).toMatchObject({ stop: { reason: "monitor" }, commits: [] });
+    r.enable();
+    vi.setSystemTime(start);
+    const fresh = await restart(r.t);
+    expect((await r.post("open", r.payloads[0], owner, fresh)).status).toBe(403);
+    expect(await r.evidence(fresh)).toEqual(await r.evidence());
+    expect(await ordinary(r.t)).toEqual(r.before);
+  });
+
+test.each(["", "device"])("grant requires a separately pinned monitor (%s)", async pin => {
+  const r = await seed();
+  r.enable();
+  vi.stubEnv("FWG_BENCH_MONITOR_SHA256", pin ? r.device.device : "");
+  expect(await r.authorize()).toBeNull();
+});
+
+test.each(["admission", "sweep", "race"])("host disappears after snapshot, expiry via %s survives restart", async mode => {
+  const r = await rig();
+  await r.through(2);
+  const t = await restart(r.t);
+  const sweep = () => t.mutation(internal.bench.expire, {});
+  const next = () => r.post("confirm_cache", r.payloads[2], owner, t);
+  vi.setSystemTime(start + 11999);
+  await sweep();
+  expect((await r.evidence(t))!.stop).toBeNull();
+  vi.setSystemTime(start + 12000);
+  if (mode === "race") expect((await Promise.all([next(), sweep()]))[0].status).toBe(403);
+  else if (mode === "admission") expect((await next()).status).toBe(403);
+  else await sweep();
+  const state = await r.evidence(t);
+  expect(state).toMatchObject({ stop: { reason: "monitor-expired", observedAt: start + 12000 },
+    leaseUntil: start + 12000, commits: [start, start], acknowledged: false });
+  vi.setSystemTime(start);
+  expect((await next()).status).toBe(403);
+  await sweep();
+  expect(await r.evidence(t)).toEqual(state);
+});
+
+test("monitor loss is owner-bound and races the actual current effect", async () => {
+  const r = await rig();
+  const trip = (cache: string, monitor: string) => r.t.mutation(internal.bench.monitorLost,
+    { owner: cache, grant: r.grant, monitor });
+  await trip(other, r.device.monitor);
+  await trip(owner, r.device.device);
+  expect((await r.evidence())!.stop).toBeNull();
+  const [opened] = await Promise.all([r.post("open", r.payloads[0]), trip(owner, r.device.monitor)]);
+  expect([200, 403]).toContain(opened.status);
+  expect(await r.evidence()).toMatchObject({ stop: { reason: "monitor-lost" }, commits: opened.status === 200 ? [start] : [] });
+  expect((await r.post("open", r.payloads[0])).status).toBe(403);
+  expect(await ordinary(r.t)).toEqual(r.before);
+});

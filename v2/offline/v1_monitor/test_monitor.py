@@ -314,3 +314,52 @@ raise SystemExit(2)
         self.assertEqual(p.wait(timeout=3), 0)
         with self.assertRaises(PermissionError):
             socket.socket()
+
+
+class FreshSources(unittest.TestCase):
+    def test_each_queue_vetoes_even_when_cached_health_is_green(self):
+        from sources import queues
+        from stream import synthetic_db
+        for table, value in (("attendance_log", "0"), ("recognition_attempts", "0"),
+                             ("attendance_rejections", "NULL"), ("recognition_rejections", "NULL"),
+                             ("attendance_log", "2"), ("recognition_attempts", "NULL")):
+            with self.subTest(table=table, value=value):
+                db = synthetic_db()
+                db.execute(f"INSERT INTO {table} VALUES({value})")
+                db.commit()
+                with self.assertRaises(Hold):
+                    queues(db)
+
+    def test_released_and_synced_are_clear_but_incomplete_or_cached_snapshot_is_not(self):
+        from sources import queues
+        from stream import synthetic_db
+        db = synthetic_db()
+        db.executescript("INSERT INTO attendance_log VALUES(1); INSERT INTO recognition_rejections VALUES('released');")
+        queues(db)
+        for sql in ("DROP TABLE recognition_attempts", "BEGIN"):
+            db = synthetic_db()
+            db.execute(sql)
+            with self.assertRaises(Hold):
+                queues(db)
+
+    def test_uncached_kernel_status_and_error_each_time(self):
+        from sources import kernel_clock
+        for code, status, error in [(5, 0, 10), (0, 64, 10), (0, 4096, 10), (0, 0, 100001), (0, 0, -1)]:
+            def query(tx):
+                self.assertEqual(tx._obj.modes, 0)
+                tx._obj.status, tx._obj.maxerror = status, error
+                return code
+            with self.assertRaises(Hold):
+                kernel_clock(query)
+
+    def test_fresh_sql_does_not_override_health_fault_or_stale_camera(self):
+        from sources import acquire
+        from stream import synthetic_db, synthetic_health
+        for patch in ({"camera_generation": 5}, {"detection_generation": None},
+                      {"queued_logs": 1}, {"last_camera_frame": 7.9}, {"last_detection": 10.1},
+                      {"last_detection": None}, {"last_camera_frame": float("nan")}, {"pid": 732}):
+            with self.subTest(patch=patch), self.assertRaises(Hold):
+                def health():
+                    return {**synthetic_health(), "last_camera_frame": 10, "last_detection": 10, **patch}
+                state = acquire(fixture(T), synthetic_db, health, lambda: 30, lambda: T, lambda: 10)
+                Observer("run", T, T + 60000).sample(state, T)

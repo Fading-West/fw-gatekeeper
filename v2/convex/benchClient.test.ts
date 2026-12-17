@@ -766,4 +766,54 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     expect(await recover(orphan)).toBe("claimed");
     expect(r.calls.filter(op => op === "status")).toHaveLength(1);
   });
+
+  test.each(["queue", "camera", "clock", "stall", "idle", "late"] as const)(
+    "independent %s fault overrides all green client callbacks", async scenario => {
+      const r = await rig(0, scenario);
+      if (scenario === "idle") r.hooks.after = async (op, res) => {
+        if (op === "preflight") await new Promise(done => setTimeout(done, 550));
+        return res;
+      };
+      const outcome = await runLocal(r.run);
+      expect(["hold-incomplete", "hold-lost-reply"]).toContain(outcome);
+      const state = (await r.status())!;
+      const n = scenario === "camera" ? 1 : scenario === "late" ? 5 : 0;
+      expect(state.commits).toHaveLength(n);
+      expect(state.observations).toHaveLength(n + 1);
+      expect(state.finished).toBe(scenario === "late");
+      if (scenario !== "late") expect(["monitor-lost", "reconcile"]).toContain(state.stop?.reason);
+      expect(await recover(r.run)).toBe("claimed");
+      expect(await ordinary(r.t)).toEqual(r.before);
+    });
+
+  test("loss seals via the operator while the signed client call is still suspended", async () => {
+    const r = await rig();
+    let beforeStatus: unknown;
+    r.hooks.after = async (op, res) => {
+      if (op === "open") {
+        r.run.monitor.interrupt();
+        await new Promise(done => setTimeout(done, 300));
+        beforeStatus = await r.status();
+      }
+      return res;
+    };
+    expect(await runLocal(r.run)).toBe("hold-lost-reply");
+    expect(beforeStatus).toMatchObject({ stop: { reason: "monitor-lost" }, finished: false });
+    expect(r.calls).toEqual(["preflight", "open", "status"]);
+  });
+
+  test.each(["observations", "monitor", "leaseUntil", "signedCommits"])(
+    "matching terminal responses cannot hide journal divergence in %s", async field => {
+      const r = await rig();
+      r.hooks.before = async op => {
+        if (op !== "status") return;
+        const name = field === "monitor" ? "claim" : field === "signedCommits" ? "open.intent" : "open.proof";
+        const record = r.read(name);
+        if (field === "monitor") record.monitor = "a".repeat(64);
+        else if (field === "observations") record.digest = "a".repeat(64);
+        else record.at--;
+        writeFileSync(join(r.path, name), JSON.stringify(record));
+      };
+      expect(await runLocal(r.run)).toBe("hold-divergent");
+    });
 });

@@ -219,6 +219,8 @@ class CameraGenerationTests(unittest.TestCase):
         self.assertEqual(writes[0]['liveness_confirmed'], required)
         accepted = [result for result, decision in attempts if decision == 'accepted']
         self.assertEqual([result['camera_generation'] for result in accepted], [1])
+        self.assertEqual(health["camera_generation"], 1)
+        self.assertEqual(health["detection_generation"], 1)
         self.assertTrue(any(status.get('state') == 'ERROR' and status.get('liveness_confirmed') is False for status in statuses))
         if required:
             self.assertTrue(any(label.startswith('new-') for label in blinks))
