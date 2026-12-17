@@ -32,6 +32,10 @@ for family in (socket.AF_INET, socket.AF_INET6, socket.AF_UNIX):
         continue
     sys.exit("Socket guard failed")
 print("Socket creation denied (IPv4, IPv6, Unix). Socketpairs denied. Anonymous pipes only.", flush=True)
-suite = unittest.defaultTestLoader.loadTestsFromName("test_monitor")
+if sys.argv[1:] == ["camera"]:
+    sys.path.insert(0, str(root.parents[2] / "pi-kiosk"))
+    suite = unittest.defaultTestLoader.loadTestsFromNames(["test_t3_camera_generation", "test_t3_camera_recovery"])
+else:
+    suite = unittest.defaultTestLoader.loadTestsFromName("test_monitor")
 result = unittest.TextTestRunner(verbosity=2).run(suite)
 sys.exit(0 if result.wasSuccessful() and result.testsRun else 1)
