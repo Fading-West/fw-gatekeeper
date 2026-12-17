@@ -56,10 +56,12 @@ export function reviewedBatch(input: string, review: string, asOf: string) {
     choices.set(sourceId, d.status);
     return { sourceId, action: d.action };
   });
+  const sourceStatus = new Map<string, boolean | null>();
   const directory = source.directory.map((row: unknown) => {
     object(row, "sourceId name department employeeId status");
     const sourceId = sourceKey(row.sourceId);
     requireThat(choices.has(sourceId) && (row.status === undefined || row.status === choices.get(sourceId)), "status-or-source-conflict");
+    sourceStatus.set(sourceId, row.status === undefined ? null : row.status === "active");
     requireThat(typeof row.name === "string" && row.name.trim().length <= 200, "invalid-name");
     return { sourceId, name: row.name, department: row.department, employeeId: row.employeeId };
   });
@@ -72,7 +74,7 @@ export function reviewedBatch(input: string, review: string, asOf: string) {
   requireThat(candidate?.additions.length === SIZE, "identity-conflict");
   const rows = candidate.additions.map(({ sourceId, ...fields }) => {
     requireThat(sourceId && choices.has(sourceId), "unresolved-source");
-    return { sourceId, ...fields, active: choices.get(sourceId) === "active" };
+    return { sourceId, ...fields, active: choices.get(sourceId) === "active", sourceActive: sourceStatus.get(sourceId)! };
   });
   return { rows, inputHash: hash(input), reviewHash: hash(review), asOf, reviewer: owner.reviewedBy };
 }
@@ -104,7 +106,8 @@ function initialize(db: DatabaseSync, batch: Batch) {
 }
 
 const fingerprint = (batch: Batch, i: number, workerId: string) =>
-  hash(JSON.stringify([batch.reviewHash, i, workerId, batch.rows[i]]));
+  // Keep the existing local SQLite receipt format. The original file hashes already bind source status.
+  hash(JSON.stringify([batch.reviewHash, i, workerId, { ...batch.rows[i], sourceActive: undefined }]));
 
 // The only permissible baseline is an empty store or an exact committed prefix
 // of this reviewed batch. Even a perfect name/ID match is insufficient.

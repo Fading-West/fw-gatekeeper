@@ -17,8 +17,8 @@ export const ALL: Role[] = ["admin", "supervisor", "viewer"];
 export const AS: Role[] = ["admin", "supervisor"];
 export const A: Role[] = ["admin"];
 
-/** Signed-in member with a current session, or null. Never reads Date.now() (session expiry is a cron). */
-export async function currentMember(ctx: QueryCtx | MutationCtx): Promise<Doc<"members"> | null> {
+/** Signed-in member with a current session, or null. Privileged operations can check the deadline before cron cleanup. */
+export async function currentMember(ctx: QueryCtx | MutationCtx, checkExpiry = false): Promise<Doc<"members"> | null> {
   const userId = await getAuthUserId(ctx);
   if (!userId) return null;
   const member = await ctx.db.query("members").withIndex("by_user", (q) => q.eq("userId", userId)).unique();
@@ -27,15 +27,16 @@ export async function currentMember(ctx: QueryCtx | MutationCtx): Promise<Doc<"m
   if (!sessionId) return null;
   const session = await ctx.db.get(sessionId);
   if (!session || session.userId !== userId) return null;
+  if (checkExpiry && (!Number.isFinite(session.expirationTime) || session.expirationTime <= Date.now())) return null;
   if (member.sessionRevokedAt !== null && session._creationTime <= member.sessionRevokedAt) return null;
   return member;
 }
 
 /** Role gate + mustChangePassword gate (CONTRACT 5). */
 export async function requireMember(
-  ctx: QueryCtx | MutationCtx, roles: Role[], opts: { allowPasswordChange?: boolean } = {},
+  ctx: QueryCtx | MutationCtx, roles: Role[], opts: { allowPasswordChange?: boolean; checkExpiry?: boolean } = {},
 ): Promise<Doc<"members">> {
-  const member = await currentMember(ctx);
+  const member = await currentMember(ctx, opts.checkExpiry);
   if (!member) fail("UNAUTHENTICATED", "Please sign in again.");
   if (member.mustChangePassword && !opts.allowPasswordChange) fail("PASSWORD_CHANGE_REQUIRED", "Change your password to continue.");
   if (!roles.includes(member.role)) fail("FORBIDDEN", "Your account cannot do this.");
@@ -62,6 +63,13 @@ export const memberActor = (m: Doc<"members">) => ({ kind: "member" as const, id
 export async function getSettings(ctx: QueryCtx | MutationCtx): Promise<{ factoryName: string; timezone: string; doc: Doc<"settings"> | null }> {
   const doc = await ctx.db.query("settings").withIndex("by_key", (q) => q.eq("key", "factory")).unique();
   return { factoryName: doc?.factoryName ?? "", timezone: doc?.timezone ?? C.factory.defaultTimezone, doc };
+}
+
+export const validSequence = (value: number, head: number) =>
+  Number.isSafeInteger(head) && head >= 0 && Number.isSafeInteger(value) && value >= 0 && value <= head;
+
+export function purgePending(applied: number | null, head: number, purge: number | null) {
+  return purge !== null && (!validSequence(purge, head) || applied === null || !validSequence(applied, head) || applied < purge);
 }
 
 export async function rosterCounter(ctx: QueryCtx | MutationCtx) {

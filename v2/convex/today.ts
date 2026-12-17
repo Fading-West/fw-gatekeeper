@@ -7,7 +7,7 @@ import { departmentCoverage, todayRank } from "../domain/today";
 import type { ExceptionType, Severity } from "../domain/types";
 import type { Doc, Id } from "./_generated/dataModel";
 import { query, type QueryCtx } from "./_generated/server";
-import { ALL, getSettings, requireDate, requireMember, rosterCounter } from "./lib";
+import { ALL, getSettings, purgePending as needsPurgeAck, requireDate, requireMember, rosterCounter } from "./lib";
 
 const EXCEPTION_TEXT: Record<ExceptionType, string> = {
   missing_arrival: "Not arrived",
@@ -88,8 +88,8 @@ export async function buildToday(ctx: QueryCtx, date: string): Promise<TodayView
       : k.warnings.includes("clock_skew") ? "has the wrong time" : "has punches waiting to upload";
     attention.push({ kind: "kiosk", severity: critical ? "critical" : "warning", label: `${k.name} ${what}`, href: "/kiosks", count: 1 });
   }
-  const { lastPurgeSequence } = await rosterCounter(ctx);
-  const purgePending = lastPurgeSequence === null ? 0 : kiosks.filter((k) => (k.rosterAppliedSequence ?? -1) < lastPurgeSequence).length;
+  const { value, lastPurgeSequence } = await rosterCounter(ctx);
+  const purgePending = kiosks.filter((k) => needsPurgeAck(k.rosterAppliedSequence, value, lastPurgeSequence)).length;
   if (purgePending) attention.push({ kind: "purge", severity: "warning", label: `Face data removal not yet confirmed by ${purgePending} kiosk${purgePending > 1 ? "s" : ""}`, href: "/kiosks", count: purgePending });
   const prev = addDays(date, -1);
   const prevCloseout = await ctx.db.query("closeouts").withIndex("by_date", (q) => q.eq("factoryDate", prev)).unique();

@@ -178,13 +178,19 @@ mutation once; `expectedRevision` guards concurrent editors (no request-id recei
 
 ### 5.4 People
 
-The one-time [ShiftBoard initial import](docs/SHIFTBOARD-IMPORT.md) adds four administrator-only functions.
+The one-time [ShiftBoard initial import](docs/SHIFTBOARD-IMPORT.md) adds five administrator-only functions.
+All check session expiry on execution. The v2 digest binds the ordered batch, deployment and factory timezone.
+Every row requires an explicit active decision and a source status (boolean or verified absence as null).
+A same-day approval pin and separate device-free attestation are required for initial writes. First apply
+materializes the applicable scheduled shifts in the same transaction. Retirement and retirement replay
+require current device-free verification and no attendance or shift evidence.
 The new `shiftBoardImports` table stores approval metadata, lifecycle, a bounded array of 84 permanent
 source-to-worker bindings on commit, and a digest of the roster state. Existing worker and V1 shapes stay unchanged.
 
 | Function | Kind | Roles | Args | Returns |
 |---|---|---|---|---|
 | `shiftBoardImport.approve` | mutation | A | `{ batch, digest, ownerApproved: true }` | approval ID |
+| `shiftBoardImport.recover` | query | A (approver) | `{ digest }` | current approval ID |
 | `shiftBoardImport.apply` | mutation | A (approver) | `{ approvalId, digest, batch }` | `{ created, active, inactive }` |
 | `shiftBoardImport.receipt` | query | A | `{ approvalId, digest }` | `{ state, bindings, intact }` |
 | `shiftBoardImport.retire` | mutation | A | `{ approvalId, digest, expectedState, reason }` | `{ deactivated }` |
@@ -338,10 +344,14 @@ workers always have `template: null`. Templates whose `modelVersion` ≠ current
 Kiosk apply (one SQLite transaction): upsert every row; `mode:"full"` also deletes local workers not
 in the set; delete templates of inactive rows; then reload the matcher; only then
 `POST /roster/ack { "receiptId": "r_8f1d…" }` → `{ "appliedSequence": 4530 }`. Server: receipt must be
-the kiosk's pending one and the roster counter must not have moved past `receipt.sequence` (a worker
-edited during paging may have been skipped), else **409** `RECEIPT_UNKNOWN` (kiosk restarts with `cursor:null`);
-`rosterAppliedSequence = max(old, receipt.sequence)`; clears `pendingReceipt`. A purge is confirmed for
-a kiosk when `rosterAppliedSequence ≥ rosterCounter.lastPurgeSequence` (R-BIO-04).
+the kiosk's pending one. Paging and acknowledgment require the receipt sequence to equal the current
+roster counter. Stored acknowledgment and counter must be safe nonnegative integers with the acknowledgment
+at or below the counter, or the acknowledgment may be null. Violations return **409** `RECEIPT_UNKNOWN`.
+Restart paging after ordinary roster changes. If a stored sequence is ahead of the target, even a full
+request fails. Preserve local and server evidence and reconcile the target before resuming.
+Success sets `rosterAppliedSequence = receipt.sequence` and clears `pendingReceipt`. Invalid acknowledgments
+appear as null on heartbeat and the kiosk list. Only valid acknowledgments at or above a valid
+`rosterCounter.lastPurgeSequence` confirm a purge (R-BIO-04).
 
 ### 6.3 `POST /supervisors`
 

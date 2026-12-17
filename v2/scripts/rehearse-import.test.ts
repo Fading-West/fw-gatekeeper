@@ -212,6 +212,18 @@ test("unexpected target tables block all writes", () => {
   expect(receipts()).toHaveLength(0);
 });
 
+test("projection preserves supplied status, including false, and marks absent source status explicitly", () => {
+  const source = JSON.parse(input) as { directory: { sourceId: string; status?: string }[] };
+  const batch = reviewedBatch(input, review, date);
+  const statuses = new Map(source.directory.map(r => [r.sourceId, r.status]));
+  expect(new Set(batch.rows.map(r => r.sourceActive))).toEqual(new Set([null, false, true]));
+  for (const row of batch.rows) {
+    const supplied = statuses.get(row.sourceId);
+    expect(row.sourceActive).toBe(supplied === undefined ? null : supplied === "active");
+    if (row.sourceActive !== null) expect(row.active).toBe(row.sourceActive);
+  }
+});
+
 test("84 sources with no metadata retain exact status and receipts on retry", () => {
   const source = JSON.parse(input);
   for (const [i, row] of source.directory.entries()) {

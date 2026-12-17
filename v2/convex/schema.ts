@@ -157,12 +157,15 @@ export default defineSchema({
   shiftBoardImports: defineTable({
     digest: v.string(), inputHash: v.string(), reviewHash: v.string(), asOf: v.string(),
     approvedBy: v.id("members"), approvedAt: v.number(),
+    // Optional only to retain pre-v2 receipts. Such rows cannot authorize a new write.
+    target: v.optional(v.object({ deployment: v.string(), timezone: v.string() })),
+    closedBy: v.optional(v.id("members")), reasonHash: v.optional(v.string()),
     state: importState,
     // Cancellation releases the empty target. A committed batch owns it permanently.
     current: v.boolean(),
     appliedAt: nullable(v.number()), closedAt: nullable(v.number()),
     bindings: v.array(sourceBinding), snapshotHash: nullable(v.string()),
-  }).index("by_current", ["current"]).index("by_review_hash", ["reviewHash"]),
+  }).index("by_current", ["current"]).index("by_review_hash", ["reviewHash"]).index("by_state", ["state"]),
 
   workers: defineTable({
     name: v.string(),

@@ -1,38 +1,108 @@
 # ShiftBoard initial import
 
-Local backend candidate for the 84 owner-selected ShiftBoard workers. The existing V1 importer, dashboard worker APIs and [SQLite rehearsal](RESTARTABLE-IMPORT.md) remain separate. No deployment, operator UI, network runner or actual employee payload is included. The new write path defaults to disabled.
+This is a local candidate for one 84-row, owner-reviewed directory. Initial writes default to disabled.
+The [SQLite rehearsal](RESTARTABLE-IMPORT.md) remains synthetic-only. No deployment, employee file,
+operator client, device inspection, or attendance cutover is included.
+
+## Stop conditions
+
+Use this path only on a verified new target before device provisioning. Preserve any evidence of prior
+use. A zero queue report, recent heartbeat, or empty database cannot rule out offline work.
+
+- Independently verify the site, deployment identity and history, timezone, current attendance source,
+  backup and recovery plan. Freeze competing imports, schedule changes and device provisioning during
+  verification. Reconcile cached rosters, outstanding acknowledgments, queued and quarantined events,
+  disconnected devices and restored copies outside this path. If any history or uncertainty remains,
+  leave both gates unset. Never clear records or reset device sequences to pass a guard.
+- Approval and first commit require zero workers including inactive ones, zero roster counter, no purge
+  marker, no prior committed batch or competing approval, no kiosk rows (including retired devices) or
+  kiosk audit history, no pending schedule rebuild or forward jobs, and no enrollment requests,
+  recognition attempts, punches, corrections, shifts, exceptions, closeouts or closeout history.
+  Existing admin accounts and schedules are compatible. The guards run again on a pending approval retry.
+- Have the owner confirm source freshness, authority, effective date, explicit decisions and schedule
+  coverage. Confirm any unassigned workers and off days independently. The engine keeps unscheduled
+  rows unscheduled. Ambiguous, unsupported or already-started applicable shifts block the batch, using
+  the existing start-minute rule. Schedule definitions are read at commit, outside the approval digest.
+  Do not backdate, change a schedule or infer eligibility to get an import through.
+
+## Independent review and release gates
+
+1. Retain the original export, review bytes, signed approval and exact ordered [projection](../domain/shiftBoardImport.ts)
+   privately. Verify the two lowercase SHA-256 hashes (`inputHash`, `reviewHash`), `reviewer`, factory
+   date `asOf` in YYYY-MM-DD form and all 84 rows. Require unique exact case-sensitive `sourceId`,
+   name and boolean `active`. Department and employee ID are optional. Omitted, null or blank fields
+   store as an empty department and null employee ID. Preserve the exact representation on retry.
+   Verify default schedule coverage when department is absent. Require `sourceActive` on every row. Use the supplied source
+   boolean or explicit null only for verified absence. Contradictions fail. Resolve any ambiguity with
+   the owner. Names never identify workers. Text fields are bounded to 200 characters. Optional employee
+   IDs trim and uppercase, blanks map to null and leading zeros remain. Normalized collisions block import.
+2. Independently compute `directoryDigest(batch, { deployment, timezone })` with the shared module.
+   The v2 purpose, target, file hashes and exact ordered projection are bound together. Use the platform
+   HTTPS deployment URL and exact factory timezone. The server reads `CONVEX_CLOUD_URL` and factory
+   settings. Missing or unsupported deployment URLs fail closed. The supported form is a single
+   lowercase deployment label under `convex.cloud`. Verify the effective timezone including any default.
+   Any change requires a new review. Legacy unscoped receipts remain stored and require separate
+   reconciliation. Never copy an old pin, fabricate target fields or replay an old request.
+3. Only with separate release authorization, validate the schema, indexes, generated types and
+   [admin functions](../CONTRACT.md#54-people) together on an isolated hosted target first. Confirm
+   session expiry, subscription invalidation, contention and transaction limits on representative
+   synthetic schedules. Confirm access control over the deployment configuration and audit trail.
+4. After independent approval, the operator can set `FWG_SHIFTBOARD_APPROVED_SHA256` to that exact
+   digest. Only after verifying the pre-provisioning state can the operator separately set
+   `FWG_SHIFTBOARD_DEVICE_FREE_SHA256` to `deviceFreeDigest(digest, factoryDate)`. Both are non-secret
+   deployment controls. Neither proves a signature, file authenticity or physical device state. The
+   operator is trusted. Leave disabled if verification is unavailable. First approval and first apply
+   require both controls and `asOf` equal to the current factory day. Unset both after verification,
+   before enabling devices, on any uncertainty or when the window ends.
+
+## Apply and verify
+
+- All five functions require an enabled admin with a current, unrevoked, unexpired session and no
+  outstanding password change. Session time is checked when the handler runs, before cron cleanup.
+  The approving admin calls `approve` with the exact batch, digest and `ownerApproved: true`. Save the
+  ID, target and digest privately. The flag records the caller's assertion. It cannot authenticate
+  the owner. If the reply is lost, that same admin may use the read-only `recover({ digest })` for
+  the current approval ID even after removing the pins. This does not authorize a write.
+- The same admin calls `apply` with the approval ID, digest and identical batch. One transaction writes
+  the reviewed workers, original status bindings, per-worker sequences, applicable current-day shifts,
+  receipt and audit. Join time is commit time. Initially inactive workers have the same deactivation
+  time. No punch, V1 link, account, face template or historical attendance is inferred. A competing
+  sign-off that commits first blocks import. After import, closeout sees the applicable shifts immediately
+  under existing acknowledgment rules. Check complete expected coverage before allowing sign-off.
+- On a lost response, inspect `receipt({ approvalId, digest })`. If approved, retry only the exact
+  request with all prerequisites still met. If applied, check `intact`, 84 distinct source and worker
+  bindings, owner decisions, worker details including inactive rows, counter, audit and schedule results.
+  An intact applied retry returns zero creations even after unpinning. A changed worker or ledger needs
+  investigation. Do not call ordinary worker creation to fill gaps. Protect backups, receipts and
+  audit logs as personnel information. Database hashes cannot detect coordinated privileged rewriting.
+
+## Cancellation and recovery
+
+- An eligible admin may call `retire` with the exact ID, digest, expected state and a non-sensitive
+  reason under separate recovery authorization. The backend retains the existing first-call admin
+  policy. Decide whether to require an independent second approval before release.
+- With `expectedState: "approved"`, cancellation writes no workers and frees the slot for a fresh
+  review hash. It cannot cancel a committed batch. With `expectedState: "applied"`, retirement
+  requires the original roster and sealed lifecycle to be intact, current device-free verification
+  and the same quiet target checks. A single derived shift already closes the retirement window.
+  A valid receipt alone never establishes that retirement is safe.
+- Retirement deactivates only originally active rows, advances the sequence and retains all worker IDs,
+  original decisions and audit evidence. Repeating either operation requires the same closing admin,
+  trimmed reason and intact state. Retirement retries also recheck device verification and evidence.
+  A safe retry returns zero. Retired batches cannot be reapplied. Keep late uploads and reconcile them.
+- On failure, preserve evidence, disable new imports and reconcile privately under separate authority.
+  Rolling back code does not undo writes. Retain the additive table, indexes and compatible read path.
+  Never delete, automatically reactivate, overwrite attendance or replay a batch against a restored site.
 
 ## Local verification
 
-From `v2/` with project dependencies installed and Node 22.18–24, run
+Run with existing project dependencies from the V2 directory.
 
 ```bash
 npm run typecheck
-npm test -- convex/shiftBoardImport.test.ts convex/directoryImport.test.ts convex/importV1.test.ts scripts/import-directory.test.ts scripts/rehearse-import.test.ts web/src/areas/People.test.tsx web/src/areas/Worker.test.tsx
+npm test -- convex domain scripts/import-directory.test.ts scripts/rehearse-import.test.ts scripts/compare-hours.test.ts web/src/areas/People.test.tsx web/src/areas/Worker.test.tsx
 ```
 
-The backend tests invoke the registered functions against the project schema in `convex-test`. The 84 synthetic sources include two namesakes and 72 active and 12 inactive choices. Those counts say nothing about the real selection. Tests inject a failure after the last audit insert during both apply and retirement, discard a committed reply, and issue concurrent calls. The harness serializes top-level transactions. Hosted contention, actual network failure, deployed configuration and operational timing still need independent verification in an authorized environment using fictional data.
-
-## Review and rollout prerequisites
-
-1. Confirm the exact target deployment, a recovery snapshot and a quiet initial load window. Check the entire worker directory, including inactive rows. Both approval and first commit require zero workers, a zero roster counter, and no pending enrollment records, recognition attempts, punches, corrections, shifts, exceptions, closeouts or closeout history. Any such row blocks the batch, including unrelated evidence. Preserve it and reconcile separately. Never clear the target to bypass this check. Do not mix in the separate V1 roster.
-2. Privately verify source freshness, site, exact 84 stable ShiftBoard keys, current names and any supplied departments, and every explicit owner decision against the export. Resolve discrepancies with the owner before approval. Keep the two original files and approval evidence outside version control. The server validates the date format and binds the date to the digest. A human must verify currency, authority, and agreement between the files and projection.
-3. Prepare the exact ordered [ReviewedDirectory](../domain/shiftBoardImport.ts) projection. Include the lowercase SHA-256 hashes of the original export and review bytes as `inputHash` and `reviewHash`, `asOf` as YYYY-MM-DD, a reviewer reference, and 84 rows. Each row requires an exact, nonblank, case-sensitive `sourceId`, name and boolean `active`. Department and employee ID are optional. Omitted, null or blank fields become an empty department and a null employee ID on creation. Keep the original projection unchanged on retries, including the representation of missing fields. When the source supplies status, verify it and include `sourceActive` with the same boolean. Unknown, missing or conflicting decisions block review. The API rejects unexpected fields. Text fields are bounded to 200 characters. Optional employee IDs trim and uppercase, retain leading zeros and map blanks to null. Punctuation, accent and case variants that collide after normalization block the whole batch. Names never identify workers.
-4. Independently compute and verify `directoryDigest(batch)` from the shared module. This hashes canonical JSON of the purpose and complete ordered projection, including both file hashes. Keep the approved digest and projection together. A changed field, ordering or status requires a new review. This digest is an integrity check. It cannot prove who signed the files.
-5. Under separate release authorization, regenerate and verify Convex types, deploy the additive schema and functions together, and verify the intended target. Provide an authenticated admin caller for the four functions in [the contract](../CONTRACT.md#54-people). Only after owner sign-off should the deployment operator pin the exact reviewed digest in the non-secret deployment variable `FWG_SHIFTBOARD_APPROVED_SHA256`. Missing or different pins block approval and first commit. Keep other deployments disabled. The synthetic CLI has no production mode.
-
-## Commit and verify
-
-- A current, enabled admin who has cleared the password-change gate calls `approve` with the batch, digest and explicit `ownerApproved: true`. The server records the authenticated administrator and audit event. Save the returned approval ID privately with the target and digest. An identical retry by the same admin recovers the ID while enabled. A pending approval cannot be replaced silently.
-- The same admin calls `apply` with that ID, digest and identical batch. One transaction inserts all 84 workers with reviewed statuses, increments the roster sequence per worker, stores the source ID, worker ID and original status for each row in the approval document, and writes the audit entry. Join time is commit time, also used for inactive workers' deactivation time. No V1 links, face templates, accounts, attendance calculations or historical records are created. The normal worker APIs and subsequent engine jobs still operate. Verify normal schedule processing before permitting closeout.
-- On a lost reply, query `receipt` with the saved ID and digest. If still approved, retry the unchanged request. If applied, require `intact: true`, 84 unique bindings, the exact source set and original choices, expected active and inactive counts, and no unexpected side effects. Compare the private mapping against the admin worker list including inactive workers. Confirm the audit entries and roster counter. An intact replay returns zero creations. Missing receipts, mismatches, changed workers or unexpected lifecycle states require investigation. Never fall back to ordinary create or infer missing links from names.
-- Remove the deployment pin after verification. Receipt inspection and safe retirement remain available. Protect the ledger and backup as personnel data. The ledger retains IDs and decisions. Audit entries contain the member, time, reason when applicable, and operation metadata. Use a non-sensitive reason. The database and audit log are not independently tamper-proof.
-
-## Rollback boundaries
-
-`retire` requires the approval ID, digest, a nonblank reason and expected state. Record the decision separately before running it.
-
-- With `expectedState: "approved"`, cancellation writes no workers. A later attempt requires a fresh review hash and new approval. A stale cancellation fails if apply already committed.
-- With `expectedState: "applied"`, retirement checks every binding, worker, sequence, approval metadata and the roster counter against the saved snapshot, and repeats the no-activity checks. Even a scheduled job producing an empty shift can close this window. An intact receipt confirms worker state only. It does not establish that retirement is safe.
-- Retirement atomically deactivates only the originally active workers, bumps their roster sequences, retains all IDs and original decisions, and audits the reason. A repeat is a no-op. Retired batches cannot be reapplied. No deletion, restoration of the empty database, automatic reactivation or reversal of downstream effects is provided.
-- Once blocked, preserve history and reconcile under separate authorization. Rolling back code alone leaves workers and receipts in place. Disable new imports and retain the additive table, indexes and a compatible read path in any rollback release.
+The tests use synthetic identities, in-memory Convex handlers, simulated HTTP requests and local SQLite.
+The harness serializes top-level transactions. Verify hosted races, real network loss, offline devices
+and the operator controls independently before considering any live use.

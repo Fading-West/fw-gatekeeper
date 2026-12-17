@@ -13,7 +13,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { reconcileExceptions, recomputeWorker } from "./engine";
 import { refreshKiosk } from "./kiosks";
-import { audit, getSettings, normalizeEmployeeId, requireText, rosterCounter } from "./lib";
+import { audit, getSettings, normalizeEmployeeId, requireText, rosterCounter, validSequence } from "./lib";
 import { assertEmployeeIdFree, buildTemplate, requireActiveForEnroll } from "./workers";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -85,6 +85,7 @@ export const heartbeat = internalMutation({
     if (!s) return UNAUTHORIZED;
     if (!valid) return INVALID("heartbeat needs ntpSynced and health");
     const k = s.kiosk;
+    const counter = (await rosterCounter(ctx)).value;
     const { timezone } = await getSettings(ctx);
     return ok({
       serverTimeMs: s.now, clockOffsetMs: s.offsetMs, clockStatus: isClockSkewed(s.offsetMs) ? "skewed" : "ok",
@@ -94,8 +95,9 @@ export const heartbeat = internalMutation({
       },
       factory: { timezone },
       modelVersion: C.face.modelVersion,
-      rosterSequence: (await rosterCounter(ctx)).value,
-      rosterAppliedSequence: k.rosterAppliedSequence,
+      rosterSequence: counter,
+      // A cache ahead of a restored target cannot count as synchronized. Keep the stored evidence.
+      rosterAppliedSequence: validSequence(k.rosterAppliedSequence ?? 0, counter) ? k.rosterAppliedSequence : null,
       supervisorsDigest: (await supervisorsPayload(ctx)).digest,
     });
   },
@@ -118,13 +120,17 @@ export const roster = internalMutation({
     if (!s) return UNAUTHORIZED;
     const k = s.kiosk;
     const cursor = a.body?.cursor;
+    const counter = (await rosterCounter(ctx)).value;
+    if (!validSequence(k.rosterAppliedSequence ?? 0, counter)) {
+      return err(409, "RECEIPT_UNKNOWN", "Device sequence exceeds the roster. Reconcile the target before syncing.");
+    }
     let receipt = k.pendingReceipt;
     let after: number | null;
     if (cursor === null || cursor === undefined) {
       // New receipt: sequence is read before the roster read; the server owns the cursor.
       // `full: true` = the kiosk holds no roster (new data dir, replaced device): send everything.
       receipt = {
-        id: `r_${crypto.randomUUID()}`, sequence: (await rosterCounter(ctx)).value,
+        id: `r_${crypto.randomUUID()}`, sequence: counter,
         sinceSequence: a.body?.full === true ? null : k.rosterAppliedSequence, issuedAt: s.now,
       };
       await ctx.db.patch(k._id, { pendingReceipt: receipt });
@@ -135,6 +141,7 @@ export const roster = internalMutation({
       if (!receipt || a.body?.receiptId !== receipt.id) return err(409, "RECEIPT_UNKNOWN", "Roster receipt is not current; start again.");
       after = Number(m[1]);
     }
+    if (receipt!.sequence !== counter) return err(409, "RECEIPT_UNKNOWN", "The roster changed. Start again.");
     const upTo = receipt!.sequence;
     const rows = await ctx.db.query("workers")
       .withIndex("by_roster_sequence", (q) => (after === null ? q.lte("rosterSequence", upTo) : q.gt("rosterSequence", after).lte("rosterSequence", upTo)))
@@ -157,8 +164,10 @@ export const rosterAck = internalMutation({
     const r = s.kiosk.pendingReceipt;
     if (!r || a.body?.receiptId !== r.id) return err(409, "RECEIPT_UNKNOWN", "Roster receipt is not current; start again.");
     // A worker edited during paging moves past receipt.sequence and may have been skipped: never certify that roster.
-    if ((await rosterCounter(ctx)).value > r.sequence) return err(409, "RECEIPT_UNKNOWN", "The roster changed while it was sent; start again.");
-    const appliedSequence = Math.max(s.kiosk.rosterAppliedSequence ?? 0, r.sequence);
+    if ((await rosterCounter(ctx)).value !== r.sequence || !validSequence(s.kiosk.rosterAppliedSequence ?? 0, r.sequence)) {
+      return err(409, "RECEIPT_UNKNOWN", "The roster changed while it was sent; start again.");
+    }
+    const appliedSequence = r.sequence;
     await ctx.db.patch(s.kiosk._id, { rosterAppliedSequence: appliedSequence, pendingReceipt: null });
     return ok({ appliedSequence });
   },

@@ -1,24 +1,35 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { directoryDigest, type ReviewedDirectory } from "../domain/shiftBoardImport";
+import { deviceFreeDigest, directoryDigest, type ReviewedDirectory } from "../domain/shiftBoardImport";
 import { reviewedBatch } from "../scripts/rehearse-import";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import * as lib from "./lib";
-import { addMember, addSchedule, expectCode, setup, type T } from "./test.helpers";
+import { addKiosk, kioskFetch, punchRow, addMember, addSchedule, expectCode, setup, type T } from "./test.helpers";
 
 const ops = api.shiftBoardImport;
+const target = { deployment: "https://synthetic-a.convex.cloud", timezone: "America/Chicago" };
+const date = "2026-12-16";
+const clock = (time: string) => vi.setSystemTime(new Date(date + "T" + time + ":00-06:00"));
 const read = (file: string) => readFileSync(new URL("../spec/fixtures/restartable/" + file, import.meta.url), "utf8");
 const fixture = (): ReviewedDirectory => reviewedBatch(read("input.json"), read("review.json"), "2026-12-16");
 function approval(batch = fixture()) {
-  return { batch, digest: directoryDigest(batch), ownerApproved: true as const };
+  return { batch, digest: directoryDigest(batch, target), ownerApproved: true as const };
 }
-const pin = (digest?: string) => vi.stubEnv("FWG_SHIFTBOARD_APPROVED_SHA256", digest);
-beforeEach(() => { pin(approval().digest); });
-afterEach(() => { vi.unstubAllEnvs(); });
+const pin = (digest?: string) => {
+  vi.stubEnv("FWG_SHIFTBOARD_APPROVED_SHA256", digest);
+  if (digest) vi.stubEnv("FWG_SHIFTBOARD_DEVICE_FREE_SHA256", deviceFreeDigest(digest, date));
+};
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  clock("06:00");
+  vi.stubEnv("CONVEX_CLOUD_URL", target.deployment);
+  pin(approval().digest);
+});
+afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
 
 async function prepare(batch = fixture()) {
   const t = setup({ transactionLimits: true });
-  const { as, memberId } = await addMember(t, "admin");
+  const { as, memberId, sessionId } = await addMember(t, "admin");
   const a = approval(batch);
   pin(a.digest);
   const approvalId = await as.mutation(ops.approve, a);
@@ -26,7 +37,7 @@ async function prepare(batch = fixture()) {
   const apply = () => as.mutation(ops.apply, { ...key, batch });
   const receipt = () => as.query(ops.receipt, key);
   const retire = () => as.mutation(ops.retire, { ...key, expectedState: "applied", reason: "Synthetic rollback drill" });
-  return { t, as, memberId, key, batch, apply, receipt, retire };
+  return { t, as, memberId, sessionId, key, batch, apply, receipt, retire };
 }
 const state = (t: T) => t.run(async ctx => ({
   workers: await ctx.db.query("workers").take(85),
@@ -52,7 +63,7 @@ test("lost acknowledgement recovers every stable mapping and exact status withou
   delete b.rows[1].employeeId;
   b.rows[2].employeeId = " ab-003 ";
   const { t, as, memberId, apply, receipt } = await prepare(b);
-  await addSchedule(t, { start: "07:00", end: "15:00" });
+  await addSchedule(t, { start: "07:00", end: "15:00", days: [4] }); // off-day schedule
   const before = await unrelated(t);
   await apply(); // discard response
   const r = await receipt();
@@ -121,6 +132,13 @@ test("approval binds every input, review, source, field and decision before and 
     const before = await state(t);
     for (const change of [
       (b: ReviewedDirectory) => { b.reviewer += "2"; },
+      (b: ReviewedDirectory) => { b.rows.reverse(); },
+      (b: ReviewedDirectory) => { b.rows[0].department = "Other dept"; },
+      (b: ReviewedDirectory) => { b.rows[0].employeeId = "099-A"; },
+      (b: ReviewedDirectory) => {
+        const row = b.rows.find(r => r.sourceActive === null)!;
+        row.sourceActive = row.active;
+      },
       (b: ReviewedDirectory) => { b.reviewHash = "a".repeat(64); },
       (b: ReviewedDirectory) => { b.inputHash = "b".repeat(64); },
       (b: ReviewedDirectory) => { b.asOf = "2026-12-15"; },
@@ -131,8 +149,8 @@ test("approval binds every input, review, source, field and decision before and 
       const changed = structuredClone(batch);
       change(changed);
       await expectCode(as.mutation(ops.apply, { ...key, batch: changed }), "INVALID_ARGUMENT");
-      await expectCode(as.mutation(ops.apply, { ...key, digest: directoryDigest(changed), batch: changed }), "INVALID_ARGUMENT");
-      pin(directoryDigest(changed));
+      await expectCode(as.mutation(ops.apply, { ...key, digest: directoryDigest(changed, target), batch: changed }), "INVALID_ARGUMENT");
+      pin(directoryDigest(changed, target));
       await expectCode(as.mutation(ops.approve, approval(changed)), "INVALID_ARGUMENT");
       pin(key.digest);
     }
@@ -153,16 +171,20 @@ test("missing decisions, extra fields and conflicting identifiers fail before an
     (b: ReviewedDirectory) => { b.rows[0].sourceActive = !b.rows[0].active; },
     (b: ReviewedDirectory) => { b.reviewer = ""; },
     (b: ReviewedDirectory) => { Reflect.deleteProperty(b.rows[0], "active"); },
+    (b: ReviewedDirectory) => { Reflect.deleteProperty(b.rows[0], "sourceActive"); },
+    (b: ReviewedDirectory) => { b.rows[0].employeeId = " ".repeat(201); },
     (b: ReviewedDirectory) => { Object.assign(b.rows[0], { legacyId: "unreviewed" }); },
   ]) {
     const b = fixture();
     change(b);
+    pin(directoryDigest(b, target));
     await expect(as.mutation(ops.approve, approval(b))).rejects.toThrow();
   }
   for (const duplicate of [" ab-01 ", "AB01"]) {
     const b = fixture();
     b.rows[0].employeeId = "AB-01";
     b.rows[83].employeeId = duplicate;
+    pin(directoryDigest(b, target));
     await expectCode(as.mutation(ops.approve, approval(b)), "EMPLOYEE_ID_TAKEN");
   }
   expect(await state(t)).toEqual({ workers: [], ledger: [], audit: [], counter: 0 });
@@ -179,6 +201,7 @@ test("only signed-in eligible admins can approve, inspect or retire, and only th
     await expectCode(caller.mutation(ops.approve, approval(batch)), code);
     await expectCode(caller.mutation(ops.apply, { ...key, batch }), code);
     await expectCode(caller.query(ops.receipt, key), code);
+    await expectCode(caller.query(ops.recover, { digest: key.digest }), code);
     await expectCode(caller.mutation(ops.retire, { ...key, expectedState: "applied", reason: "test" }), code);
   }
   await expectCode(second.as.mutation(ops.apply, { ...key, batch }), "FORBIDDEN");
@@ -189,11 +212,15 @@ test("only signed-in eligible admins can approve, inspect or retire, and only th
 });
 
 test("cancelling an unused approval blocks stale retries and allows a separately reviewed replacement", async () => {
-  const { as, key, batch, apply, receipt } = await prepare();
+  const { t, as, key, batch, apply, receipt } = await prepare();
   await expectCode(as.mutation(ops.retire, { ...key, expectedState: "applied", reason: " " }), "INVALID_ARGUMENT");
   await expectCode(as.mutation(ops.retire, { ...key, expectedState: "applied", reason: "wrong state" }), "INVALID_ARGUMENT");
   expect(await as.mutation(ops.retire, { ...key, expectedState: "approved", reason: "cancel" })).toEqual({ deactivated: 0 });
   expect(await receipt()).toMatchObject({ state: "cancelled", bindings: [] });
+  const after = await state(t);
+  expect(await as.mutation(ops.retire, { ...key, expectedState: "approved", reason: "cancel" })).toEqual({ deactivated: 0 });
+  await expectCode(as.mutation(ops.retire, { ...key, expectedState: "approved", reason: "different" }), "INVALID_ARGUMENT");
+  expect(await state(t)).toEqual(after);
   await expectCode(apply(), "INVALID_ARGUMENT");
   await expectCode(as.mutation(ops.approve, approval(batch)), "INVALID_ARGUMENT");
   const replacement = approval({ ...batch, reviewHash: "a".repeat(64) });
@@ -304,4 +331,330 @@ test("simultaneous cancellation and apply never partially commit or retire a new
   expect(s.counter).toBe(count);
   expect(result.bindings).toHaveLength(count);
   expect(s.audit).toHaveLength(2);
+});
+
+// Independent review regressions. No external clients, live data or physical devices.
+const schedule = (t: T) => addSchedule(t, { start: "07:00", end: "15:00", days: [3] });
+const close = (d: Awaited<ReturnType<typeof prepare>>) =>
+  d.as.mutation(api.closeouts.save, { date, action: "complete", expectedRevision: null });
+
+test.each(["06:00", "07:00"])("the whole scheduled roster is visible at commit at %s", async time => {
+  const d = await prepare();
+  await schedule(d.t);
+  clock(time);
+  await d.apply();
+  const v = await d.as.query(api.closeouts.get, { date });
+  expect(v).toMatchObject({ canComplete: false, current: { expected: 72, notYetDue: 72 } });
+  await expectCode(close(d), "CLOSEOUT_ACK_REQUIRED");
+  expect((await d.apply()).created).toBe(0);
+  await expectCode(d.retire(), "INVALID_ARGUMENT");
+  expect(await d.t.run(ctx => ctx.db.query("shifts").collect())).toHaveLength(72);
+});
+
+test("no backdating or silent omission at 07:01", async () => {
+  const d = await prepare();
+  await schedule(d.t);
+  clock("07:01");
+  const before = await state(d.t);
+  await expectCode(d.apply(), "INVALID_ARGUMENT");
+  expect(await state(d.t)).toEqual(before);
+});
+
+test.each(["ambiguous", "overnight", "recompute"])("unresolved scheduling (%s) leaves the directory untouched", async kind => {
+  const d = await prepare();
+  if (kind === "ambiguous") {
+    await schedule(d.t);
+    await schedule(d.t);
+  } else if (kind === "overnight") {
+    await addSchedule(d.t, { start: "23:00", end: "07:00" });
+  } else {
+    await d.t.run(ctx => ctx.db.insert("settings", { key: "factory", timezone: target.timezone, factoryName: "", scheduleRecompute: "pending" }));
+  }
+  const before = await state(d.t);
+  await expectCode(d.apply(), "INVALID_ARGUMENT");
+  expect(await state(d.t)).toEqual(before);
+  expect(await d.t.run(ctx => ctx.db.query("shifts").first())).toBeNull();
+});
+
+test("a competing closeout cannot sign an empty roster then admit the import", async () => {
+  const d = await prepare();
+  await schedule(d.t);
+  const [sign, load] = await Promise.allSettled([close(d), d.apply()]);
+  expect([sign, load].filter(r => r.status === "fulfilled")).toHaveLength(1);
+  const s = await state(d.t);
+  const v = await d.as.query(api.closeouts.get, { date });
+  if (sign.status === "fulfilled") {
+    expect(s.workers).toHaveLength(0);
+    expect(v.status).toBe("completed");
+  } else {
+    expect(v.current.expected).toBe(72);
+    expect(v.status).not.toBe("completed");
+  }
+});
+
+test("actual scheduled tick preserves coverage and still blocks compensation", async () => {
+  vi.useRealTimers();
+  vi.useFakeTimers();
+  clock("06:00");
+  const d = await prepare();
+  await schedule(d.t);
+  await d.apply();
+  clock("07:07");
+  await d.t.mutation(internal.engine.tick, {});
+  await d.t.finishAllScheduledFunctions(vi.runAllTimers);
+  const day = await d.as.query(api.closeouts.get, { date });
+  expect(day.current).toMatchObject({ expected: 72, missing: 72 });
+  expect((await d.receipt()).intact).toBe(true);
+  await expectCode(d.retire(), "INVALID_ARGUMENT");
+});
+
+test("approval and first apply require target, fresh review, clock and separate device verification", async () => {
+  const d = await prepare();
+  const wrong = "https://synthetic-b.convex.cloud";
+  const second = setup();
+  const u = await addMember(second, "admin");
+  vi.stubEnv("CONVEX_CLOUD_URL", wrong);
+  await expectCode(u.as.mutation(ops.approve, approval()), "INVALID_ARGUMENT");
+  await expectCode(d.apply(), "INVALID_ARGUMENT");
+  await expectCode(d.receipt(), "INVALID_ARGUMENT");
+  expect(directoryDigest(d.batch, { ...target, deployment: wrong })).not.toBe(d.key.digest);
+  vi.stubEnv("CONVEX_CLOUD_URL", undefined);
+  await expectCode(u.as.mutation(ops.approve, approval()), "FORBIDDEN");
+  await expectCode(d.apply(), "FORBIDDEN");
+  vi.stubEnv("CONVEX_CLOUD_URL", target.deployment);
+  vi.stubEnv("FWG_SHIFTBOARD_DEVICE_FREE_SHA256", undefined);
+  await expectCode(d.apply(), "FORBIDDEN");
+  await expectCode(u.as.mutation(ops.approve, approval()), "FORBIDDEN");
+  for (const asOf of ["2001-01-01", "2026-12-17"]) {
+    const a = approval({ ...fixture(), asOf });
+    pin(a.digest);
+    await expectCode(u.as.mutation(ops.approve, a), "INVALID_ARGUMENT");
+  }
+  pin(d.key.digest);
+  vi.setSystemTime(new Date("2026-12-17T06:00:00Z"));
+  await expectCode(d.apply(), "INVALID_ARGUMENT");
+  expect((await state(d.t)).workers).toHaveLength(0);
+});
+
+test("the original approving actor can recover a lost ID without re-enabling writes", async () => {
+  const d = await prepare();
+  const q = { digest: d.key.digest };
+  const other = await addMember(d.t, "admin");
+  const before = await state(d.t);
+  pin();
+  expect(await d.as.query(ops.recover, q)).toBe(d.key.approvalId);
+  await expectCode(other.as.query(ops.recover, q), "INVALID_ARGUMENT");
+  await expectCode(d.apply(), "FORBIDDEN");
+  expect(await state(d.t)).toEqual(before);
+  pin(d.key.digest);
+  await d.apply();
+  pin();
+  expect(await d.apply()).toEqual({ created: 0, active: 72, inactive: 12 });
+  expect(await d.as.query(ops.recover, q)).toBe(d.key.approvalId);
+});
+
+test("revocation prevents ID recovery and all other operations even with time left on the session", async () => {
+  const d = await prepare();
+  await d.t.run(ctx => ctx.db.patch(d.memberId, { sessionRevokedAt: Date.now() + 1000 }));
+  const before = await state(d.t);
+  for (const call of [
+    () => d.as.mutation(ops.approve, approval()), d.apply, d.receipt, d.retire,
+    () => d.as.query(ops.recover, { digest: d.key.digest }),
+  ]) await expectCode(call(), "UNAUTHENTICATED");
+  expect(await state(d.t)).toEqual(before);
+});
+
+test("session expiration is enforced on all import operations before cleanup", async () => {
+  const d = await prepare();
+  await d.t.run(ctx => ctx.db.patch(d.sessionId, { expirationTime: Date.now() }));
+  const before = await state(d.t);
+  for (const call of [
+    () => d.as.mutation(ops.approve, approval()), d.apply, d.receipt, d.retire,
+    () => d.as.query(ops.recover, { digest: d.key.digest }),
+  ]) await expectCode(call(), "UNAUTHENTICATED");
+  expect(await state(d.t)).toEqual(before);
+  await d.t.mutation(internal.access.expireSessions, {});
+  await expectCode(d.apply(), "UNAUTHENTICATED");
+});
+
+test.each(["inactive", "receipt", "ahead", "no heartbeat", "purge", "history", "schedule job", "worker", "counter"])(
+  "non-virgin target blocks a pending commit (%s)", async kind => {
+    const d = await prepare();
+    if (kind === "purge" || kind === "counter") {
+      await d.t.run(ctx => ctx.db.insert("rosterCounter", {
+        key: "roster", value: kind === "purge" ? 0 : 1, lastPurgeSequence: kind === "purge" ? 99 : null,
+      }));
+    } else if (kind === "schedule job") {
+      await d.t.run(ctx => ctx.db.insert("settings", { key: "factory", timezone: target.timezone, factoryName: "", forwardJobs: 1 }));
+    } else if (kind === "worker") {
+      await d.t.run(ctx => ctx.db.insert("workers", {
+        name: "Synthetic inactive", employeeId: null, department: "", active: false, joinedAt: 1, deactivatedAt: 1,
+        rosterSequence: 0, template: null, enrollRequestKey: null, biometricsPurgedAt: null, legacyId: null,
+      }));
+    } else if (kind === "history") {
+      await d.t.run(ctx => lib.audit(ctx, { actor: { kind: "system" }, action: "kiosks.create", targetTable: "kiosks", targetId: "fixture" }));
+    } else {
+      const k = await addKiosk(d.t);
+      if (kind === "inactive") await d.t.run(ctx => ctx.db.patch(k.kioskId, { active: false }));
+      if (kind === "receipt") await kioskFetch(d.t, k.token)("/roster", { cursor: null });
+      if (kind === "ahead") await d.t.run(ctx => ctx.db.patch(k.kioskId, { rosterAppliedSequence: 99 }));
+    }
+    const before = await state(d.t);
+    await expectCode(d.as.mutation(ops.approve, approval()), "INVALID_ARGUMENT");
+    await expectCode(d.apply(), "INVALID_ARGUMENT");
+    expect(await state(d.t)).toEqual(before);
+  },
+);
+
+const health = { cameraOk: true, modelOk: true, livenessAvailable: false, rosterSize: 84, queuedPunches: 1,
+  queuedAttempts: 0, quarantinedPunches: 0, lastScanAt: null, degraded: [], softwareVersion: "test", modelVersion: "test" };
+
+test("a stale cursor cannot certify a restored target or be silently lowered", async () => {
+  const t = setup();
+  const { as } = await addMember(t, "admin");
+  const k = await addKiosk(t);
+  const post = kioskFetch(t, k.token);
+  const receipt = (await post("/roster", { cursor: null })).body.receipt;
+  await t.run(ctx => ctx.db.patch(k.kioskId, { rosterAppliedSequence: 99 }));
+  await expectCode(as.mutation(ops.approve, approval()), "INVALID_ARGUMENT");
+  for (const full of [false, true]) expect((await post("/roster", { cursor: null, full })).status).toBe(409);
+  expect((await post("/roster/ack", { receiptId: receipt.id })).status).toBe(409);
+  expect((await post("/heartbeat", { health, ntpSynced: true })).body.rosterAppliedSequence).toBeNull();
+  expect((await t.run(ctx => ctx.db.get(k.kioskId)))?.rosterAppliedSequence).toBe(99);
+  await t.run(ctx => ctx.db.patch(k.kioskId, { rosterAppliedSequence: null, pendingReceipt: { ...receipt, sequence: 1, sinceSequence: null, issuedAt: Date.now() } }));
+  expect((await post("/roster/ack", { receiptId: receipt.id })).status).toBe(409);
+});
+
+test.each([99, -1, 1.5])("an invalid stored acknowledgment %s cannot confirm a purge", async sequence => {
+  const t = setup();
+  const { as } = await addMember(t, "admin");
+  const k = await addKiosk(t);
+  await t.run(async ctx => {
+    await ctx.db.insert("rosterCounter", { key: "roster", value: 2, lastPurgeSequence: 1 });
+    await ctx.db.patch(k.kioskId, { rosterAppliedSequence: sequence });
+  });
+  expect((await as.query(api.kiosks.list, {}))[0]).toMatchObject({ rosterAppliedSequence: null, purgePending: true });
+  expect((await as.query(api.today.get, { date })).attention).toContainEqual(expect.objectContaining({ kind: "purge", count: 1 }));
+  expect((await t.run(ctx => ctx.db.get(k.kioskId)))?.rosterAppliedSequence).toBe(sequence);
+});
+
+test("unconfirmed delivery or an offline queue blocks retirement and preserves the delayed event", async () => {
+  const d = await prepare();
+  await d.apply();
+  const k = await addKiosk(d.t);
+  const post = kioskFetch(d.t, k.token);
+  const page = (await post("/roster", { cursor: null })).body;
+  await expectCode(d.retire(), "INVALID_ARGUMENT");
+  expect((await post("/roster/ack", { receiptId: page.receipt.id })).body.appliedSequence).toBe(84);
+  const worker = (await d.receipt()).bindings.find(b => b.approvedActive)!;
+  expect((await post("/heartbeat", { health, ntpSynced: true })).status).toBe(200);
+  const second = await addMember(d.t, "admin");
+  const before = await state(d.t);
+  await expectCode(second.as.mutation(ops.retire, { ...d.key, expectedState: "applied", reason: "fixture" }), "INVALID_ARGUMENT");
+  const row = punchRow(worker.workerId, "in", Date.now(), { source: "manual", supervisorId: d.memberId, modelVersion: null, score: null });
+  for (const status of ["created", "duplicate"]) expect((await post("/punches", { punches: [row] })).body.results[0].status).toBe(status);
+  const saved = await d.t.run(ctx => ctx.db.query("punches").collect());
+  expect(saved).toHaveLength(1);
+  expect(saved[0]).toMatchObject({ workerId: worker.workerId, occurredAt: row.occurredAt, kioskId: k.kioskId, idempotencyKey: row.key });
+  await expectCode(d.retire(), "INVALID_ARGUMENT");
+  expect(await state(d.t)).toEqual(before);
+  expect(await d.t.run(ctx => ctx.db.query("punches").collect())).toEqual(saved);
+});
+
+test("retirement replay requires the same actor, reason, roster, deployment and quiet target", async () => {
+  const d = await prepare();
+  await d.apply();
+  vi.stubEnv("FWG_SHIFTBOARD_DEVICE_FREE_SHA256", undefined);
+  await expectCode(d.retire(), "FORBIDDEN");
+  pin(d.key.digest);
+  vi.stubEnv("CONVEX_CLOUD_URL", "https://synthetic-b.convex.cloud");
+  await expectCode(d.retire(), "INVALID_ARGUMENT");
+  vi.stubEnv("CONVEX_CLOUD_URL", target.deployment);
+  const results = await Promise.all([d.retire(), d.retire(), d.retire()]);
+  expect(results.map(r => r.deactivated).sort()).toEqual([0, 0, 72]);
+  const saved = await state(d.t);
+  expect(saved.audit).toHaveLength(3);
+  const other = await addMember(d.t, "admin");
+  await expectCode(other.as.mutation(ops.retire, { ...d.key, expectedState: "applied", reason: "Synthetic rollback drill" }), "INVALID_ARGUMENT");
+  await expectCode(d.as.mutation(ops.retire, { ...d.key, expectedState: "applied", reason: "changed" }), "INVALID_ARGUMENT");
+  expect(await state(d.t)).toEqual(saved);
+  const workerId = (await d.receipt()).bindings.find(b => b.approvedActive)!.workerId;
+  await d.as.mutation(api.workers.setActive, { workerId, active: true });
+  const changed = await state(d.t);
+  await expectCode(d.retire(), "INVALID_ARGUMENT");
+  expect((await d.receipt()).intact).toBe(false);
+  expect(await state(d.t)).toEqual(changed);
+});
+
+test.each(["relabel", "applied time", "closed time", "purge", "current", "target missing"])(
+  "partial restore is never accepted as a valid retry (%s)", async variant => {
+    const d = await prepare();
+    await d.apply();
+    if (variant === "relabel") await d.retire();
+    await d.t.run(async ctx => {
+      const id = d.key.approvalId;
+      if (variant === "relabel") await ctx.db.patch(id, { state: "applied" });
+      if (variant === "applied time") await ctx.db.patch(id, { appliedAt: 1 });
+      if (variant === "closed time") await ctx.db.patch(id, { closedAt: 1 });
+      if (variant === "current") await ctx.db.patch(id, { current: false });
+      if (variant === "target missing") await ctx.db.patch(id, { target: undefined });
+      if (variant === "purge") await ctx.db.patch((await lib.rosterCounter(ctx)).doc!._id, { lastPurgeSequence: 1 });
+    });
+    const before = await state(d.t);
+    if (variant === "target missing") await expectCode(d.receipt(), "INVALID_ARGUMENT");
+    else expect((await d.receipt()).intact).toBe(false);
+    await expectCode(d.apply(), "INVALID_ARGUMENT");
+    await expectCode(d.retire(), "INVALID_ARGUMENT");
+    expect(await state(d.t)).toEqual(before);
+  },
+);
+
+test("failure at increment 42 aborts derived shifts, worker rows, counter and approval changes together", async () => {
+  const d = await prepare();
+  await schedule(d.t);
+  const before = await state(d.t);
+  let n = 0;
+  const original = lib.bumpRoster;
+  const fault = vi.spyOn(lib, "bumpRoster").mockImplementation(async ctx => {
+    const next = await original(ctx);
+    if (++n === 42) throw new Error("simulated fault");
+    return next;
+  });
+  try { await expect(d.apply()).rejects.toThrow("simulated fault"); }
+  finally { fault.mockRestore(); }
+  expect(await state(d.t)).toEqual(before);
+  expect(await d.t.run(ctx => ctx.db.query("shifts").first())).toBeNull();
+  expect(await d.apply()).toMatchObject({ created: 84 });
+  expect((await d.as.query(api.closeouts.get, { date })).current.expected).toBe(72);
+});
+
+test("failed approval audit and enforced low query budget leave no partial import", async () => {
+  const t = setup({ transactionLimits: { databaseQueries: 50 } });
+  const { as } = await addMember(t, "admin");
+  const original = lib.audit;
+  const fault = vi.spyOn(lib, "audit").mockImplementationOnce(async (ctx, row) => {
+    await original(ctx, row);
+    throw new Error("approval audit fault");
+  });
+  try { await expect(as.mutation(ops.approve, approval())).rejects.toThrow("approval audit fault"); }
+  finally { fault.mockRestore(); }
+  expect(await state(t)).toEqual({ workers: [], ledger: [], audit: [], counter: 0 });
+  const a = approval();
+  const approvalId = await as.mutation(ops.approve, a);
+  const before = await state(t);
+  await expect(as.mutation(ops.apply, { approvalId, batch: a.batch, digest: a.digest })).rejects.toThrow(/index ranges/);
+  expect(await state(t)).toEqual(before);
+});
+
+test("84 scheduled active rows with maximum multibyte text stay within emulator transaction limits", async () => {
+  const b = fixture();
+  for (const [i, row] of b.rows.entries()) {
+    const text = "工".repeat(197) + String(i).padStart(3, "0");
+    Object.assign(row, { name: text, sourceId: text, department: text, employeeId: text, active: true, sourceActive: true });
+  }
+  const d = await prepare(b);
+  await schedule(d.t);
+  expect(await d.apply()).toEqual({ created: 84, active: 84, inactive: 0 });
+  expect((await d.receipt()).intact).toBe(true);
+  expect((await d.as.query(api.closeouts.get, { date })).current.expected).toBe(84);
 });
