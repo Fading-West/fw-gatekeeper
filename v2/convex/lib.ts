@@ -77,14 +77,20 @@ function hasRosterConflict(k: Kiosk, head: number) {
 }
 
 /** Only a trusted acknowledgment at the current revision confirms roster delivery. */
-export function rosterStatus(k: Kiosk, head: number): import("../domain/api").RosterStatus {
-  if (hasRosterConflict(k, head)) return "conflict";
-  if (!k.active || !k.credentialHash || k.credentialRevokedAt !== null) return "unauthorized";
-  return k.rosterAppliedSequence === head ? "current" : "pending";
+export function rosterEvidence(k: Kiosk, head: number) {
+  const rosterAppliedSequence = trustedApplied(k, head);
+  const rosterStatus: import("../domain/api").RosterStatus = hasRosterConflict(k, head) ? "conflict"
+    : !k.active || !k.credentialHash || k.credentialRevokedAt !== null ? "unauthorized"
+    : rosterAppliedSequence === head ? "current" : "pending";
+  return { rosterSequence: head, rosterAppliedSequence, rosterStatus };
 }
 
 export function trustedApplied(k: Kiosk, head: number) {
-  return hasRosterConflict(k, head) ? null : k.rosterAppliedSequence;
+  // Keep an older delta baseline, but never let a previous ack stand in for an
+  // unfinished refresh. Null also makes the next heartbeat trigger a retry.
+  if (hasRosterConflict(k, head) || k.rosterRestartRequired || k.pendingReceipt?.sinceSequence === null
+      || (k.pendingReceipt !== null && k.rosterAppliedSequence === head)) return null;
+  return k.rosterAppliedSequence;
 }
 
 // Return an error response (never throw) on device routes so the marker commits.

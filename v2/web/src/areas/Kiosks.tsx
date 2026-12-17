@@ -67,7 +67,7 @@ export default function Kiosks() {
 function KioskCard({ k }: { k: KioskRow }) {
   const { tz, isAdmin, settings } = useSession();
   const now = useNow();
-  const notice = rosterNotice(k.rosterStatus);
+  const notice = rosterNotice(k, now);
   const ok = k.warnings.length === 0 && !notice;
   const h = k.health;
   const [dialog, setDialog] = useState<"edit" | "issue" | "revoke" | "retire" | null>(null);
@@ -93,7 +93,7 @@ function KioskCard({ k }: { k: KioskRow }) {
             {DIRECTION_TEXT[k.direction]}, last contact {k.lastSeenAt ? formatAgo(k.lastSeenAt, now, tz) : "never"}
           </p>
           {ok ? (
-            <p className="mt-1 text-sm font-medium text-ok">Working</p>
+            <p className="mt-1 text-sm font-medium text-ok">Roster acknowledged at last check</p>
           ) : (
             <ul className="mt-1 text-sm font-medium text-crit">
               {notice && <li>{notice}</li>}
@@ -147,7 +147,7 @@ function KioskCard({ k }: { k: KioskRow }) {
           </dl>
           <dl className="grid grid-cols-[auto_1fr] content-start gap-x-4 gap-y-1 text-sm">
             <dt className="text-muted">Roster revision</dt>
-            <dd>{k.rosterAppliedSequence ?? "Unconfirmed"} / {k.rosterSequence ?? "unknown"}</dd>
+            <dd>{notice ? "Unconfirmed" : k.rosterAppliedSequence} / {k.rosterSequence ?? "unknown"}</dd>
             <dt className="text-muted">Match cutoff</dt>
             <dd>{(k.settings.matchThreshold ?? R.matchThreshold).toFixed(2)}{k.settings.matchThreshold == null && " (default)"}</dd>
             <dt className="text-muted">Required gap</dt>

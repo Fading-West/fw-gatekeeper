@@ -284,6 +284,8 @@ export default defineSchema({
     })),
     clock: nullable(v.object({ offsetMs: v.number(), ntpSynced: v.boolean(), observedAt: v.number() })),
     rosterAppliedSequence: nullable(v.number()),
+    // Preserve the previous credential's evidence until a replacement starts a full transfer.
+    rosterRestartRequired: v.optional(v.boolean()),
     // A conflict remains even if the roster later passes the suspect sequence.
     rosterConflict: v.optional(v.object({ head: v.number(), detectedAt: v.number() })),
     pendingReceipt: nullable(v.object({

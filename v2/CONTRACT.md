@@ -329,9 +329,12 @@ action with `crypto.getRandomValues`; only `sha256(token)` hex is stored.
 The Today kiosk summaries and kiosk list expose `rosterStatus`. A trusted
 acknowledgment at the current sequence is `current`. A missing or older
 acknowledgment is `pending`. A disputed sequence is `conflict`, and an
-uncredentialed device without a conflict is `unauthorized`. The list also
-returns the head as `rosterSequence`. Old responses lacking these fields
-cannot establish delivery. Heartbeat connectivity alone cannot confirm it.
+uncredentialed device without a conflict is `unauthorized`. Both views return the head as
+`rosterSequence` and the trusted `rosterAppliedSequence`. An outstanding receipt
+keeps even a same-revision refresh pending through issuance of the last page.
+The dashboard shows acknowledgment at the last check only with matching revisions,
+current status and recent online contact. Missing fields or stale contact cannot
+establish current delivery. Acknowledgment alone cannot prove local deletion.
 
 ## 6. Kiosk HTTP API (A ↔ C)
 
@@ -384,7 +387,12 @@ Kiosk calls `/roster` when `rosterSequence > rosterAppliedSequence`, when it has
 after a 409. First page: `{ "cursor": null }`, plus `"full": true` when the kiosk holds no roster
 (new or wiped data dir). The server **issues a new receipt** (replacing any
 pending one) with `sequence` = counter value read **before** the roster read and
-`sinceSequence` = `kiosks.rosterAppliedSequence`, or null when `full` (null → full roster). The server owns the cursor; the
+`sinceSequence` = the trusted applied revision, or null when `full` (null → full roster).
+A pending full transfer, a pending refresh at the applied head or credential replacement
+masks the previous acknowledgment on heartbeat and both dashboard views. Restarting in
+these states requires a full transfer. On credential replacement, `rosterRestartRequired`
+blocks old continuations and acknowledgments until a fresh first page replaces the receipt.
+Conflict evidence survives rotation and retirement. The server owns the cursor and the
 client never sends a sequence.
 
 ```json

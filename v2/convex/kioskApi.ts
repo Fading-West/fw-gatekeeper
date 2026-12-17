@@ -13,7 +13,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { reconcileExceptions, recomputeWorker } from "./engine";
 import { refreshKiosk } from "./kiosks";
-import { audit, getSettings, normalizeEmployeeId, requireText, rosterCounter, markRosterConflict } from "./lib";
+import { audit, getSettings, normalizeEmployeeId, requireText, rosterCounter, markRosterConflict, trustedApplied } from "./lib";
 import { assertEmployeeIdFree, buildTemplate, requireActiveForEnroll } from "./workers";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -86,7 +86,7 @@ export const heartbeat = internalMutation({
     if (!valid) return INVALID("heartbeat needs ntpSynced and health");
     const k = s.kiosk;
     const counter = (await rosterCounter(ctx)).value;
-    const conflict = await markRosterConflict(ctx, k, counter);
+    await markRosterConflict(ctx, k, counter);
     const { timezone } = await getSettings(ctx);
     return ok({
       serverTimeMs: s.now, clockOffsetMs: s.offsetMs, clockStatus: isClockSkewed(s.offsetMs) ? "skewed" : "ok",
@@ -98,7 +98,7 @@ export const heartbeat = internalMutation({
       modelVersion: C.face.modelVersion,
       rosterSequence: counter,
       // A cache ahead of a restored target cannot count as synchronized. Keep the stored evidence.
-      rosterAppliedSequence: conflict ? null : k.rosterAppliedSequence,
+      rosterAppliedSequence: trustedApplied(k, counter),
       supervisorsDigest: (await supervisorsPayload(ctx)).digest,
     });
   },
@@ -130,12 +130,12 @@ export const roster = internalMutation({
     if (cursor == null) {
       receipt = {
         id: `r_${crypto.randomUUID()}`, sequence: counter,
-        sinceSequence: a.body?.full === true ? null : k.rosterAppliedSequence, issuedAt: s.now,
+        sinceSequence: a.body?.full === true ? null : trustedApplied(k, counter), issuedAt: s.now,
       };
       after = receipt.sinceSequence;
     } else {
       const pending = k.pendingReceipt;
-      if (!pending?.continuation || pending.sequence !== counter || pending.id !== a.body?.receiptId
+      if (k.rosterRestartRequired || !pending?.continuation || pending.sequence !== counter || pending.id !== a.body?.receiptId
           || pending.continuation.cursor !== cursor) {
         return err(409, "RECEIPT_UNKNOWN", "Roster page is not current. Start again.");
       }
@@ -151,7 +151,7 @@ export const roster = internalMutation({
     // Rotate an opaque token on every page. The client never chooses the index position.
     const nextCursor = `c_${crypto.randomUUID()}`;
     const continuation = done ? null : { cursor: nextCursor, after: page[page.length - 1].rosterSequence };
-    await ctx.db.patch(k._id, { pendingReceipt: { ...receipt, continuation } });
+    await ctx.db.patch(k._id, { rosterRestartRequired: false, pendingReceipt: { ...receipt, continuation } });
     return ok({
       receipt: { id: receipt.id, sequence: receipt.sequence }, mode: receipt.sinceSequence === null ? "full" : "delta",
       workers: page.map(rosterWorker), cursor: nextCursor, done,
@@ -169,7 +169,7 @@ export const rosterAck = internalMutation({
     if (await markRosterConflict(ctx, s.kiosk, head)) {
       return err(409, "RECEIPT_UNKNOWN", "Reconcile the device and target before syncing.");
     }
-    if (!r || a.body?.receiptId !== r.id || r.sequence !== head || r.continuation !== null) {
+    if (s.kiosk.rosterRestartRequired || !r || a.body?.receiptId !== r.id || r.sequence !== head || r.continuation !== null) {
       return err(409, "RECEIPT_UNKNOWN", "Roster receipt is incomplete or stale. Start again.");
     }
     const appliedSequence = r.sequence;

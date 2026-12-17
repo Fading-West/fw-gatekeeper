@@ -22,22 +22,31 @@ async function device() {
   const purge = () => admin.as.mutation(api.workers.purgeBiometrics, { workerId, reason: "Synthetic regression" });
   const read = () => t.run(ctx => ctx.db.get(kioskId));
   const heartbeat = async () => (await post("/heartbeat", { health, ntpSynced: true })).body;
-  return { t, admin, workerId, kioskId, post, list, read, purge, heartbeat };
+  const checkStatus = async (expected: "pending" | "current" | "conflict" | "unauthorized") => {
+    const date = factoryDateOf(Date.now(), C.factory.defaultTimezone);
+    const today = await admin.as.query(api.today.get, { date });
+    expect(today.kiosks[0].rosterStatus).toBe(expected);
+    expect((await list()).rosterStatus).toBe(expected);
+  };
+  return { t, admin, workerId, kioskId, post, list, read, purge, heartbeat, checkStatus };
 }
 
 test.each(["heartbeat", "full", "unobserved"] as const)("ahead acknowledgment stays blocked after catch-up (%s)", async route => {
   const d = await device();
   await d.t.run(ctx => ctx.db.patch(d.kioskId, { rosterAppliedSequence: 2 }));
+  await d.checkStatus("conflict");
   if (route === "heartbeat") expect((await d.heartbeat()).rosterAppliedSequence).toBeNull();
   if (route === "full") expect((await d.post("/roster", { full: true, cursor: null })).status).toBe(409);
   if (route !== "unobserved") expect((await d.read())?.rosterConflict?.head).toBe(1);
   await d.purge();
   expect(await d.read()).toMatchObject({ rosterAppliedSequence: 2, rosterConflict: { head: 1 } });
+  await d.checkStatus("conflict");
   expect(await d.heartbeat()).toMatchObject({ rosterSequence: 2, rosterAppliedSequence: null });
   expect(await d.list()).toMatchObject({ rosterStatus: "conflict", rosterAppliedSequence: null, purgePending: true });
   const date = factoryDateOf(Date.now(), C.factory.defaultTimezone);
   expect((await d.admin.as.query(api.today.get, { date })).attention).toContainEqual(expect.objectContaining({ kind: "purge", count: 1 }));
   await d.t.run(ctx => bumpRoster(ctx));
+  await d.checkStatus("conflict");
   for (const full of [true, false]) expect((await d.post("/roster", { full, cursor: null })).status).toBe(409);
   expect((await d.list()).purgePending).toBe(true);
 });
@@ -47,8 +56,10 @@ test.each([true, false])("a future receipt cannot revive after catch-up (ack tri
   const pendingReceipt = { id: "r_future", sequence: 2, sinceSequence: 1, issuedAt: Date.now(), continuation: null };
   await d.t.run(ctx => ctx.db.patch(d.kioskId, { rosterAppliedSequence: 1, pendingReceipt }));
   const ack = () => d.post("/roster/ack", { receiptId: pendingReceipt.id });
+  await d.checkStatus("conflict");
   if (tried) expect((await ack()).status).toBe(409);
   await d.purge();
+  await d.checkStatus("conflict");
   expect((await ack()).status).toBe(409);
   expect((await d.post("/roster", { cursor: null })).status).toBe(409);
   expect(await d.read()).toMatchObject({ rosterConflict: { head: 1 }, rosterAppliedSequence: 1, pendingReceipt });
@@ -112,9 +123,15 @@ test("old receipts lack final-page proof, fresh empty deltas can complete", asyn
     pendingReceipt: { id: "legacy", sequence: 1, sinceSequence: null, issuedAt: Date.now() } }));
   expect((await d.post("/roster/ack", { receiptId: "legacy" })).status).toBe(409);
   expect((await d.post("/roster", { receiptId: "legacy", cursor: "c_1" })).status).toBe(409);
+  await d.checkStatus("pending");
   const fresh = (await d.post("/roster", { cursor: null })).body;
-  expect(fresh).toMatchObject({ done: true, workers: [], mode: "delta" });
+  expect(fresh).toMatchObject({ done: true, mode: "full" });
   expect((await d.post("/roster/ack", { receiptId: fresh.receipt.id })).status).toBe(200);
+  const delta = (await d.post("/roster", { cursor: null })).body;
+  expect(delta).toMatchObject({ done: true, workers: [], mode: "delta" });
+  await d.checkStatus("pending");
+  expect((await d.post("/roster/ack", { receiptId: delta.receipt.id })).status).toBe(200);
+  await d.checkStatus("current");
 });
 
 test.each([0, -1])("member writes check the session deadline before cleanup (%i ms)", async remaining => {
@@ -132,4 +149,49 @@ test.each([0, -1])("member writes check the session deadline before cleanup (%i 
   expect(await d.t.run(ctx => ctx.db.get(d.workerId))).toEqual(before);
   expect((await d.t.run(rosterCounter)).value).toBe(1);
   expect(await d.t.run(ctx => ctx.db.query("auditLog").first())).toBeNull();
+});
+
+test("a same-head full refresh needs all pages and its own ack, even after a heartbeat", async () => {
+  const d = await device();
+  for (let i = 0; i < C.kioskProtocol.rosterPageSize; i++) await addWorker(d.t);
+  await d.purge();
+  const start = async (full = false) => (await d.post("/roster", { cursor: null, full })).body;
+  const finish = async (receiptId: string, cursor: string) =>
+    expect((await d.post("/roster", { receiptId, cursor })).body.done).toBe(true);
+  const ack = async (receiptId: string) => (await d.post("/roster/ack", { receiptId })).status;
+  const initial = await start(true);
+  await finish(initial.receipt.id, initial.cursor);
+  expect(await ack(initial.receipt.id)).toBe(200);
+  await d.checkStatus("current");
+  const partial = await start(true);
+  expect(partial.done).toBe(false);
+  expect(await ack(partial.receipt.id)).toBe(409);
+  await d.checkStatus("pending");
+  expect((await d.heartbeat()).rosterAppliedSequence).toBeNull();
+  expect(await d.list()).toMatchObject({ rosterAppliedSequence: null, purgePending: true });
+  const retry = await start();
+  expect(retry).toMatchObject({ mode: "full", done: false });
+  await finish(retry.receipt.id, retry.cursor);
+  await d.checkStatus("pending");
+  expect(await ack(partial.receipt.id)).toBe(409);
+  await d.checkStatus("pending");
+  expect(await ack(retry.receipt.id)).toBe(200);
+  await d.checkStatus("current");
+  expect((await d.list()).purgePending).toBe(false);
+});
+
+test("a replacement credential cannot inherit confirmation or finish an old receipt", async () => {
+  const d = await device();
+  const first = (await d.post("/roster", { cursor: null })).body;
+  expect((await d.post("/roster/ack", { receiptId: first.receipt.id })).status).toBe(200);
+  await d.checkStatus("current");
+  const old = (await d.post("/roster", { cursor: null })).body;
+  const { token } = await d.admin.as.action(api.kiosks.issueCredential, { kioskId: d.kioskId });
+  const post = kioskFetch(d.t, token);
+  expect((await post("/roster/ack", { receiptId: old.receipt.id })).status).toBe(409);
+  await d.checkStatus("pending");
+  const fresh = (await post("/roster", { cursor: null })).body;
+  expect(fresh.mode).toBe("full");
+  expect((await post("/roster/ack", { receiptId: fresh.receipt.id })).status).toBe(200);
+  await d.checkStatus("current");
 });

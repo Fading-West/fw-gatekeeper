@@ -7,7 +7,7 @@ import { departmentCoverage, todayRank } from "../domain/today";
 import type { ExceptionType, Severity } from "../domain/types";
 import type { Doc, Id } from "./_generated/dataModel";
 import { query, type QueryCtx } from "./_generated/server";
-import { ALL, getSettings, purgePending as needsPurgeAck, requireDate, requireMember, rosterCounter, rosterStatus } from "./lib";
+import { ALL, getSettings, purgePending as needsPurgeAck, requireDate, requireMember, rosterCounter, rosterEvidence } from "./lib";
 
 const EXCEPTION_TEXT: Record<ExceptionType, string> = {
   missing_arrival: "Not arrived",
@@ -116,7 +116,7 @@ export async function buildToday(ctx: QueryCtx, date: string): Promise<TodayView
     workers: list.map(({ scheduleId: _s, ...r }) => r),
     departments,
     attention: attention.slice(0, 8),
-    kiosks: kiosks.map((k) => ({ rosterStatus: rosterStatus(k, value), kioskId: k._id, name: k.name, status: k.status, warnings: k.warnings, lastSeenAt: k.lastSeenAt })),
+    kiosks: kiosks.map((k) => ({ ...rosterEvidence(k, value), kioskId: k._id, name: k.name, status: k.status, warnings: k.warnings, lastSeenAt: k.lastSeenAt })),
     computedAt,
   };
 }

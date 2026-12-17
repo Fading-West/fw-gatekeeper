@@ -8,7 +8,7 @@ import type { AttemptDecision } from "../domain/types";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
-import { A, ALL, AS, audit, fail, memberActor, requireDate, requireMember, requireText, purgePending, rosterCounter, rosterStatus, trustedApplied } from "./lib";
+import { A, ALL, AS, audit, fail, memberActor, requireDate, requireMember, requireText, purgePending, rosterCounter, rosterEvidence } from "./lib";
 import { kioskDirection } from "./schema";
 
 export function kioskRow(k: Doc<"kiosks">, head: number, lastPurgeSequence: number | null): KioskRow {
@@ -17,7 +17,7 @@ export function kioskRow(k: Doc<"kiosks">, head: number, lastPurgeSequence: numb
     lastSeenAt: k.lastSeenAt,
     credential: k.credentialHash ? "active" : k.credentialRevokedAt !== null ? "revoked" : "none",
     credentialIssuedAt: k.credentialIssuedAt, health: k.health, clock: k.clock,
-    rosterAppliedSequence: trustedApplied(k, head), rosterSequence: head, rosterStatus: rosterStatus(k, head),
+    ...rosterEvidence(k, head),
     purgePending: k.active && purgePending(k, head, lastPurgeSequence),
     settings: k.settings,
   };
@@ -108,6 +108,7 @@ export const storeCredential = internalMutation({
     const now = Date.now();
     await ctx.db.patch(k._id, {
       registrationRevision: (k.registrationRevision ?? 0) + 1,
+      rosterRestartRequired: k.rosterAppliedSequence !== null || k.pendingReceipt !== null,
       credentialHash: a.hash, credentialIssuedAt: now, credentialRevokedAt: null,
     });
     await audit(ctx, { actor: { kind: "member", id: a.actorId }, action: "kiosks.issueCredential", targetTable: "kiosks", targetId: k._id });
@@ -150,7 +151,7 @@ export const retire = mutation({
     const actor = await requireMember(ctx, A);
     const k = await ctx.db.get(kioskId);
     if (!k) fail("NOT_FOUND", "Kiosk not found.");
-    await revoke(ctx, k, { active: false, pendingReceipt: null });
+    await revoke(ctx, k, { active: false });
     await audit(ctx, { actor: memberActor(actor), action: "kiosks.retire", targetTable: "kiosks", targetId: k._id });
     return null;
   },

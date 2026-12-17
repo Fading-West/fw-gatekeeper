@@ -13,17 +13,18 @@ import { expect, test, vi } from "vitest";
 import { api } from "../convex/_generated/api";
 import { convexTest } from "convex-test";
 import type schema from "../convex/schema";
-import { addMember } from "../convex/test.helpers";
+import { addMember, kioskFetch } from "../convex/test.helpers";
 import { C } from "../domain/constants";
 import { deviceFreeDigest, directoryDigest } from "../domain/shiftBoardImport";
 import { canonicalJson } from "../domain/digest";
 import { readPacket } from "../domain/reviewedPacket";
 import { syntheticPacket } from "./rehearse-import";
+import Kiosks from "../web/src/areas/Kiosks";
 import Today from "../web/src/areas/Today";
 import { makeSession, SessionContext } from "../web/src/lib/session";
 
 const query = vi.hoisted(() => vi.fn());
-vi.mock("convex/react", () => ({ useQuery: query }));
+vi.mock("convex/react", () => ({ useQuery: query, useAction: () => vi.fn(), useMutation: () => vi.fn() }));
 
 async function python(input: object) {
   const child = spawn(process.env.KIOSK_DEV_PYTHON!, ["-I", "-B", "scripts/product-kiosk.py"],
@@ -114,9 +115,30 @@ test("approved synthetic roster → packaged door client → offline retry → T
       modelVersion: C.face.modelVersion, consentAgeMs: 100, embeddings: [vector, vector, vector] });
     const enrolled = await worker();
     const { kioskId } = await as.mutation(api.kiosks.create, { name: "Synthetic door", location: "Test", direction: "auto" });
-    const { token } = await as.action(api.kiosks.issueCredential, { kioskId });
+    let { token } = await as.action(api.kiosks.issueCredential, { kioskId });
     const run = (step: string) => python({ data, step, port: address.port, now: Date.now(), token });
     const status = async () => (await as.query(api.kiosks.list, {}))[0];
+    const checkPages = async (message: string) => {
+      const session = makeSession((await as.query(api.members.me, {}))!, settings);
+      const view = await as.query(api.today.get, { date });
+      const rows = await as.query(api.kiosks.list, {});
+      query.mockImplementation(ref => {
+        switch (getFunctionName(ref)) {
+          case "today:get": return view;
+          case "kiosks:list": return rows;
+          case "kiosks:attempts": return undefined;
+          default: throw new Error("Unexpected dashboard query");
+        }
+      });
+      for (const page of [Today, Kiosks]) {
+        const html = renderToStaticMarkup(createElement(SessionContext.Provider, { value: session }, createElement(page)));
+        expect(html).toContain(message);
+        if (message !== "Roster acknowledged at last check") {
+          expect(html).not.toContain("Roster acknowledged at last check");
+          if (page === Kiosks) expect(html).toContain("Unconfirmed");
+        }
+      }
+    };
     const render = async (presence: "in" | "out", waiting = false) => {
       const session = makeSession((await as.query(api.members.me, {}))!, settings);
       const view = await as.query(api.today.get, { date });
@@ -158,9 +180,32 @@ test("approved synthetic roster → packaged door client → offline retry → T
     expect(await run("sync")).toMatchObject({ ok: true, sequence: inactive.rosterSequence, matched: [], after: empty });
     expect(modes).toEqual(["full", "delta"]);
     expect((await status()).rosterAppliedSequence).toBe(inactive.rosterSequence);
+    await checkPages("Roster acknowledged at last check");
+    vi.setSystemTime(Date.now() + C.kioskHealth.onlineMs + 1);
+    await checkPages("Roster confirmation may be out of date");
+    // Interrupt a full refresh at the same revision after issuance, before ack.
+    const post = kioskFetch(t, token);
+    expect((await post("/roster", { cursor: null, full: true })).body.done).toBe(true);
+    await checkPages("Waiting for the kiosk to confirm");
+    expect(await run("sync")).toMatchObject({ ok: true, sequence: inactive.rosterSequence });
+    expect(modes).toEqual(["full", "delta", "full"]);
+    await checkPages("Roster acknowledged at last check");
     await as.mutation(api.kiosks.revokeCredential, { kioskId });
     expect((await status()).rosterStatus).toBe("unauthorized");
     expect(await run("sync")).toMatchObject({ authorized: false, error: "UNAUTHORIZED", after: empty });
+    await checkPages("No active credential");
+    ({ token } = await as.action(api.kiosks.issueCredential, { kioskId }));
+    await checkPages("Waiting for the kiosk to confirm");
+    expect(await run("sync")).toMatchObject({ ok: true, sequence: inactive.rosterSequence });
+    await checkPages("Roster acknowledged at last check");
+    const revised = (await as.query(api.workers.list, { includeInactive: true })).find(w => w.workerId === another.workerId)!;
+    // No reconnect between the impossible ack and the counter reaching it.
+    await t.run(ctx => ctx.db.patch(kioskId, { rosterAppliedSequence: inactive.rosterSequence! + 1 }));
+    await checkPages("Roster conflict");
+    await as.mutation(api.workers.update, { workerId: another.workerId, expectedSequence: revised.rosterSequence!,
+      department: "Synthetic reassignment" });
+    await checkPages("Roster conflict");
+    expect((await status()).rosterSequence).toBe(inactive.rosterSequence! + 1);
     const punches = await t.run(ctx => ctx.db.query("punches").take(3));
     expect(punches.map(p => [p.workerId, p.type])).toEqual([[workerId, "in"], [workerId, "out"]]);
     expect(await t.run(ctx => ctx.db.query("recognitionAttempts").take(3))).toHaveLength(2);

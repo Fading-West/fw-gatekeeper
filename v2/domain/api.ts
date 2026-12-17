@@ -157,6 +157,8 @@ export interface TodayView {
 export type RosterStatus = "current" | "pending" | "conflict" | "unauthorized";
 
 export interface KioskSummary {
+  rosterSequence?: number;
+  rosterAppliedSequence?: number | null;
   rosterStatus?: RosterStatus;
   kioskId: Id<"kiosks">;
   name: string;

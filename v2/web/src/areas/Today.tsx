@@ -265,7 +265,7 @@ function Kiosks({ rows }: { rows: KioskSummary[] }) {
       ) : (
         <List>
           {rows.map((k) => {
-            const notice = rosterNotice(k.rosterStatus);
+            const notice = rosterNotice(k, now);
             const ok = k.warnings.length === 0 && !notice;
             return (
               <li key={k.kioskId} className="flex items-start gap-3 px-4 py-2.5">
@@ -273,7 +273,7 @@ function Kiosks({ rows }: { rows: KioskSummary[] }) {
                 <div className="min-w-0 flex-1">
                   <p className="font-medium">{k.name}</p>
                   <p className={cx("text-[13px]", ok ? "text-muted" : "text-crit")}>
-                    {ok ? "Working" : [notice, ...k.warnings.map((w) => KIOSK_WARNING_TEXT[w])].filter(Boolean).join(". ")}
+                    {ok ? "Roster acknowledged at last check" : [notice, ...k.warnings.map((w) => KIOSK_WARNING_TEXT[w])].filter(Boolean).join(". ")}
                   </p>
                 </div>
                 <p className="shrink-0 text-xs text-muted">{k.lastSeenAt ? formatAgo(k.lastSeenAt, now, tz) : "Never"}</p>

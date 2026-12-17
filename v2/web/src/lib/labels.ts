@@ -10,15 +10,21 @@ import {
   type ExceptionView,
   type KioskDirection,
   type KioskWarning,
+  type KioskSummary,
   type ReviewOnlyReason,
   type Role,
   type WithheldReason,
 } from "../../../domain";
 import { formatDateTime, formatTime, formatWallTime } from "./time";
 
-export function rosterNotice(status: import("../../../domain").RosterStatus | undefined): string {
-  switch (status) {
-    case "current": return "";
+export function rosterNotice(k: KioskSummary, now: number): string {
+  switch (k.rosterStatus) {
+    case "current":
+      if (k.rosterSequence == null || !Number.isSafeInteger(k.rosterSequence) || k.rosterSequence < 0
+          || k.rosterAppliedSequence !== k.rosterSequence) return "Roster confirmation unavailable";
+      if (k.status !== "online" || !Number.isSafeInteger(k.lastSeenAt) || k.lastSeenAt === null
+          || now - k.lastSeenAt > C.kioskHealth.onlineMs) return "Roster confirmation may be out of date";
+      return "";
     case "pending": return "Waiting for the kiosk to confirm the latest roster";
     case "conflict": return "Roster conflict. Reconcile the kiosk and server before continuing";
     case "unauthorized": return "No active credential. Uploads and roster updates are blocked";
