@@ -242,6 +242,11 @@ function Preview({ grid, workers, departments, initialDepartment, onImport }: {
   const chosen = plan.rows.filter(included);
   const hasName = mapping.columns.name !== null || mapping.columns.first !== null || mapping.columns.last !== null;
   const needsDepartment = rows.some((r) => !r.department);
+  const waiting = plan.rows.filter((r) => r.needsDepartment).length;
+  const problems = plan.rows.filter((r) => r.kind === "problem");
+  const problemNote = problems.length && problems.every((r) => r.needsDepartment)
+    ? "Pick a department above to include these."
+    : waiting ? "Pick a department above for rows without one; fix the others in the sheet." : "Fix these in the sheet; they are not imported.";
   const count = (k: PlanRow["kind"]) => plan.rows.filter((r) => r.kind === k).length;
 
   return (
@@ -249,7 +254,7 @@ function Preview({ grid, workers, departments, initialDepartment, onImport }: {
       <section className="mb-5 rounded-lg border border-line bg-surface p-4">
         <div className="grid gap-4 md:grid-cols-2">
           {needsDepartment && (
-            <DepartmentPicker value={defaultDepartment} onChange={setDefaultDepartment} departments={known} missing={rows.filter((r) => !r.department).length} />
+            <DepartmentPicker value={defaultDepartment} onChange={setDefaultDepartment} departments={known} missing={rows.filter((r) => !r.department).length} waiting={waiting} />
           )}
           <Columns grid={grid} mapping={mapping} setMapping={setOverride} open={!hasName} />
         </div>
@@ -262,7 +267,7 @@ function Preview({ grid, workers, departments, initialDepartment, onImport }: {
             {count("problem") > 0 && <>, <span className="font-semibold text-crit">{count("problem")} with problems</span></>}.
           </p>
           <Button variant="primary" disabled={!chosen.length} onClick={() => onImport(chosen)}>
-            {chosen.length ? `Import ${chosen.length} ${chosen.length === 1 ? "worker" : "workers"}` : "Nothing to import"}
+            {chosen.length ? `Import ${chosen.length} ${chosen.length === 1 ? "worker" : "workers"}` : waiting ? "Pick a department first" : "Nothing to import"}
           </Button>
         </div>
       </div>
@@ -281,7 +286,7 @@ function Preview({ grid, workers, departments, initialDepartment, onImport }: {
         return g.kind === "unchanged" ? (
           <Fold key={g.kind} title={`Unchanged (${list.length})`}>{body}</Fold>
         ) : (
-          <Section key={g.kind} title={`${g.title} (${list.length})`} aside={g.kind === "problem" ? "Fix these in the sheet; they are not imported." : undefined}>
+          <Section key={g.kind} title={`${g.title} (${list.length})`} aside={g.kind === "problem" ? problemNote : undefined}>
             {body}
           </Section>
         );
@@ -315,7 +320,9 @@ function Fold({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function DepartmentPicker({ value, onChange, departments, missing }: { value: string; onChange: (v: string) => void; departments: string[]; missing: number }) {
+function DepartmentPicker({ value, onChange, departments, missing, waiting }: {
+  value: string; onChange: (v: string) => void; departments: string[]; missing: number; waiting: number;
+}) {
   return (
     <div className="flex flex-col gap-1">
       <label htmlFor="import-department" className="text-sm font-medium">
@@ -328,13 +335,19 @@ function DepartmentPicker({ value, onChange, departments, missing }: { value: st
         onChange={(e) => onChange(e.target.value)}
         placeholder="Pick or type a department"
         aria-describedby="import-department-hint"
-        className="min-h-10 w-full rounded-md border border-line bg-surface px-3 text-[15px] text-ink placeholder:text-muted/70 focus:border-action"
+        aria-invalid={waiting > 0 || undefined}
+        className={`min-h-10 w-full rounded-md border bg-surface px-3 text-[15px] text-ink placeholder:text-muted/70 focus:border-action ${waiting ? "border-crit border-2" : "border-line"}`}
       />
       <datalist id="import-departments">
         {departments.map((d) => (
           <option key={d} value={d} />
         ))}
       </datalist>
+      {waiting > 0 && (
+        <p className="text-[13px] font-semibold text-crit">
+          Pick or type one to import {waiting === 1 ? "the 1 new worker" : `the ${waiting} new workers`} without a department.
+        </p>
+      )}
       <p id="import-department-hint" className="text-[13px] text-muted">
         {missing} {missing === 1 ? "row has" : "rows have"} no department. New workers get this one; existing workers keep theirs. Schedules are matched by department.
       </p>

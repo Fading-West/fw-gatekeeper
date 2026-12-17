@@ -160,11 +160,20 @@ describe("planImport", () => {
   test("the department for rows without one applies to new workers only", () => {
     const rows = sheet([["Nia Okoro", null, ""], ["Priya Nair", null, ""]]);
     expect(planImport(rows, existing, OPTS).rows.map((r) => [r.kind, r.problem])).toEqual([
-      ["problem", "No department. Pick one for rows without a department."], ["unchanged", null],
+      ["problem", "Needs a department. Pick one above for rows without a department."], ["unchanged", null],
     ]);
     expect(planImport(rows, existing, { ...OPTS, defaultDepartment: "framing", departments: ["Framing"] }).rows.map((r) => [r.kind, r.department])).toEqual([
       ["new", "Framing"], ["unchanged", "Electrical"],
     ]);
+    expect(planImport(rows, existing, OPTS).rows[0].needsDepartment).toBe(true);
+  });
+
+  test("a department new to v2 keeps one spelling: the sheet's first, ignoring case and spaces", () => {
+    const rows = sheet([["Ana Ruiz", null, "Plumbing"], ["Ken Ito", null, "plumbing "], ["Nia Okoro", null, "PLUMBING"], ["Jo Park", null, ""]]);
+    expect(planImport(rows, existing, OPTS).rows.map((r) => r.department)).toEqual(["Plumbing", "Plumbing", "Plumbing", ""]);
+    expect(planImport(rows, existing, { ...OPTS, defaultDepartment: "plumbing" }).rows.map((r) => r.department)).toEqual(["Plumbing", "Plumbing", "Plumbing", "Plumbing"]);
+    // A department v2 already knows keeps v2's spelling.
+    expect(planImport(sheet([["Ana Ruiz", null, "paint"]]), existing, { ...OPTS, departments: ["Paint"] }).rows[0].department).toBe("Paint");
   });
 
   test("supervisors: changes to existing workers are problems; new and unchanged rows are fine", () => {

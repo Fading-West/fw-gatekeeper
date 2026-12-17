@@ -56,7 +56,7 @@ it("names-only paste: pick a department, import in bounded batches, then point a
   const names = Array.from({ length: 30 }, (_, i) => `Worker ${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`);
   await act(async () => tree.root.findByProps({ id: "import-paste" }).props.onChange({ target: { value: ["Bell, Marcus", ...names].join("\n") } }));
   // Every new row needs a department until one is picked; Marcus is unchanged (matched by name, keeps his).
-  expect(button(tree, /Nothing to import/).props.disabled).toBe(true);
+  expect(button(tree, /Pick a department first/).props.disabled).toBe(true);
   expect(text(tree.root)).toContain("30 with problems");
   await act(async () => tree.root.findByProps({ id: "import-department" }).props.onChange({ target: { value: "framing" } }));
   const go = button(tree, /Import 30 workers/);
@@ -86,7 +86,7 @@ it("xlsx upload: headings below a title, updates shown old -> new, problems and 
   expect(out).toContain("messy-roster.xlsx");
   expect(out).toMatch(/8 rows: 4 new, 2 to update, 0 unchanged, 2 with problems/);
   expect(out).toContain("Department: Framing → Paint");
-  expect(out).toContain("No department. Pick one for rows without a department.");
+  expect(out).toContain("Needs a department. Pick one above for rows without a department.");
   expect(out).toContain("Will reactivate");
   expect(out).toContain("Same as row 6.");
   // Kate O'Brien has no department: the picker shows; the sheet picker lists both visible sheets.

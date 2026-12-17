@@ -285,6 +285,8 @@ export interface PlanRow {
   reactivate: boolean;
   changes: Array<{ field: ChangeField; from: string; to: string }>;
   problem: string | null;
+  /** The only problem is a missing department: picking "Department for rows without one" fixes it on the page. */
+  needsDepartment: boolean;
   /** Checked by default: new and changed rows; not problems or reactivations. */
   include: boolean;
 }
@@ -309,6 +311,10 @@ export interface Plan {
 export function planImport(rows: SheetRow[], existing: ExistingWorker[], opts: PlanOptions): Plan {
   const spelling = new Map<string, string>();
   for (const d of opts.departments) if (clean(d)) spelling.set(clean(d).toLowerCase(), clean(d));
+  // A department new to v2 takes the sheet's first spelling, so "Electrical" and "electrical" in one sheet stay one department.
+  for (const d of [...rows.map((r) => r.department), opts.defaultDepartment]) {
+    if (clean(d) && !spelling.has(clean(d).toLowerCase())) spelling.set(clean(d).toLowerCase(), clean(d));
+  }
   const dept = (d: string) => spelling.get(clean(d).toLowerCase()) ?? clean(d);
   const byId = new Map(existing.filter((w) => w.employeeId).map((w) => [w.employeeId!, w]));
   const byName = new Map<string, ExistingWorker[]>();
@@ -319,7 +325,7 @@ export function planImport(rows: SheetRow[], existing: ExistingWorker[], opts: P
   const out: PlanRow[] = rows.map((r) => {
     const base = { line: r.line, name: r.name, employeeId: r.employeeId, department: dept(r.department), sendDepartment: dept(r.department) || null };
     const row = (kind: PlanKind, extra: Partial<PlanRow> = {}): PlanRow => ({
-      ...base, kind, workerId: null, reactivate: false, changes: [], problem: null, include: kind === "new" || kind === "update", ...extra,
+      ...base, kind, workerId: null, reactivate: false, changes: [], problem: null, needsDepartment: false, include: kind === "new" || kind === "update", ...extra,
     });
     const problem = (message: string, extra: Partial<PlanRow> = {}) => row("problem", { problem: message, include: false, ...extra });
     if (!r.name) return problem(r.employeeId ? `No name for employee ID ${r.employeeId}.` : "No name.");
@@ -330,7 +336,7 @@ export function planImport(rows: SheetRow[], existing: ExistingWorker[], opts: P
     if (m.kind === "problem") return problem(m.message);
     if (m.kind === "new") {
       const department = base.department || dept(opts.defaultDepartment);
-      if (!department) return problem("No department. Pick one for rows without a department.");
+      if (!department) return problem("Needs a department. Pick one above for rows without a department.", { needsDepartment: true });
       return row("new", { department, sendDepartment: department });
     }
     const w = m.worker;
