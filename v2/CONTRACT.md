@@ -203,6 +203,7 @@ mutation once; `expectedRevision` guards concurrent editors (no request-id recei
 | `workers.shifts` | query | A S V | `{ workerId, from, to }` (≤31 days) | `ShiftView[]` |
 | `workers.create` | mutation | A S | `{ name, employeeId?, department }` | `{ workerId }` (`EMPLOYEE_ID_TAKEN`) |
 | `workers.update` | mutation | A (S: unchanged values only, R-AUTH-01) | `{ workerId, name?, employeeId?: string \| null, department? }` | `null` (`FORBIDDEN`) |
+| `workers.importRoster` | mutation | A S (changes to existing workers and reactivation: A) | `{ rows: RosterImportRow[] }` (1..`rosterImport.batchRows` = **25**) | `RosterImportResult[]` (`INVALID_ARGUMENT` for the batch size; everything else per row) |
 | `workers.setActive` | mutation | A | `{ workerId, active }` | `null` |
 | `workers.saveTemplate` | mutation | A S | `{ workerId, modelVersion, embeddings: number[][], consentAgeMs }` | `SaveTemplateResult` |
 | `workers.purgeBiometrics` | mutation | A | `{ workerId, reason }` | `{ purgedAt }` |
@@ -219,6 +220,25 @@ mutation once; `expectedRevision` guards concurrent editors (no request-id recei
 `QUALITY_REJECTED` (`details: QualityRejection`), `MODEL_VERSION_MISMATCH` (≠ `C.face.modelVersion`),
 `CONSENT_STALE` (`consentAgeMs` outside 0..**600000**). Server sets `consentAt = now - consentAgeMs`.
 A purged worker can be re-enrolled only after `setActive(true)`.
+
+`importRoster` (People > Import workers): the dashboard parses the sheet and previews it with
+`domain/roster.ts` (`planImport`); the server trusts none of it. Per row it matches again with the same
+`matchWorker` (employee ID first; else the exact case-insensitive name when exactly one worker has it; a name match
+never overrides a different stored ID, and an ID is not moved onto another worker's name), then runs exactly
+`create`'s or `update`'s checks, writes, recompute and audit (`workers.create` / `workers.update`, details also carry
+`via: "import"`), plus `setActive`'s check and audit for `reactivate: true` (admin only); a reactivation and its
+field changes are one write with one roster bump and one recompute (on the new department). A supervisor's row that
+matches an inactive worker (their preview lists active workers only) is `skipped` with "Matches an inactive worker.
+An admin must reactivate them…" and no `workerId`. A blank `employeeId`/`department` (null)
+keeps a matched worker's value. Results: `created`, `updated` (`reactivated` when it was inactive), `unchanged` (already
+as asked, whatever the preview said: a retried batch or a re-imported sheet changes nothing), `skipped` (the server's
+match differs from `match`, an inactive match without `reactivate`, or a matching problem), `failed` (a check `create`/
+`update`/`setActive` refuse, with its `code`). Every check runs before the row's first write, so a refused row leaves
+nothing behind and the rest of the batch applies. Never deactivates anyone. Batch size: a changed row recomputes
+today in the call and hands later dates that already have rows to counted, paged scheduled jobs (`startWorkerLater`,
+as the v1 importer does), so its cost does not grow with future rows: 25 of the costliest rows (reactivation +
+department change) stay inside half of Convex's 4,096 index ranges, and 25 workers with 60 future rows each pass at
+the full limits (both tested).
 
 `kioskEnrollments.approve` applies what a kiosk enrollment held (§6.6): a new worker is inserted
 (`joinedAt` = approval time; employee ID checked again), then the template is stored exactly as
@@ -621,7 +641,7 @@ a desktop. Times shown in factory time, e.g. "7:02 AM", dates "Tue Dec 9".
 | `/login` | Sign-in, forced password change | `signIn`, `members.me`, `members.changePassword` | plain errors |
 | `/` (Today) | who's in / missing / needs attention | `today.get`, `exceptions.counts` | counts, attention list (each item links to its fix), department coverage, worker list with filters, kiosk strip |
 | `/review?date=` | exceptions → correction → closeout | `exceptions.*`, `corrections.*`, `closeouts.*` | one queue; selecting an item shows evidence timeline (D-1..D+1), the suggested fix as one button (pre-filled), review/ignore with note, corrections with reverse; closeout panel with blockers, acknowledge + note, complete/reopen, "changed since signing" |
-| `/people`, `/people/:id` | workers, enrollment, schedules | `workers.*`, `schedules.*`, `kioskEnrollments.*`, `face/web` | kiosk enrollments to approve (A/S, hidden when none), add/edit worker, Enroll (consent checkbox → webcam → 3 good frames with live quality hints → save), re-enroll badge, deactivate/purge (admin, reason), schedules editor (same-day only) |
+| `/people`, `/people/:id` | workers, enrollment, schedules | `workers.*`, `schedules.*`, `kioskEnrollments.*`, `face/web` | kiosk enrollments to approve (A/S, hidden when none), add/edit worker (or several in a row), import workers from .xlsx/.csv/pasted cells (A/S, `/people/import`: preview, then batches), Enroll (consent checkbox → webcam → 3 good frames with live quality hints → save), re-enroll badge, deactivate/purge (admin, reason), schedules editor (same-day only) |
 | `/kiosks` | status, credentials, recognition tuning | `kiosks.*` | status + warnings + purge confirmation, issue credential (token shown once, copy button), revoke, settings (threshold/margin/liveness), attempts stats |
 | `/records` | punch log + CSV | `records.*` | day log incl. voided/manual/suspect markers; hours CSV for a range (withheld rows say why) |
 | `/settings` | accounts, password, help | `members.*`, `settings.*` | accounts (admin), own password and kiosk PIN, short help text per area |

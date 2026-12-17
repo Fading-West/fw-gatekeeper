@@ -73,6 +73,13 @@ npm run e2e -- --backend-only                                    # no face/kiosk
 `E2E_CLOUD_PORT`/`E2E_SITE_PORT` move it off 3210/3211 (`.env.local` then points there until the next
 `npm run convex:local`).
 
+Loading the worker list from Excel: People > Import (admins and supervisors) takes an .xlsx, a .csv, or cells pasted
+from Excel (a names-only list works too), finds the heading row, previews new / changed / unchanged rows and problems,
+then imports in batches; re-importing the same sheet changes nothing. Its end-to-end check against a real local
+backend and the real dashboard in headless Chromium (stop `npm run convex:local` first; it needs a fresh `.convex/`):
+`PLAYWRIGHT_MODULE=<playwright>/index.mjs bash scripts/e2e-roster-import.sh` (ports via `E2E_CLOUD_PORT`,
+`E2E_SITE_PORT`, `E2E_DASHBOARD_PORT`; screenshots in `E2E_SHOTS_DIR`).
+
 Importing v1 data (here: synthetic exports and the local backend):
 `npm run import:v1 -- --export spec/fixtures/v1-export --actor-email admin@example.com [--dry-run]`.
 It prints a summary and writes a JSON report (`--report FILE`). A rerun updates what changed in v1

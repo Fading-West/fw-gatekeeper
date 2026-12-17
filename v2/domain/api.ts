@@ -328,6 +328,31 @@ export interface SaveTemplateResult {
   keptIndexes: number[];
 }
 
+/** workers.importRoster: one sheet row as previewed (domain/roster.ts planImport). */
+export interface RosterImportRow {
+  /** Caller's row key, echoed in the result (the sheet row number). */
+  key: number;
+  name: string;
+  /** null: none for a new worker, keep the current one for a matched worker. */
+  employeeId: string | null;
+  /** null: "" for a new worker, keep the current one for a matched worker. */
+  department: string | null;
+  /** The worker the preview matched, or null for a new worker. A different server-side match skips the row. */
+  match: Id<"workers"> | null;
+  /** The preview showed an inactive match and the user opted in to reactivate it (admin only). */
+  reactivate: boolean;
+}
+
+export interface RosterImportResult {
+  key: number;
+  /** skipped: the row no longer matches the preview, or is a problem; failed: the same check `create`/`update` refuse. */
+  status: "created" | "updated" | "unchanged" | "skipped" | "failed";
+  workerId: Id<"workers"> | null;
+  reactivated: boolean;
+  code: ApiErrorCode | null;
+  message: string | null;
+}
+
 /** kioskEnrollments.list: a kiosk enrollment waiting for approval (R-PIN-04). Worker fields are the new worker's, or the current worker's. */
 export interface PendingEnrollmentView {
   pendingId: Id<"pendingEnrollments">;
