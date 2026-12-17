@@ -97,6 +97,10 @@ export const update = mutation({
 export const storeCredential = internalMutation({
   args: { kioskId: v.id("kiosks"), hash: v.string(), actorId: v.id("members") },
   handler: async (ctx, a): Promise<number> => {
+    // The action may have yielded after authorization; recheck the live session
+    // and role in the same transaction that replaces the device credential.
+    const actor = await requireMember(ctx, A);
+    if (actor._id !== a.actorId) fail("FORBIDDEN", "Your account cannot do this.");
     const k = await ctx.db.get(a.kioskId);
     if (!k || !k.active) fail("NOT_FOUND", "Kiosk not found.");
     const now = Date.now();
