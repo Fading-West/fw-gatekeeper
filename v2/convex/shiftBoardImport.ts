@@ -120,12 +120,13 @@ function plan(rows: { department: string; active: boolean }[], schedules: Schedu
 /*
  * Device and attendance evidence. Any one row means the site is not the never-provisioned target this
  * path supports, even after a partial restore removed the kiosk itself. Never delete evidence to qualify.
- * Not evidence: auth tables, members (except kiosk PIN failures), settings (except job flags), schedules,
- * the import ledger, and workers/rosterCounter (checked separately as target emptiness).
+ * Not evidence: auth tables, members (except kiosk PIN failures), settings (except legacy job flags), schedules,
+ * recompute marks, the import ledger, and workers/rosterCounter (checked separately as target emptiness).
+ * Recompute jobs are checked separately: any row (running, failed or canceled) is unfinished schedule work.
  */
 const EVIDENCE_TABLES = ["kiosks", "benchGrants", "alertEpisodes", "alertEmails", "pendingEnrollments",
   "cancelledEnrollmentKeys", "recognitionAttempts", "punches", "corrections", "shifts", "exceptions",
-  "closeouts", "closeoutHistory"] as const;
+  "closeouts", "closeoutHistory", "kioskPinFailures"] as const;
 // An audit naming any evidence table (or a worker) is evidence even when the row itself is gone.
 const EVIDENCE_AUDIT_TARGETS = [...EVIDENCE_TABLES, "workers"] as const;
 
@@ -146,8 +147,10 @@ async function hasEvidence(ctx: QueryCtx) {
   for (const t of EVIDENCE_AUDIT_TARGETS) {
     if (await ctx.db.query("auditLog").withIndex("by_table", q => q.eq("targetTable", t)).first()) return true;
   }
-  // Only a PIN typed at a kiosk sets this. Members are a small table.
+  // Only a PIN typed at a kiosk sets this legacy field. Members are a small table.
   if (await ctx.db.query("members").filter(q => q.neq(q.field("pinFailures"), null)).first()) return true;
+  if (await ctx.db.query("recomputeJobs").first()) return true;
+  // Legacy job flags from before recomputeJobs: a value left behind is still unreconciled work.
   const { doc } = await getSettings(ctx);
   return doc?.scheduleRecompute != null || (doc?.forwardJobs ?? 0) !== 0;
 }

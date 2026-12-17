@@ -31,8 +31,9 @@ npm ci
 npm run models:fetch                                            # pinned face models -> web/public/models (SHA-256 checked)
 uv run --project face/python python scripts/fetch-samples.py    # public-domain sample faces -> eval/samples (gitignored)
 
-# One-time backend setup plus the full end-to-end check (CONTRACT 11): dev tools on, sign-in keys,
-# admin@example.com / Change-me-1, then fwg-face enroll -> seed -> real kiosk -> Today shows the punch.
+# One-time backend setup plus the full end-to-end check (CONTRACT 11): dev tools on, sign-in keys, the
+# manual-punch PIN sealing key, admin@example.com / Change-me-1, then fwg-face enroll -> seed -> real
+# kiosk -> Today shows the punch -> a manual punch whose sealed PIN the server checks.
 # It stops everything it starts; the setup stays in the local backend.
 S=$PWD/eval/samples
 E2E_ENROLL_IMAGES="$S/gallery/harris/0.png $S/gallery/harris/1.png $S/gallery/harris/2.png" \
@@ -62,7 +63,10 @@ mkdir -p kiosk/data && node -p 'require("/tmp/seed.json").token' > kiosk/data/cr
 (cd kiosk && uv run fwg-kiosk --config dev-config.toml)   # display at http://127.0.0.1:5555
 ```
 
-Today shows the worker as in within a second or two, without a reload. `seedE2E` also creates the
+Today shows the worker as in within a second or two, without a reload. For manual punches at that
+kiosk, set your kiosk PIN in Settings; the kiosk seals it to the backend's `KIOSK_PIN_SEALING_KEY`
+(the e2e run creates one; by hand: `npx convex env set KIOSK_PIN_SEALING_KEY -- "$(npm run --silent pin-sealing-key)"`).
+Kiosks hold only a lossy PIN verifier, never the PIN or its hash (CONTRACT 6.7). `seedE2E` also creates the
 kiosk and its credential (dashboard equivalent: Kiosks > Add kiosk > Issue credential). Enroll more
 people from People > Add worker (the browser needs a camera; Chromium's
 `--use-file-for-fake-video-capture=<file.y4m>` works for testing).
@@ -84,6 +88,20 @@ For local, reviewed directory additions, see the [offline directory candidate](d
 It runs separately from the V1 history import and has no hosted write path.
 Use the [restartable rehearsal](docs/RESTARTABLE-IMPORT.md) to test interrupted imports against local synthetic data.
 The [ShiftBoard backend candidate](docs/SHIFTBOARD-IMPORT.md) adds an atomic, admin-only initial import and recovery checks.
+It applies only to a never-provisioned site; People > Import (below) is the path for a site that already has workers.
+
+Loading the worker list from Excel: People > Import (admins and supervisors) takes an .xlsx, a .csv, or cells pasted
+from Excel (a names-only list works too), finds the heading row, previews new / changed / unchanged rows and problems,
+then imports in batches; re-importing the same sheet changes nothing. Its end-to-end check against a real local
+backend and the real dashboard in headless Chromium (stop `npm run convex:local` first; it needs a fresh `.convex/`):
+`PLAYWRIGHT_MODULE=<playwright>/index.mjs bash scripts/e2e-roster-import.sh` (ports via `E2E_CLOUD_PORT`,
+`E2E_SITE_PORT`, `E2E_DASHBOARD_PORT`; screenshots in `E2E_SHOTS_DIR`).
+
+Adding dashboard accounts: Settings > Add account (admins) asks for a name, an email and a role, and fills in a
+temporary password; Create account shows a one-time sign-in card (link, email, password) with Copy. No email is sent.
+They choose their own password at first sign-in. Manage > Reset password shows the same card. End to end, same
+setup as the import check: `PLAYWRIGHT_MODULE=<playwright>/index.mjs bash scripts/e2e-dashboard.sh scripts/e2e-add-account.mjs`
+(adds an admin, then signs in as them in a fresh browser with the copied details).
 
 Importing v1 data (here: synthetic exports and the local backend):
 `npm run import:v1 -- --export spec/fixtures/v1-export --actor-email admin@example.com [--dry-run]`.

@@ -1,9 +1,10 @@
 // /people (workers) and /people?tab=schedules.
 import { departmentLabel } from "../../../domain/workerFields";
 import { useMutation, useQuery } from "convex/react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from "react";
 import type { PendingEnrollmentView, WorkerRow } from "../../../domain";
 import { api } from "../convex";
+import { isList, setImportDraft } from "../lib/importDraft";
 import { Link, navigate, setQuery, useLocation } from "../lib/router";
 import { useNow, useSession } from "../lib/session";
 import { formatDateTime } from "../lib/time";
@@ -91,7 +92,7 @@ function Workers() {
           ))}
         </div>
         <div className="flex flex-wrap gap-2 xl:ml-auto">
-          <label className="min-w-40 flex-1 sm:w-56">
+          <label className="min-w-40 basis-full sm:basis-auto sm:flex-1 sm:w-56">
             <span className="sr-only">Search workers</span>
             <input
               type="search"
@@ -105,16 +106,33 @@ function Workers() {
             <BulkDeactivate key={me?.memberId} search={search} needsFace={show === "needs_face"} />
           )}
           {canEdit && (
-            <Button variant="primary" onClick={() => setAdding(true)}>
-              Add worker
-            </Button>
+            <>
+              <Button onClick={() => navigate("/people/import")} aria-label="Import workers" className="flex-1 sm:flex-none">
+                Import
+              </Button>
+              <Button variant="primary" onClick={() => setAdding(true)} className="flex-1 sm:flex-none">
+                Add worker
+              </Button>
+            </>
           )}
         </div>
       </div>
       {rows === undefined ? (
         <Loading rows={6} label="Loading workers" />
       ) : rows.length === 0 && show === "all" ? (
-        <Empty title="No workers yet.">{canEdit ? "Add the first worker to get started." : "An admin or supervisor can add workers."}</Empty>
+        <Empty title="No workers yet.">
+          {canEdit ? (
+            <>
+              Add the first worker, or{" "}
+              <Link href="/people/import" className="font-semibold text-action underline">
+                import a list from Excel
+              </Link>
+              .
+            </>
+          ) : (
+            "An admin or supervisor can add workers."
+          )}
+        </Empty>
       ) : visible.length === 0 ? (
         <Empty title="No workers match." />
       ) : (
@@ -240,6 +258,7 @@ function AddWorker({ onClose, departments }: { onClose: () => void; departments:
   const [name, setName] = useState("");
   const [employeeId, setEmployeeId] = useState("");
   const [department, setDepartment] = useState("");
+  const [added, setAdded] = useState<string[]>([]);
   const { run, busy, error, setError } = useRun();
   const closed = useRef(false);
   useEffect(() => {
@@ -250,24 +269,67 @@ function AddWorker({ onClose, departments }: { onClose: () => void; departments:
     closed.current = true;
     onClose();
   };
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  /** "open": add, then open the worker (face scan first when enrollment is available). "another": add and stay, keeping the department for the next person. */
+  const save = async (then: "open" | "another") => {
     if (!name.trim()) return setError("Enter a name.");
     const res = await run(() => create({ name: name.trim(), employeeId: employeeId.trim() || undefined, department: department.trim() }));
-    if (res && !closed.current) {
+    if (!res || closed.current) return;
+    if (then === "open") {
       close();
       navigate(`/people/${res.workerId}${enroll ? "?enroll=1" : ""}`);
+    } else {
+      setAdded((a) => [...a, name.trim()]);
+      setName("");
+      setEmployeeId("");
     }
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    return save("open");
+  };
+  // Several names pasted at once: hand them to the import preview instead of squeezing them into one name.
+  const pasteList = (e: ClipboardEvent<HTMLInputElement>) => {
+    const text = e.clipboardData.getData("text");
+    if (!isList(text)) return;
+    e.preventDefault();
+    setImportDraft({ text, department: department.trim() });
+    close();
+    navigate("/people/import");
   };
   return (
     <Dialog open onClose={close} title="Add a worker">
       <form onSubmit={submit} className="flex flex-col gap-4">
-        <TextInput label="Full name" value={name} onChange={(e) => setName(e.target.value)} required autoFocus />
+        {added.length > 0 && (
+          <Notice tone="ok">
+            {`Added ${added.length === 1 ? added[0] : `${added.length} workers (last: ${added[added.length - 1]})`}.${enroll ? " Enroll faces from People when ready." : ""}`}
+          </Notice>
+        )}
+        <TextInput
+          key={added.length}
+          label="Full name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onPaste={pasteList}
+          required
+          autoFocus
+          hint={
+            <>
+              Adding many people?{" "}
+              <Link href="/people/import" onClick={close} className="font-semibold text-action underline">
+                Paste a list or import a spreadsheet
+              </Link>
+              .
+            </>
+          }
+        />
         <TextInput label="Employee ID (optional)" value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} autoCapitalize="characters" />
         <DepartmentInput value={department} onChange={setDepartment} departments={departments} />
         {error && <Notice tone="crit">{error}</Notice>}
-        <div className="flex justify-end gap-2">
-          <Button onClick={close}>Cancel</Button>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button onClick={close}>{added.length ? "Done" : "Cancel"}</Button>
+          <Button busy={busy} onClick={() => save("another")}>
+            Save and add another
+          </Button>
           <Button type="submit" variant="primary" busy={busy}>
             {enroll ? "Add and enroll face" : "Add worker"}
           </Button>

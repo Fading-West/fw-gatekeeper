@@ -5,7 +5,7 @@ import { rosterNotice } from "./labels";
 const now = 2 * C.kioskHealth.onlineMs;
 const kiosk: KioskSummary = {
   kioskId: "synthetic" as KioskSummary["kioskId"], name: "Test", warnings: [], status: "online",
-  lastSeenAt: now, rosterStatus: "current", rosterAppliedSequence: 2, rosterSequence: 2,
+  lastSeenAt: now, rosterStatus: "current", rosterAppliedSequence: 2, rosterSequence: 2, rejectedPunches: [],
 };
 
 test("online alone or a contradictory snapshot cannot establish roster acknowledgment", () => {

@@ -667,7 +667,10 @@ test.each(["settings", "pin"])("an intervening %s change and restoration between
       await admin.as.mutation(api.kiosks.update, { kioskId: r.kioskId, livenessRequired });
     }
   } else {
-    await r.t.mutation(internal.members.storeKioskPin, { memberId: r.memberId, salt: "fake", hash: "fake", iterations: 1 });
+    await r.t.mutation(internal.members.storeKioskPin, {
+      memberId: r.memberId, salt: "fake", hash: "fake", iterations: 1,
+      verifier: { algorithm: "pbkdf2-sha256-trunc", iterations: 1, salt: "fake", bits: 1, value: 0 },
+    });
     await admin.as.mutation(api.members.clearKioskPin, { memberId: r.memberId });
   }
   const before = await ordinary(r.t);
@@ -747,7 +750,8 @@ test("an ordinary round trip with identical clock, applied sequence and receipt 
   const grant = (await r.authorize())!;
   expect(grant).toBeTruthy();
   const after = (await sync())!;
-  expect(after).toEqual({ ...before, registrationRevision: before.registrationRevision! + 2 });
+  // Before the grant, contact writes only what the dashboard would show (no revision yet); after it, both requests advance it.
+  expect(after).toEqual({ ...before, registrationRevision: (before.registrationRevision ?? 0) + 2 });
   const path = prefix + "preflight";
   const body = canonicalJson({ at: start, kioskId: r.kioskId, grant, owner, payload: health });
   expect((await r.t.fetch(path, { method: "POST", headers: await r.device.sign(path, body), body })).status).toBe(403);

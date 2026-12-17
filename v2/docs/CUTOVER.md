@@ -59,6 +59,21 @@ Do steps 1–6 for staging first, then for production.
    - Auth signing keys: `JWT_PRIVATE_KEY` and `JWKS`. Generate a fresh pair per deployment with the
      `jose` snippet in `scripts/e2e.sh`, or with `npx @convex-dev/auth`.
    - `SITE_URL`: the dashboard URL for that deployment.
+   - **PIN sealing key** `KIOSK_PIN_SEALING_KEY` (required for manual punches, R-PUNCH-04). Kiosks seal
+     a supervisor's PIN to this key's public half for every manual punch, and the server opens it at
+     upload to check the PIN. Generate a fresh key per deployment, from `v2/`, and never reuse the
+     test key in `spec/fixtures/pin.json`:
+     ```sh
+     npx convex env set KIOSK_PIN_SEALING_KEY -- "$(npm run --silent pin-sealing-key)"
+     npx convex env get KIOSK_PIN_SEALING_KEY | npm run --silent pin-sealing-key -- check   # prints the key id
+     ```
+     `check` verifies every private component and seals and opens a test PIN with the key; the server
+     runs the same checks, so a damaged value shows as invalid instead of breaking manual punches.
+     It is a private key (3072-bit RSA, JWK): keep it only in the Convex env (no copies in files,
+     tickets or chat). Unset or invalid, manual punches fail closed: kiosks refuse new ones, the Kiosks
+     page shows a red notice, and manual punches already queued wait on the kiosk (`PIN_CHECK_UNAVAILABLE`)
+     and upload once the key is fixed. Rotating it invalidates manual punches still queued on offline kiosks
+     (they are rejected `PIN_SEAL_INVALID`), so rotate only when every kiosk shows nothing waiting to upload.
    - Alerts: `RESEND_API_KEY`, `ALERT_EMAIL_FROM` (on a domain verified in Resend), and
      `ALERT_EMAIL_TO` (comma-separated). Unset means the alerts are logged only.
    - Activity feed, if it is in use (gate 1): `ACTIVITY_FEED_TOKEN` and `ACTIVITY_FEED_MEMBER_EMAIL`,
@@ -87,6 +102,10 @@ Do steps 1–6 for staging first, then for production.
    - Set the factory time zone in Settings **before the first import**. It locks once any punch exists
      (R-TZ-02), and it decides how v1's offset-free times are read.
    - Add every other account from Settings → Accounts, including the activity feed account, if needed.
+   - Every admin and supervisor sets a kiosk PIN in Settings → Your kiosk PIN. A PIN set before the
+     lossy kiosk verifier existed (any v2 test deployment before December 2026) shows **"PIN must be
+     set again"** in Settings → Accounts; kiosks ignore it until its owner sets it again (the same
+     digits are fine).
 6. **Staging only: dashboard checks.**
    - **Enrollment.** On the staging site, add a test worker without an employee ID, and enroll them
      from People → Enroll with a real webcam. The models load and the template saves. The test
@@ -162,6 +181,10 @@ Use test workers who are not in the payroll period reconciled in gate 3.
   and the new version appears in Kiosks.
 - [ ] Rollback: install a release that fails `/healthz`. `update.sh` returns to the previous release.
 - [ ] Clock: NTP is synced, and the Kiosks page shows no `clock_skew` warning.
+- [ ] Manual punch: offline, enter a supervisor PIN, record a manual punch, and restore the network.
+  It arrives once, naming that supervisor. A punch made with a PIN the server does not accept (set a
+  new PIN in the dashboard while the kiosk is offline, then punch there with the old one) shows on the Kiosks
+  page as "1 manual punch refused: wrong supervisor PIN".
 
 Check: every box is ticked, with the numbers recorded.
 
@@ -292,13 +315,18 @@ v1 intact: its deployment, kiosks, env and accounts.
       import sqlite3, sys
       db = sqlite3.connect(sys.argv[1])
       print("pending:", db.execute("select count(*) from outbox_punches where status = 'pending'").fetchone()[0])
+      for row in db.execute("select key, code from outbox_punches where status = 'pending' and code is not null"):
+          print("waiting:", row)
       for row in db.execute("select key, code, occurred_at, payload from outbox_punches"
                             " where status = 'quarantined' order by occurred_at"):
           print("quarantined:", row)
       EOF
       ```
       `pending` must be 0. If it is not, the kiosk has scans it has not uploaded yet: leave it powered
-      and online, wait a minute, and run the check again.
+      and online, wait a minute, and run the check again. A pending row with a `code` is a manual punch
+      the server asked the kiosk to send again later (`PIN_LOCKED`: the supervisor is locked out at this
+      kiosk, up to 24 h; `PIN_CHECK_UNAVAILABLE`: the sealing key is unset or invalid); it shows as
+      "Waiting to upload" on the kiosk's admin screen. Fix the cause or treat it like a refused scan below.
    4. **Reconcile refused scans.** Each `quarantined` row is a scan the server rejected (`code` says
       why), so it is not in v2 and not in the importer report. Decide each one with the owner: replay
       a genuine punch in v1 as an add correction in step 3, or write down why it is dropped.

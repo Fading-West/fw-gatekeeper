@@ -23,6 +23,7 @@
     "import:packet": "node --disable-warning=ExperimentalWarning --import ./scripts/ts-resolve.mjs scripts/prepare-packet.ts",
     "import:rehearse": "node --disable-warning=ExperimentalWarning --import ./scripts/ts-resolve.mjs scripts/rehearse-import.ts",
     "compare:hours": "node --import ./scripts/ts-resolve.mjs scripts/compare-hours.ts",
+    "pin-sealing-key": "node --import ./scripts/ts-resolve.mjs scripts/pin-sealing-key.ts",
     "e2e": "bash scripts/e2e.sh",
     "dev:harness": "vite --mode harness",
     "screens": "node web/src/harness/screens.mjs"
@@ -31,6 +32,7 @@
     "@auth/core": "0.41.3",
     "@convex-dev/auth": "0.0.100",
     "convex": "1.48.0",
+    "fflate": "0.8.3",
     "onnxruntime-web": "1.31.1",
     "react": "19.3.0",
     "react-dom": "19.3.0"

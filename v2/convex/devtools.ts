@@ -2,6 +2,7 @@
 import { v } from "convex/values";
 import type { TodayView } from "../domain/api";
 import { C } from "../domain/constants";
+import { isValidPin, makeKioskPin } from "../domain/digest";
 import { l2normalize } from "../face/web/math";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -10,6 +11,7 @@ import { audit, bumpRoster, fail } from "./lib";
 import { insertKiosk, newToken } from "./kiosks";
 import { createMemberAccount } from "./members";
 import { buildToday } from "./today";
+import { pinVerifier } from "./schema";
 import { insertWorker, recomputeWorkerForward } from "./workers";
 
 function guard() {
@@ -56,7 +58,7 @@ export const seedE2E = internalMutation({
     for (const w of await ctx.db.query("workers").collect()) {
       if (!w.active || w.name !== a.workerName) continue;
       await ctx.db.patch(w._id, { active: false, deactivatedAt: now, rosterSequence: await bumpRoster(ctx) });
-      await recomputeWorkerForward(ctx, w._id);
+      await recomputeWorkerForward(ctx, w._id, { activeChanged: true });
     }
     for (const k of await ctx.db.query("kiosks").collect()) {
       if (k.active && k.name === E2E_KIOSK) await ctx.db.patch(k._id, { active: false, credentialRevokedAt: now, pendingReceipt: null });
@@ -83,5 +85,40 @@ export const todaySnapshot = internalQuery({
   handler: async (ctx, { date }): Promise<TodayView> => {
     guard();
     return buildToday(ctx, date);
+  },
+});
+
+const E2E_SUPERVISOR = "e2e-supervisor@example.invalid";
+
+export const storeE2ESupervisorPin = internalMutation({
+  args: { salt: v.string(), hash: v.string(), iterations: v.number(), verifier: pinVerifier },
+  handler: async (ctx, a): Promise<{ memberId: Id<"members"> }> => {
+    guard();
+    let member = await ctx.db.query("members").withIndex("by_email", (q) => q.eq("email", E2E_SUPERVISOR)).first();
+    if (!member) {
+      const userId = await ctx.db.insert("users", { email: E2E_SUPERVISOR, name: "E2E Supervisor" });
+      const id = await ctx.db.insert("members", {
+        userId, email: E2E_SUPERVISOR, name: "E2E Supervisor", role: "supervisor", active: true, mustChangePassword: true,
+        sessionRevokedAt: null, kioskPin: null, pinFailures: null, createdAt: Date.now(),
+      });
+      member = (await ctx.db.get(id))!;
+    }
+    await ctx.db.patch(member._id, {
+      active: true, role: "supervisor", kioskPinPrevious: null,
+      kioskPin: { algorithm: "pbkdf2-sha256", iterations: a.iterations, salt: a.salt, hash: a.hash, setAt: Date.now(), verifier: a.verifier },
+    });
+    for (const r of await ctx.db.query("kioskPinFailures").withIndex("by_member", (q) => q.eq("memberId", member._id)).collect()) await ctx.db.delete(r._id);
+    return { memberId: member._id };
+  },
+});
+
+/** E2E: an active supervisor (no sign-in) with this kiosk PIN, for the manual-punch check. */
+export const seedE2ESupervisor = internalAction({
+  args: { pin: v.string() },
+  handler: async (ctx, { pin }): Promise<{ memberId: Id<"members"> }> => {
+    guard();
+    if (!isValidPin(pin)) fail("INVALID_ARGUMENT", "PIN must be 6 to 8 digits.");
+    const h = await makeKioskPin(pin);
+    return await ctx.runMutation(internal.devtools.storeE2ESupervisorPin, { salt: h.salt, hash: h.hash, iterations: h.iterations, verifier: h.verifier });
   },
 });

@@ -5,7 +5,7 @@ import { factoryDateOf } from "../domain/time";
 import { embeddingFromBase64, embeddingToBase64 } from "../face/web/math";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { addKiosk, addMember, addWorker, expectCode, kioskFetch, punchRow, setup, unit, type T } from "./test.helpers";
+import { addKiosk, addMember, addWorker, expectCode, kioskFetch, manualRow, punchRow, setPin, setup, unit, useSealingKey, type T } from "./test.helpers";
 
 const TZ = C.factory.defaultTimezone;
 const HEALTH = {
@@ -70,9 +70,11 @@ describe("heartbeat and clocks (R-CLOCK-01, R-KIOSK-*)", () => {
 describe("punches (CONTRACT 6.4)", () => {
   test("per-row results: created, duplicate, every rejection code; one bad row never blocks the rest", async () => {
     const t = setup();
+    useSealingKey();
     const { kioskId, post } = await kiosk(t);
     const workerId = await addWorker(t);
     const sup = await addMember(t, "supervisor");
+    await setPin(sup);
     const now = Date.now();
     const good = punchRow(workerId, "in", now - 60_000);
     const rows = [
@@ -85,7 +87,7 @@ describe("punches (CONTRACT 6.4)", () => {
       punchRow(workerId, "in", C.clock.minPlausibleEpochMs - 1),
       punchRow(workerId, "in", now, { score: null }),
       punchRow(workerId, "in", now, { source: "import" }),
-      punchRow(workerId, "out", now - 30_000, { source: "manual", score: null, margin: null, supervisorId: sup.memberId, modelVersion: null }),
+      await manualRow(kioskId, workerId, "out", now - 30_000, sup.memberId),
     ];
     const res = await post("/punches", { punches: rows });
     expect(res.status).toBe(200);
@@ -108,11 +110,14 @@ describe("punches (CONTRACT 6.4)", () => {
 
   test("an offline manual punch is kept after its supervisor is deactivated before upload (O2)", async () => {
     const t = setup();
-    const { post } = await kiosk(t);
+    useSealingKey();
+    const { kioskId, post } = await kiosk(t);
     const workerId = await addWorker(t);
     const sup = await addMember(t, "supervisor");
-    await t.run((ctx) => ctx.db.patch(sup.memberId, { active: false }));
-    const row = punchRow(workerId, "in", Date.now() - 60_000, { source: "manual", score: null, margin: null, supervisorId: sup.memberId });
+    const admin = await addMember(t, "admin");
+    await setPin(sup);
+    const row = await manualRow(kioskId, workerId, "in", Date.now() - 60_000, sup.memberId);
+    await admin.as.mutation(api.members.update, { memberId: sup.memberId, active: false });
     expect((await post("/punches", { punches: [row] })).body.results[0]).toMatchObject({ status: "created" });
   });
 
@@ -241,14 +246,17 @@ describe("roster (CONTRACT 6.2, R-BIO-03/04/05)", () => {
 });
 
 describe("supervisors and attempts (CONTRACT 6.3, 6.5)", () => {
-  test("supervisor list carries only PIN hashes and a stable digest", async () => {
+  test("supervisor list carries only lossy PIN verifiers and a stable digest", async () => {
     const t = setup();
     const { post } = await kiosk(t);
     const sup = await addMember(t, "supervisor", { name: "Dana Lee" });
     await addMember(t, "viewer");
     await sup.as.action(api.members.setKioskPin, { pin: "482913" });
     const res = await post("/supervisors", {});
-    expect(res.body.supervisors).toEqual([{ memberId: sup.memberId, name: "Dana Lee", role: "supervisor", pin: expect.objectContaining({ algorithm: "pbkdf2-sha256", iterations: 60000 }) }]);
+    expect(res.body.supervisors).toEqual([{
+      memberId: sup.memberId, name: "Dana Lee", role: "supervisor",
+      pin: { algorithm: "pbkdf2-sha256-trunc", iterations: 60000, salt: expect.any(String), bits: C.pin.verifierBits, verifier: expect.any(Number) },
+    }]);
     const hb = await post("/heartbeat", { ntpSynced: true, health: HEALTH });
     expect(hb.body.supervisorsDigest).toBe(res.body.digest);
   });
@@ -557,11 +565,15 @@ describe("enroll (CONTRACT 6.6, R-PIN-02/04)", () => {
     for (let i = 0; i < C.pin.maxFailedAttempts; i++) statuses.push((await post("/enroll/revision", body({ supervisorPin: "000000" }))).status);
     expect(statuses).toEqual([403, 403, 403, 403, 429]);
     expect((await post("/enroll/revision", body())).body.error.code).toBe("PIN_LOCKED");
-    const locked = (await t.run((ctx) => ctx.db.get(sup.memberId)))!.pinFailures!;
+    const [locked] = await t.run((ctx) => ctx.db.query("kioskPinFailures").collect());
+    expect(locked).toMatchObject({ memberId: sup.memberId, lockouts: 1 });
     expect(locked.lockedUntil! - Date.now()).toBeGreaterThan(C.pin.lockoutSeconds * 1000 - 5000);
-    await t.run((ctx) => ctx.db.patch(sup.memberId, { pinFailures: { count: 0, lockedUntil: Date.now() - 1 } }));
+    // the lockout is this kiosk's only: the same supervisor enrolls elsewhere
+    const away = await addKiosk(t);
+    expect((await kioskFetch(t, away.token)("/enroll/revision", body({ kioskId: away.kioskId }))).status).toBe(200);
+    await t.run((ctx) => ctx.db.patch(locked._id, { lockedUntil: Date.now() - 1 }));
     expect((await post("/enroll/revision", body())).status).toBe(200);
-    expect((await t.run((ctx) => ctx.db.get(sup.memberId)))!.pinFailures).toBeNull();
+    expect(await t.run((ctx) => ctx.db.query("kioskPinFailures").collect())).toEqual([]);
     expect((await post("/enroll/revision", body({ supervisorId: "jd7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }))).status).toBe(403);
   });
 });

@@ -27,6 +27,7 @@ audited corrections; supervisors need actions, not noise).
  │ ingest mutations ─► punches / corrections (immutable evidence)                              │
  │                 └─► engine.recompute(worker, date±1) ─► shifts + exceptions (stored rows)   │
  │ crons: engine 5 min · kiosk status+alerts 15 min · session expiry 1 min · enroll expiry 1 h │
+ │        attempt retention daily                                                              │
  │ public queries/mutations (role-checked) ◄──── WebSocket (useQuery / useMutation) ─────┐     │
  └───────────────────────────────────────────────────────────────────────────────────────┼─────┘
                                                                                          │
@@ -86,8 +87,9 @@ handoff, and keep every other builder compiling.
 
 | Table | One row per | Key invariants |
 |---|---|---|
-| `members` | portal account (+ `users`/auth tables from Convex Auth) | role ∈ admin/supervisor/viewer; ≥1 active admin always; `kioskPin` is a PBKDF2 hash, never plaintext |
-| `settings` | singleton `key:"factory"` | timezone editable only while `punches` is empty (R-TZ-02) |
+| `members` | portal account (+ `users`/auth tables from Convex Auth) | role ∈ admin/supervisor/viewer; ≥1 active admin always; `kioskPin` is a PBKDF2 hash, never plaintext, plus the kiosk `verifier` (§6.7; absent → "PIN must be set again"); `kioskPinPrevious` = the replaced PIN with `replacedAt` (cleared with the PIN); `kioskRightsSince` = when the member last became an active admin/supervisor (null while not one; absent = since creation), `kioskRightsEndedFrom`..`kioskRightsEndedAt` = their last period of rights that ended (deactivated or made a viewer; kept after reactivation) (§6.4) |
+| `kioskPinFailures` | (kiosk, member) with server-checked wrong PINs | unique (`kioskId`, `memberId`); checks reserved before they run and given back when the PIN proves right; deleted by the right current PIN or a PIN change (R-PIN-02) |
+| `settings` | singleton `key:"factory"` | timezone editable only while `punches` is empty (R-TZ-02); written only by `settings.update` (hot read: every kiosk upload); `scheduleRecompute`/`forwardJobs` are legacy, never read |
 | `rosterCounter` | singleton `key:"roster"` | +1 in the same mutation as every worker write; `lastPurgeSequence` set on purge |
 | `pendingEnrollments` | kiosk enrollment awaiting approval (R-PIN-04) | unique (`kioskId`, `requestKey`); `template` non-null for open `awaiting_review` or legacy `pending` rows; never read by the roster |
 | `workers` | person | `employeeId` unique (uppercase, trimmed) when set; `rosterSequence` = counter value of its last write; `template` null after purge; `deactivatedAt` set iff inactive |
@@ -96,7 +98,9 @@ handoff, and keep every other builder compiling.
 | `punches` | raw door event | **immutable**; unique (`kioskId`, `idempotencyKey`); `factoryDate` fixed at insert |
 | `corrections` | overlay action | immutable except `reversal`, which is set at most once |
 | `recognitionAttempts` | one door encounter | unique (`kioskId`, `idempotencyKey`); no images |
-| `shifts` | worker × factoryDate with any punch, schedule, or exception | derived; upserted by the engine (stable `_id`) |
+| `shifts` | worker × factoryDate with any punch, schedule, or exception | derived; upserted by the engine (stable `_id`); not rewritten when unchanged (`computedAt` = last write); index `by_date_punches` serves the hours export |
+| `recomputeJobs` | unfinished tracked recompute chain (schedule-change batch or a worker's later dates) | `scheduledId` = the chain's current `_scheduled_functions` step; deleted by the last step; a row whose step failed/was canceled stays until `jobs.retry` (R-SYS-01) |
+| `recomputeMarks` | factoryDate | `evaluatedAt` = start of the engine cron's last complete pass over that date (monotonic) |
 | `exceptions` | problem with stable `key` | derived; never deleted; status per R-EXC-03..05 |
 | `closeouts` / `closeoutHistory` | factoryDate / complete-or-reopen event | `revision` +1 per save |
 | `alertEpisodes` | kiosk × condition episode | open while `resolvedAt` null |
@@ -108,15 +112,27 @@ active `void` correction, plus active `add_in`/`add_out` corrections (ref `c:<co
 
 **Recompute rule (A).** Any write that changes effective punches for (W, D) calls
 `recomputeWorker(W, [D-1, D, D+1])` in the same mutation. Schedule edits and worker department/active
-changes recompute today and later dates that already have rows. Crons recompute today and yesterday
-for every active worker in batches of **50**.
+changes recompute today and later dates that already have rows; an active change also recomputes
+yesterday where the cron covers it (`activeChangePastDates`: an active worker, or an inactive one's open
+row), so a cron pass under way cannot mark a skipped row evaluated. Crons recompute today and yesterday
+for every active worker in batches of **50**. A recompute writes a `shifts` or `exceptions` row only
+when it changed. A row counts as evaluated at `max(computedAt, recomputeMarks.evaluatedAt)` for its
+date (closeout freshness, R-CLOSE-04; `TodayView.computedAt`).
+
+**Tracked chains (A).** `scheduleForwardRecompute` and `startWorkerLater` insert a `recomputeJobs` row
+and schedule its first step in the caller's transaction; each step reschedules itself and records the
+new step, and the last step deletes the row. `closeouts.save` (complete) refuses while any row's step
+is `pending`/`inProgress` (`ctx.db.system.get`); any other state with the row still present is
+"stopped": it does not block, Today shows a `system` attention item, and `jobs.retry` restarts it.
 
 ## 5. Convex public API (A ↔ D)
 
 Every handler's return type is annotated with the `domain/api.ts` type shown. Roles: **A** admin,
 **S** supervisor, **V** viewer. Every function except `members.me`/`members.changePassword` rejects a
 member with `mustChangePassword` (`PASSWORD_CHANGE_REQUIRED`). Arg types are TS shorthand for Convex
-validators; `?` = optional. Lists are bounded by the date argument; no pagination needed.
+validators; `?` = optional. Lists are bounded by the date argument; a per-day list of rows that grow
+with traffic (scan log, recognition attempts, exceptions) returns at most `records.maxDayRows`
+(**2000**), newest/open first. The hours export is paged (§5.5).
 
 ### 5.1 Auth, members, settings
 
@@ -135,6 +151,8 @@ Sign-in uses `useAuthActions()` from `@convex-dev/auth/react`:
 | `members.clearKioskPin` | mutation | A, or self | `{ memberId }` | `null` |
 | `settings.get` | query | A S V | `{}` | `FactorySettingsView` |
 | `settings.update` | mutation | A | `{ factoryName?, timezone? }` | `null` (`TIMEZONE_LOCKED`) |
+| `jobs.status` | query | A S V | `{}` | `RecomputeStatusView` (`running`, `stopped`, `stoppedSince`; R-SYS-01) |
+| `jobs.retry` | mutation | A | `{}` | `{ restarted }` (restarts up to 1000 stopped chains at their stopped step, `engine.retryBatchJobs` per transaction; the rest wait on the scheduled `jobs.retryRest` (their `scheduledId`), so they count as running; audited `recompute.retry` unless nothing was stopped) |
 
 Password rule: `accounts.minPasswordLength` + `accounts.passwordRule`; **10** failed current-password
 checks per hour (R-AUTH-*). Disabling a member or changing/resetting a password sets
@@ -152,7 +170,8 @@ still invalidates subscriptions. Expiration at the exact deadline denies access.
 
 `workers` contains every active worker with a `shifts` row for `date`, plus workers whose row for
 `date − 1` has `presence: "in"` (night shift still in), sorted missing → late → in → not yet due → out. `attention` is at most 8 items, critical first, each with an
-`href` into the dashboard. Reads only `shifts`, `exceptions`, `kiosks`, `closeouts` (index reads).
+`href` into the dashboard; a stopped recompute chain adds a critical `system` item linking to Settings, ranked first (R-SYS-01).
+Reads only `shifts`, `exceptions`, `kiosks`, `closeouts`, `recomputeJobs`, `recomputeMarks` (index reads).
 
 ### 5.3 Review (exceptions → correction → closeout)
 
@@ -218,10 +237,12 @@ coverage `{ scheduled, unscheduled, inactive }`. Ambiguous or unsupported schedu
 coverage is the owner's decision and is recorded, not blocked. First apply requires the same digest from the caller
 and on the server, recomputes coverage to the same value, and materializes the scheduled shifts in the same
 transaction. Approval, apply, readiness and retirement require a quiet target: no workers, untouched roster
-counter, no schedule rebuild or forward jobs, and no device or attendance evidence. Evidence is any row in
+counter, no schedule rebuild or forward jobs (any `recomputeJobs` row, including a failed or canceled one, or a
+legacy `settings.scheduleRecompute`/`forwardJobs` value), and no device or attendance evidence. Evidence is any row in
 `kiosks`, `benchGrants`, `alertEpisodes`, `alertEmails`, `pendingEnrollments`, `cancelledEnrollmentKeys`,
-`recognitionAttempts`, `punches`, `corrections`, `shifts`, `exceptions`, `closeouts` or `closeoutHistory`, any
-audit row with kiosk actor kind, a kiosk actor ID or targeting those tables or `workers`, or a member with kiosk PIN failures.
+`recognitionAttempts`, `punches`, `corrections`, `shifts`, `exceptions`, `closeouts`, `closeoutHistory` or
+`kioskPinFailures`, any audit row with kiosk actor kind, a kiosk actor ID or targeting those tables or `workers`, or a
+member with legacy kiosk PIN failures. `recomputeMarks` are written by the engine cron on every site and are not evidence.
 Evidence is never deleted to qualify a site.
 
 `shiftBoardImports` stores approval metadata, lifecycle, `version`, `count`, `source`, `rowsHash`,
@@ -255,6 +276,7 @@ and `applied`. Ready and approved previews include active schedule definitions w
 | `workers.shifts` | query | A S V | `{ workerId, from, to }` (≤31 days) | `ShiftView[]` |
 | `workers.create` | mutation | A S | `{ name, employeeId?: string \| null, department?: string \| null }` | `{ workerId }` (`EMPLOYEE_ID_TAKEN`) |
 | `workers.update` | mutation | A (S: unchanged values only, R-AUTH-01) | `{ workerId, expectedSequence, name?, employeeId?: string \| null, department?: string \| null }` | `null` (`FORBIDDEN`) |
+| `workers.importRoster` | mutation | A S (changes to existing workers and reactivation: A) | `{ rows: RosterImportRow[] }` (1..`rosterImport.batchRows` = **25**) | `RosterImportResult[]` (`INVALID_ARGUMENT` for the batch size; everything else per row) |
 | `workers.setActive` | mutation | A | `{ workerId, active }` | `null` |
 | `workers.saveTemplate` | mutation | A S | `{ workerId, expectedSequence, modelVersion, embeddings: number[][], consentAgeMs }` | `SaveTemplateResult` |
 | `workers.purgeBiometrics` | mutation | A | `{ workerId, reason }` | `{ purgedAt }` |
@@ -301,6 +323,25 @@ The comparison command accepts `--with-worker-ids` to append `V1 Worker ID` and
 `CONSENT_STALE` (`consentAgeMs` outside 0..**600000**). Server sets `consentAt = now - consentAgeMs`.
 A purged worker can be re-enrolled only after `setActive(true)`.
 
+`importRoster` (People > Import workers): the dashboard parses the sheet and previews it with
+`domain/roster.ts` (`planImport`); the server trusts none of it. Per row it matches again with the same
+`matchWorker` (employee ID first; else the exact case-insensitive name when exactly one worker has it; a name match
+never overrides a different stored ID, and an ID is not moved onto another worker's name), then runs exactly
+`create`'s or `update`'s checks, writes, recompute and audit (`workers.create` / `workers.update`, details also carry
+`via: "import"`), plus `setActive`'s check and audit for `reactivate: true` (admin only); a reactivation and its
+field changes are one write with one roster bump and one recompute (on the new department). A supervisor's row that
+matches an inactive worker (their preview lists active workers only) is `skipped` with "Matches an inactive worker.
+An admin must reactivate them…" and no `workerId`. A blank `employeeId`/`department` (null)
+keeps a matched worker's value. Results: `created`, `updated` (`reactivated` when it was inactive), `unchanged` (already
+as asked, whatever the preview said: a retried batch or a re-imported sheet changes nothing), `skipped` (the server's
+match differs from `match`, an inactive match without `reactivate`, or a matching problem), `failed` (a check `create`/
+`update`/`setActive` refuse, with its `code`). Every check runs before the row's first write, so a refused row leaves
+nothing behind and the rest of the batch applies. Never deactivates anyone. Batch size: a changed row recomputes
+today in the call and hands later dates that already have rows to counted, paged scheduled jobs (`startWorkerLater`,
+as the v1 importer does), so its cost does not grow with future rows: 25 of the costliest rows (reactivation +
+department change) stay inside half of Convex's 4,096 index ranges, and 25 workers with 60 future rows each pass at
+the full limits (both tested).
+
 `kioskEnrollments.approve` applies what a kiosk enrollment held (§6.6): a new worker is inserted
 (`joinedAt` = approval time; employee ID checked again), then the template is stored exactly as
 `saveTemplate` does but with `via:"kiosk"`, `consentAt`/`consentBy` from the kiosk, and the kiosk id;
@@ -318,10 +359,18 @@ worker's pending rows to `rejected` the same way (audit `kioskEnrollments.cancel
 | `kiosks.issueCredential` | action | A | `{ kioskId }` | `IssuedCredential` (replaces any previous token) |
 | `kiosks.revokeCredential` | mutation | A | `{ kioskId }` | `null` |
 | `kiosks.retire` | mutation | A | `{ kioskId }` | `null` (inactive + revoked) |
-| `kiosks.attempts` | query | A S | `{ date, kioskId? }` | `AttemptsView` |
-| `records.punches` | query | A S V | `{ date, workerId? }` | `PunchRow[]` (newest first, includes voided) |
-| `records.hours` | query | A S V | `{ from, to }` (≤31 days) | `HoursRow[]` |
+| `kiosks.attempts` | query | A S | `{ date, kioskId? }` | `AttemptsView` (newest ≤ `records.maxDayRows`; `truncated` when the day has more) |
+| `pinSealing.status` | query | A S V | `{}` | `PinSealingStatus` (is `KIOSK_PIN_SEALING_KEY` usable; Kiosks page notice when not) |
+| `records.punches` | query | A S V | `{ date, workerId? }` | `PunchRow[]` (newest first, includes voided; ≤ `records.maxDayRows` scans) |
+| `records.hours` | query | A S V | `{ from, to, cursor? }` (≤31 days) | `HoursPage` (`rows` ≤ `records.hoursPageRows`; follow `cursor` until null) |
 | `records.reviewWarnings` | query | A S | `{ date, offset? }` | Disabled, limit, or up to 20 pairs and a revision of the entire ordered result |
+
+`records.hours` reads only rows with a punch (`shifts.by_date_punches`); the cursor is opaque and only
+valid for the same `from`/`to` (`INVALID_ARGUMENT` otherwise). The dashboard subscribes to every page
+and joins them sorted by date, then name, then worker ID, only while the chain is unbroken (each page's `cursor` is the
+next page's request; a live page whose cursor moved is re-followed first). `HoursRow.inProgress` marks a shift still in progress
+(R-HOURS-05); the CSV note then reads "still clocked in; hours not final". Both CSV formats (8 columns, or 9 with
+`Worker ID`) are built from the joined pages.
 
 The advisory build requires `VITE_REVIEW_WARNINGS=1`. Pair reads also require
 `FWG_REVIEW_WARNINGS=1`. Both default off. The two-day window allows up to 2,000 raw
@@ -358,12 +407,16 @@ be active with a non-revoked credential. Failure → **401** `UNAUTHORIZED` (kio
 for that cycle, shows "Kiosk not authorized" on its local admin page, tries again next cycle).
 
 Status codes: 200 ok · 400 `INVALID_REQUEST` (envelope/schema) · 401 `UNAUTHORIZED` · 403
-`PIN_INVALID` · 409 `RECEIPT_UNKNOWN` / `MODEL_VERSION_MISMATCH` / `EMPLOYEE_ID_TAKEN` · 413
-`TOO_LARGE` (>100 rows or >1 MB) · 422 `QUALITY_REJECTED` / `CONSENT_STALE` · 429 `PIN_LOCKED` · 5xx
+`PIN_INVALID` (enroll) · 409 `RECEIPT_UNKNOWN` / `MODEL_VERSION_MISMATCH` / `EMPLOYEE_ID_TAKEN` · 413
+`TOO_LARGE` (>100 rows or >1 MB) · 422 `QUALITY_REJECTED` / `CONSENT_STALE` · 429 `PIN_LOCKED` (enroll) · 5xx
 retry with backoff 5 s → 5 min (×2, jitter ±20%).
 
 **Clock (every request).** `offsetMs = X-Kiosk-Clock-Ms − serverNow`. Stored on the kiosk
 (`clock.offsetMs`, `observedAt`). `|offsetMs| > C.clock.maxSkewMs` → `clock_skew` warning (R-CLOCK-01).
+The kiosk row is written only when status/warnings, `ntpSynced`, a health field other than
+`reportedAt`/`lastScanAt`/`queuedAttempts` change, or `offsetMs` moves by ≥ `kioskHealth.clockWriteDeltaMs`;
+otherwise `lastSeenAt`/`observedAt`/those health fields refresh at most every `kioskHealth.contactWriteMs`
+(R-KIOSK-04, `domain/kiosk.ts contactNeedsWrite`).
 Missing/invalid header → 400.
 
 ### 6.1 `POST /heartbeat` (every 30 s)
@@ -372,6 +425,7 @@ Missing/invalid header → 400.
 { "ntpSynced": true,
   "health": { "cameraOk": true, "modelOk": true, "livenessAvailable": false, "rosterSize": 118,
               "queuedPunches": 0, "queuedAttempts": 3, "quarantinedPunches": 0,
+              "rejectedPunches": [ { "code": "PIN_INVALID", "source": "manual", "count": 3, "lastAt": 1765389000000 } ],
               "lastScanAt": 1765389990000, "degraded": [],
               "softwareVersion": "2.0.0", "modelVersion": "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512" } }
 ```
@@ -384,7 +438,10 @@ Missing/invalid header → 400.
   "modelVersion": "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512",
   "rosterSequence": 4530, "rosterAppliedSequence": 4521, "supervisorsDigest": "9f2c…" }
 ```
-Server sets `lastSeenAt`, `health`, `clock`, recomputes `status`/`warnings`. `matchThreshold`/`minMargin`
+`rejectedPunches` (optional; older kiosks omit it): the quarantined punches the kiosk still keeps, grouped
+by (`code`, `source`), newest `lastAt` first, at most `kioskProtocol.healthRejectedGroups` (**8**); a
+malformed list fails the heartbeat (400). Shown on Kiosks and Today (R-KIOSK-05), never a warning.
+Server sets `lastSeenAt`, `health`, `clock`, recomputes `status`/`warnings` (written per R-KIOSK-04). `matchThreshold`/`minMargin`
 are the kiosk override or the constant default. `clockStatus`: `"ok"` or `"skewed"`. Heartbeat is the
 only write that refreshes `lastSeenAt` (health checks must be read-only elsewhere, vision.md #6).
 
@@ -444,10 +501,15 @@ nor a full request resolves the marker. Reconciliation requires separate authori
 
 ### 6.3 `POST /supervisors`
 
-`{}` → `{ "digest": "9f2c…", "supervisors": [ { "memberId": "m12…", "name": "Dana Lee", "role": "supervisor",
-"pin": { "algorithm": "pbkdf2-sha256", "iterations": 60000, "salt": "<b64 16B>", "hash": "<b64 32B>" } } ] }`.
-Active members with role admin/supervisor and a PIN. Kiosk fetches when `supervisorsDigest` changes
-and replaces its table atomically. `digest` = SHA-256 hex of the canonical JSON array (sorted by memberId).
+`{}` → `{ "digest": "9f2c…", "sealingKey": { "alg": "RSA-OAEP-256", "keyId": "<sha256 hex>", "n": "<b64url>", "e": "AQAB" } | null,
+"supervisors": [ { "memberId": "m12…", "name": "Dana Lee", "role": "supervisor",
+"pin": { "algorithm": "pbkdf2-sha256-trunc", "iterations": 60000, "salt": "<b64 16B>", "bits": 12, "verifier": 905 } } ] }`.
+Active members with role admin/supervisor and a PIN that has a verifier (§6.7); **never the hash**. A
+PIN set before verifiers existed is left out until it is set again. `sealingKey` is the public half of
+`KIOSK_PIN_SEALING_KEY` (null when unset or invalid: the kiosk then refuses manual punches); `keyId` =
+SHA-256 hex of the RFC 7638 thumbprint input `{"e","kty":"RSA","n"}`, which the kiosk re-checks. Kiosk
+fetches when `supervisorsDigest` changes and replaces its table atomically. `digest` = SHA-256 hex of the
+canonical JSON of `{ sealingKey, supervisors }` (supervisors sorted by memberId).
 
 ### 6.4 `POST /punches`
 
@@ -459,7 +521,8 @@ and replaces its table atomically. `digest` = SHA-256 hex of the canonical JSON 
     "modelVersion": "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512", "supervisorId": null },
   { "key": "5b1e…", "workerId": "j3k…", "type": "out", "occurredAt": 1765389995000,
     "source": "manual", "score": null, "margin": null, "liveness": "not_checked",
-    "clockSynced": true, "modelVersion": null, "supervisorId": "m12…" } ] }
+    "clockSynced": true, "modelVersion": null, "supervisorId": "m12…",
+    "pinSeal": { "keyId": "<sealingKey.keyId>", "ciphertext": "<b64 RSA-OAEP-256 of {bind, pin}>" } } ] }
 ```
 → 200, one result per input row, same order:
 ```json
@@ -468,14 +531,49 @@ and replaces its table atomically. `digest` = SHA-256 hex of the canonical JSON 
   { "key": "5b1e…", "status": "rejected", "code": "UNKNOWN_SUPERVISOR", "message": "Supervisor is not known." } ] }
 ```
 `status`: `created` | `duplicate` (same key, identical worker/type/occurredAt/source → returns existing
-`punchId`) | `rejected`. Row codes: `UNKNOWN_WORKER`, `UNKNOWN_SUPERVISOR`, `KEY_CONFLICT` (same key,
-different content), `IMPLAUSIBLE_TIME` (R-CLOCK-03), `INVALID_ROW`. `source` ∈ face/manual (import is
-server-only); manual requires `supervisorId` (any existing member: a supervisor deactivated before an
-offline punch uploads does not lose it), face requires `score`. Server sets `receivedAt`,
+`punchId`) | `rejected` (permanent) | `retry` (transient: send the row again later; optional
+`retryAfterMs`, never sooner). Rejection codes: `UNKNOWN_WORKER`, `UNKNOWN_SUPERVISOR`, `KEY_CONFLICT`
+(same key, different content), `IMPLAUSIBLE_TIME` (R-CLOCK-03), `INVALID_ROW`, and for manual rows
+`SUPERVISOR_NOT_ALLOWED`, `PIN_REQUIRED` (no `pinSeal`), `PIN_SEAL_INVALID` (unknown key, does not open,
+or bound to another row/kiosk), `PIN_INVALID`. Retry codes (manual rows only): `PIN_LOCKED` (with
+`retryAfterMs` = the rest of the lockout), `PIN_CHECK_UNAVAILABLE` (server key unset or invalid),
+`PIN_CHECK_DEFERRED` (more sealed PINs in the request than the server opens at once).
+`source` ∈ face/manual (import is server-only); face requires `score` and `supervisorId: null`; manual
+requires `supervisorId` and `pinSeal` (R-PUNCH-04), and is stored with `score`/`margin`/`modelVersion`
+null and `liveness: "not_checked"` whatever the row says:
+- the member must have been an admin/supervisor at `occurredAt`: an active one since their rights last
+  began (`kioskRightsSince`; absent = since the account was created), or within their last period of
+  rights (`kioskRightsEndedFrom` ≤ `occurredAt` < `kioskRightsEndedAt`) for `pin.previousPinGraceDays`
+  (**30**) after it ended (deactivated or made a viewer after an offline punch: kept). Older periods are
+  not kept and fail closed;
+- `pinSeal` = RSA-OAEP-256 (SHA-256, MGF1-SHA-256, no label) under `sealingKey` of the canonical JSON
+  `{"bind": <hex>, "pin": "<digits>"}`, where `bind` = SHA-256 hex of the canonical JSON of
+  `{ kioskId, key, workerId, type, occurredAt, supervisorId, clockSynced }` (kioskId from the heartbeat),
+  so a seal copied from an outbox vouches for no other row and no other kiosk, and `clockSynced` cannot
+  be flipped to hide a `suspect` clock;
+- the server (http action: `kioskApi.punchPinCandidates` authenticates the kiosk and lists the sealed
+  rows the PIN decides, so no seal is opened for an invalid credential or for a row refused anyway (bad
+  shape, duplicate, unknown worker, supervisor without a PIN or not allowed then) → open at most
+  `pin.sealing.maxOpensPerRequest` (**25**) seals with the key imported once, the rest `PIN_CHECK_DEFERRED`
+  → `kioskApi.punchPinBegin` reserves checks → PBKDF2 → the writing mutation decides each row and settles
+  the checks) accepts the current PIN, or the replaced one (`kioskPinPrevious`) for
+  `occurredAt < replacedAt` within `pin.previousPinGraceDays` (**30**) of the change;
+- checks count per (kiosk, supervisor) (R-PIN-02, `kioskPinFailures`): each distinct (supervisor, PIN)
+  guess in a request reserves one check before PBKDF2 runs, at most `maxFailedAttempts` (**5**) before
+  a lockout of `lockoutSeconds` × 2^(lockouts in a row), capped at `maxLockoutSeconds` (**86400**);
+  rows past the limit, or for a supervisor already locked at this kiosk, are `PIN_LOCKED` unchecked.
+  Every reserved check whose PIN proves right is settled whatever happens to its rows: the *current*
+  PIN clears the row; the replaced PIN gives back its own check (and undoes a lockout that check
+  started) but never ends an earlier lockout. A backlog of offline punches with one PIN costs one check.
+
+Duplicates are answered before any PIN work. Server sets `receivedAt`,
 `factoryDate`, `clockTrust` (R-CLOCK-02), opens R-EXC-INACTIVE/R-EXC-CLOCK, and recomputes.
 Kiosk: created/duplicate → synced; rejected → quarantined with code (kept **90** days, counted in
-health, never retried automatically); missing result or non-200 → retry the whole batch later. One
-bad row never blocks the queue (this replaces v1's bisection, `pi-kiosk/sync.py:160-204`).
+health, never retried automatically); retry → stays queued with its code and is not sent again before
+`retry_at` = now + max(`retryAfterMs`, `kioskProtocol.retryBaseSeconds` (**60**) × 2^(retries so far),
+capped at `retryMaxSeconds` (**3600**), +0-20% jitter); it counts in `queuedPunches`, never in
+`quarantinedPunches`/`rejectedPunches`, and holds back no attempts. Missing result or non-200 → retry the
+whole batch later. One bad row never blocks the queue (this replaces v1's bisection, `pi-kiosk/sync.py:160-204`).
 
 ### 6.5 `POST /attempts`
 
@@ -506,8 +604,8 @@ worker requires rejection and recapture. Approval checks this again in the mutat
 ```
 → 200 `{ "status": "pending", "pendingId": "pe3…", "workerId": "j97…" | null, "expiresAt": 1765994800400,
 "message": "Saved. It waits for approval in the dashboard by another supervisor or an admin (within 7 days)." }`.
-Server verifies the PIN (PBKDF2 via `crypto.subtle`; if the Convex runtime lacks PBKDF2, an internal
-`"use node"` action with `node:crypto`; R-PIN-04; 5 failures → 429 `PIN_LOCKED` for 300 s), checks the
+Server verifies the PIN (PBKDF2 via `crypto.subtle` in the http action; R-PIN-04; the same per-(kiosk,
+supervisor) reservation and lockout as §6.4, so 5 failures → 429 `PIN_LOCKED` for 300 s, doubling), checks the
 worker (known and active) or the new worker (employee ID free), consent and model version, runs
 `consistencyGate`, and stores `meanTemplate` in `pendingEnrollments` with `consentBy: supervisorId`.
 Nothing on the worker or the roster changes until `kioskEnrollments.approve` (§5.4); `workerId` is
@@ -524,11 +622,27 @@ may by then be `approved`, `rejected` or `expired`). Errors: 403 `PIN_INVALID`,
 409 `MODEL_VERSION_MISMATCH` / `EMPLOYEE_ID_TAKEN`, 422 `QUALITY_REJECTED` (`details` as
 `QualityRejection`) / `CONSENT_STALE`. Kiosk enrollment requires the network (no offline enroll).
 
-### 6.7 PIN hashing (C and A must match)
+### 6.7 PIN hashing, kiosk verifier and sealing (C and A must match)
 
-`hash = PBKDF2-HMAC-SHA256(password = pin as UTF-8, salt = 16 random bytes, iterations = 60000, dkLen = 32)`;
-salt and hash stored base64 (standard, padded). Kiosk: `hashlib.pbkdf2_hmac`, compare with
-`hmac.compare_digest`; lockout **5** failures → **300 s** per kiosk (R-PIN-02).
+Server only: `hash = PBKDF2-HMAC-SHA256(password = pin as UTF-8, salt = 16 random bytes, iterations = 60000, dkLen = 32)`;
+salt and hash stored base64 (standard, padded). Never sent to a kiosk.
+
+Kiosk verifier (`pin.verifierAlgorithm` `pbkdf2-sha256-trunc`, R-PIN-01): `verifier` = the top
+`pin.verifierBits` (**12**) bits, big-endian, of `PBKDF2-HMAC-SHA256(pin, its own 16-byte salt, 60000, dkLen = 4)`.
+It turns away ~4095/4096 typos offline; an offline search of a stolen kiosk ends with ~10^6/4096 ≈ 244
+(6-digit) to ~27 000 (6-8 digits) candidates, which only the throttled server checks (§6.4) can tell
+apart. Several supervisors may fit one PIN: the kiosk asks who it is. Its page gets the names and a
+one-use `choice` token (`POST /pin` `{ choice, memberId }`), never the PIN, which the kiosk holds in
+memory for at most 30 s.
+Kiosk: `hashlib.pbkdf2_hmac`; pad lockout **5** failures → **300 s** per kiosk (R-PIN-02).
+
+Sealing: `KIOSK_PIN_SEALING_KEY` (Convex env, a private RSA JWK of ≥ `pin.sealing.minModulusBits`
+**3072** bits; `npm run pin-sealing-key`, docs/CUTOVER.md). Kiosk: Python `cryptography` (pinned);
+server: WebCrypto `RSA-OAEP`/`SHA-256` with the JWK. The server checks the whole private key before
+using it (n = p·q, e·d ≡ 1 mod p−1 and q−1, and the CRT values), and the http action and
+`pin-sealing-key check` also seal and open a test PIN with it; a key that fails is "invalid" (no
+`sealingKey` for kiosks, `PIN_CHECK_UNAVAILABLE`). `spec/fixtures/pin.json` holds the shared vectors:
+hash, verifier, key id, `bind`, plaintext, and a ciphertext both sides must open (a public TEST key).
 
 ### 6.8 Activity feed for Command Center (not a kiosk route)
 
@@ -743,17 +857,23 @@ a face punch, confirm the worker is still active with the same template bytes; o
 Direction for `auto` kiosks is decided in that same transaction (R-PUNCH-05).
 
 **SQLite (WAL)**: `roster(worker_id PK, name, employee_id, department, active, sequence, model_version,
-embedding BLOB)`, `supervisors(member_id PK, name, role, salt, hash, iterations)`,
-`outbox_punches(key PK, payload JSON, status pending|synced|quarantined, code, created_at, synced_at)`,
-`outbox_attempts(...same)`, `meta(key PK, value)`. Synced rows deleted after **30** days, quarantined
-after **90**. A punch row is written before the success screen is shown.
+embedding BLOB)`, `supervisors(member_id PK, name, role, salt, iterations, bits, verifier)`,
+`outbox_punches(key PK, payload JSON, status pending|synced|quarantined, code, created_at, synced_at,
+retries, retry_at)` (`retry_at`: a §6.4 `retry` row waits until then; added to older databases at start),
+`outbox_attempts(key PK, payload JSON, status, code, created_at, synced_at)`, `meta(key PK, value)`. Synced rows deleted after **30** days, quarantined
+after **90**. A punch row is written before the success screen is shown. `supervisors` holds verifiers
+only; an older table with a `hash` column is dropped at start, followed by one `VACUUM` so free pages
+written before `secure_delete` (old hashes, old templates) are scrubbed. No PIN is ever written: a manual punch row carries only its `pinSeal`; the PIN is
+kept in memory for the supervisor session. `PRAGMA secure_delete=ON`, and every roster or supervisor
+apply ends with `wal_checkpoint(TRUNCATE)`, so a purged template is overwritten on disk (R-BIO-04).
 
 **Sync thread** every 30 s: heartbeat → supervisors (if digest changed) → roster (if needed) →
 punches (batches of 100, oldest first) → attempts. 401 halts uploads until the next cycle.
 
 **Display** (`ui.py`, bound to 127.0.0.1 only): `GET /` (single HTML page, inline CSS/JS, large type,
 high contrast, clock, status line, recent 6 punches), `GET /events` (SSE of display state),
-`GET /stream.mjpg` (preview with face box), `POST /pin`, `POST /manual`, `POST /enroll/*`,
+`GET /stream.mjpg` (preview with face box), `POST /pin` (`{pin, memberId?}`; `choose` when the PIN fits
+several supervisors), `POST /manual` (refused with a notice while there is no usable `sealingKey`), `POST /enroll/*`,
 `GET /healthz` → `{"ok": true, "version": "2.0.0", "state": "Idle"}` (ok=false while Degraded for
 >60 s at start-up). Firefox or Chromium in kiosk mode shows `http://127.0.0.1:5555/`.
 
@@ -777,7 +897,7 @@ a desktop. Times shown in factory time, e.g. "7:02 AM", dates "Tue Dec 9".
 | `/login` | Sign-in, forced password change | `signIn`, `members.me`, `members.changePassword` | plain errors |
 | `/` (Today) | who's in / missing / needs attention | `today.get`, `exceptions.counts` | counts, attention list (each item links to its fix), department coverage, worker list with filters, kiosk strip |
 | `/review?date=` | exceptions → correction → closeout | `exceptions.*`, `corrections.*`, `closeouts.*` | one queue; selecting an item shows evidence timeline (D-1..D+1), the suggested fix as one button (pre-filled), review/ignore with note, corrections with reverse; closeout panel with blockers, acknowledge + note, complete/reopen, "changed since signing" |
-| `/people`, `/people/:id` | workers, enrollment, schedules | `workers.*`, `schedules.*`, `kioskEnrollments.*`, `face/web` | kiosk enrollments to approve (A/S, hidden when none), add/edit worker, Enroll (consent checkbox → webcam → 3 good frames with live quality hints → save), re-enroll badge, deactivate/purge (admin, reason), schedules editor (same-day only) |
+| `/people`, `/people/:id` | workers, enrollment, schedules | `workers.*`, `schedules.*`, `kioskEnrollments.*`, `face/web` | kiosk enrollments to approve (A/S, hidden when none), add/edit worker (or several in a row), import workers from .xlsx/.csv/pasted cells (A/S, `/people/import`: preview, then batches), Enroll (consent checkbox → webcam → 3 good frames with live quality hints → save), re-enroll badge, deactivate/purge (admin, reason), schedules editor (same-day only) |
 | `/kiosks` | status, credentials, recognition tuning | `kiosks.*` | status + warnings + purge confirmation, issue credential (token shown once, copy button), revoke, settings (threshold/margin/liveness), attempts stats |
 | `/records` | punch log + CSV | `records.*` | day log incl. voided/manual/suspect markers; hours CSV for a range (withheld rows say why) |
 | `/settings` | accounts, password, help | `members.*`, `settings.*` | accounts (admin), own password and kiosk PIN, short help text per area |
@@ -810,7 +930,9 @@ hoursCsv(rows: HoursRow[], tz: string, format?: "legacy" | "with-worker-ids"): s
 ```
 `convex/`: `http.ts` (kiosk routes), `engine.ts` (recompute + upsert exceptions per R-EXC-03/04),
 crons (`engine` 5 min, `kiosks.refreshStatus` 5 min, `alerts.check` 15 min, `access.expireSessions`
-1 min, `kioskEnrollments.expire` 1 h), `alerts.ts` (Resend email through the `alertEmails` outbox with
+1 min, `kioskEnrollments.expire` 1 h, `retention.pruneAttempts` daily at `retention.pruneHourUtc` UTC:
+recognition attempts older than `retention.recognitionAttemptDays`, `retention.pruneBatch` per
+transaction, R-RETAIN-01), `jobs.ts` (tracked recompute chains, R-SYS-01), `alerts.ts` (Resend email through the `alertEmails` outbox with
 retries, R-ALERT-03; env `RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`, `SITE_URL`; unset →
 log only, no rows; the alerts cron also reschedules lost deliveries and deletes old rows),
 `activity.ts` (§6.8), `importV1.ts`, `devtools.ts`.
@@ -887,7 +1009,10 @@ test in the repo that fails if the rule is broken.
 - Every public function: role matrix (allowed roles pass, others get `FORBIDDEN`), `mustChangePassword` gate.
 - Kiosk HTTP via `t.fetch`: auth (missing/revoked/unknown token), every row code, duplicate vs
   `KEY_CONFLICT`, clock rules R-CLOCK-01..03, roster full/delta/pagination/ack/409, purge confirmation
-  with a purge racing a receipt, enroll PIN lockout, idempotent `requestKey`.
+  with a purge racing a receipt, enroll PIN lockout, idempotent `requestKey`. Manual punches
+  (`kioskPins.test.ts`): viewer, deactivated before/after the punch, wrong/right PIN, PIN changed
+  between punch and upload, moved or foreign seals, no sealing key, per-(kiosk, supervisor) lockout
+  that doubles and caps one request at 5 checks, refused-punch health.
 - Closeout: blockers, stale acknowledgement, revision conflict, evidence changed by an overnight
   next-day clock-out correction (R-CLOSE-06).
 - Importer on the synthetic export: counts, idempotent re-run, DST-gap row reported.
@@ -911,11 +1036,14 @@ test in the repo that fails if the rule is broken.
 
 **C (kiosk).** `uv run pytest` in `kiosk/`.
 - State machine table above, row by row (pure).
-- Outbox: punch persisted before success screen; per-row results (created/duplicate/rejected) update
-  status; missing result keeps row pending; quarantine retention.
+- Outbox: punch persisted before success screen; per-row results (created/duplicate/rejected/retry) update
+  status; retry waits for `retry_at` with backoff and is never quarantined; missing result keeps row pending;
+  quarantine retention.
 - Roster apply: delta, full (deletes absent), inactive drops template, ack only after reload, 409 restart.
-- PIN verify vector shared with A (`spec/fixtures/pin.json`, written by C: pin, salt, iterations, hash),
-  lockout timing, manual punch carries supervisorId and source manual.
+- PIN vectors shared with A (`spec/fixtures/pin.json`: hash, verifier, sealing key id / bind /
+  plaintext / ciphertext), lockout timing, a PIN fitting two supervisors, manual punch carries
+  supervisorId, source manual and a `pinSeal`; the db and WAL never contain the PIN or a hash; a purged
+  template's bytes are gone from the db and WAL; refused punches reach the heartbeat by reason.
 - Auto direction (R-PUNCH-05) and debounce (R-PUNCH-06) inside the write transaction.
 - `FileCamera` + a fake HTTP server: an image of an enrolled face produces exactly one punch upload.
 - `deploy/update.sh` tested in a temp dir with a fake `systemctl` and `/healthz`: success and rollback.

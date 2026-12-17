@@ -8,6 +8,11 @@ export function passwordProblem(pw: string): string | null {
   return null;
 }
 
+/** Same check as the server's account email check (convex/members.ts); null when fine. */
+export function emailProblem(email: string): string | null {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ? null : "Enter a valid email address.";
+}
+
 /** R-PIN-01; null when fine. */
 export function pinProblem(pin: string): string | null {
   const { minLength, maxLength } = C.pin;

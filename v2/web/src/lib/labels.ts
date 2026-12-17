@@ -11,13 +11,15 @@ import {
   type KioskDirection,
   type KioskWarning,
   type KioskSummary,
+  type RejectedPunchGroup,
   type ReviewOnlyReason,
   type Role,
   type WithheldReason,
 } from "../../../domain";
 import { formatDateTime, formatTime, formatWallTime } from "./time";
 
-export function rosterNotice(k: KioskSummary, now: number): string {
+/** Roster acknowledgment notice for a kiosk; "" when the latest roster is confirmed. Takes the fields Today and Kiosks rows share. */
+export function rosterNotice(k: Pick<KioskSummary, "rosterStatus" | "rosterSequence" | "rosterAppliedSequence" | "status" | "lastSeenAt">, now: number): string {
   switch (k.rosterStatus) {
     case "current":
       if (k.rosterSequence == null || !Number.isSafeInteger(k.rosterSequence) || k.rosterSequence < 0
@@ -75,6 +77,27 @@ export const DEGRADED_TEXT: Record<DegradedReason, string> = {
   clock_unsynced: "Clock not synchronized",
   upload_quarantine: "Some scans were refused by the server",
 };
+
+/** Why the server refused a punch a kiosk still holds (CONTRACT 6.4 row codes). */
+export const REJECTED_CODE_TEXT: Record<string, string> = {
+  PIN_INVALID: "wrong supervisor PIN",
+  PIN_LOCKED: "too many wrong PINs at this kiosk",
+  PIN_REQUIRED: "no PIN sent (old kiosk software)",
+  PIN_SEAL_INVALID: "PIN could not be read",
+  PIN_CHECK_UNAVAILABLE: "the server can't check PINs (no PIN sealing key)",
+  SUPERVISOR_NOT_ALLOWED: "supervisor wasn't allowed to punch at that time",
+  UNKNOWN_SUPERVISOR: "unknown supervisor",
+  UNKNOWN_WORKER: "unknown worker",
+  IMPLAUSIBLE_TIME: "impossible time",
+  KEY_CONFLICT: "conflicting duplicate",
+  INVALID_ROW: "invalid data",
+};
+
+/** "3 manual punches refused: wrong supervisor PIN" */
+export function rejectedText(g: RejectedPunchGroup): string {
+  const what = `${g.count} ${g.source === "manual" ? "manual punch" : "scan"}${g.count === 1 ? "" : g.source === "manual" ? "es" : "s"}`;
+  return `${what} refused: ${REJECTED_CODE_TEXT[g.code] ?? g.code}`;
+}
 
 export const WITHHELD_TEXT: Record<WithheldReason, string> = {
   orphan_out: "clock-out without a clock-in",

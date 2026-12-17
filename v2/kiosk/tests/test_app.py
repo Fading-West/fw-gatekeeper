@@ -228,7 +228,7 @@ def test_supervisor_removed_or_pin_changed_on_sync_ends_the_session(tmp_path, fa
     fake.supervisors = [supervisor()]
     k.sync.cycle()
     tok = k.pin(PIN)["token"]
-    fake.supervisors = [{**supervisor(), "pin": {**supervisor()["pin"], "hash": "AAAA"}}]  # PIN changed
+    fake.supervisors = [supervisor(salt=b"n" * 16)]  # PIN set again: a new verifier salt
     k.sync.cycle()
     assert k.state.mode != S.SUPERVISOR and k.supervisor(tok) is None
 
@@ -287,8 +287,8 @@ def test_pin_checked_while_a_sync_drops_the_supervisor_opens_no_session(tmp_path
     k.sync.cycle()
     check = k.pinpad.check
 
-    def slow_check(pin):  # the supervisor is removed while PBKDF2 runs outside the kiosk lock
-        result = check(pin)
+    def slow_check(pin, member_id=None):  # the supervisor is removed while PBKDF2 runs outside the kiosk lock
+        result = check(pin, member_id)
         fake.supervisors = [supervisor("m2", "Eli Park")]
         k.sync.cycle()
         return result
@@ -315,3 +315,126 @@ def test_verified_enrollment_requires_a_pending_reference(store):
         "ok": True, "pendingId": "request-1", "message": f"{ENROLL_PENDING} Reference request-1"}
     for response in ({"status": "pending"}, {"status": "rejected"}, {"workerId": "old"}):
         assert not submit(response)["ok"]
+
+
+# ------------------------------------------------------------------ manual-punch PINs (CONTRACT 6.4)
+def kiosk_db_bytes(tmp_path) -> bytes:
+    data = tmp_path / "data"
+    return b"".join(f.read_bytes() for f in data.glob("kiosk.db*"))
+
+
+def test_manual_punch_outbox_holds_only_a_sealed_pin_the_server_accepts(tmp_path, fake, face_png):
+    seed(fake, face_png)
+    k = Kiosk(make_cfg(tmp_path, fake, face_png), camera=FileCamera(str(face_png), still=True))
+    k.load_kit()
+    k.sync.cycle()
+    tok = k.pin(PIN)["token"]
+    fake.fail["/punches"] = [503]  # stays queued for the scan below
+    assert k.manual_punch(k.supervisor(tok), "w1", "in")["ok"]
+    k.sync.cycle()
+    [row] = k.store.pending("outbox_punches", 9)
+    assert row["pinSeal"]["keyId"] == fake.sealing_key["keyId"] and "supervisorPin" not in row
+    # neither the PIN, nor its full hash, nor the plaintext JSON is anywhere in the database or its WAL
+    on_disk = kiosk_db_bytes(tmp_path)
+    for needle in (PIN, fake_hash(), '"pin":"'):
+        assert needle.encode() not in on_disk, needle
+    k.sync.cycle()
+    [p] = [p for p in fake.punches.values() if p["source"] == "manual"]
+    assert p["supervisorId"] == "m1" and fake.health is not None
+
+
+def fake_hash() -> str:
+    return json.loads((Path(__file__).resolve().parents[2] / "spec/fixtures/pin.json").read_text())["hash"]
+
+
+def test_a_pin_that_fits_two_supervisors_asks_who_is_there(tmp_path, fake, face_png):
+    seed(fake, face_png)
+    fake.supervisors.append(supervisor("m2", "Bea Twin", pin=PIN))  # same PIN: both verifiers fit
+    k = Kiosk(make_cfg(tmp_path, fake, face_png), camera=FileCamera(str(face_png), still=True))
+    k.load_kit()
+    k.sync.cycle()
+    r = k.pin(PIN)
+    assert not r["ok"] and [c["id"] for c in r["choose"]] == ["m2", "m1"] and k.session is None
+    r = k.pin(PIN, "m2")
+    assert r["ok"] and r["name"] == "Bea Twin" and k.session["id"] == "m2"
+
+
+def test_without_a_sealing_key_manual_punches_fail_closed(tmp_path, fake, face_png):
+    seed(fake, face_png)
+    fake.sealing_key = None
+    k = Kiosk(make_cfg(tmp_path, fake, face_png), camera=FileCamera(str(face_png), still=True))
+    k.load_kit()
+    k.sync.cycle()
+    tok = k.pin(PIN)["token"]  # supervisor mode still works (enroll, admin page)
+    r = k.manual_punch(k.supervisor(tok), "w1", "in")
+    assert not r["ok"] and "Manual punches are off" in r["message"]
+    assert k.store.pending("outbox_punches", 9) == [] and k.display()["manualOff"] is True
+    fake.sealing_key = __import__("fake_server").SEALING_PUBLIC  # key configured: the digest changes, kiosk refetches
+    k.sync.cycle()
+    assert k.display()["manualOff"] is False and k.manual_punch(k.supervisor(tok), "w1", "in")["ok"]
+
+
+def test_refused_punches_are_reported_in_health_with_reasons(tmp_path, fake, face_png):
+    seed(fake, face_png)
+    k = Kiosk(make_cfg(tmp_path, fake, face_png), camera=FileCamera(str(face_png), still=True))
+    k.load_kit()
+    k.sync.cycle()
+    fake.supervisors[0]["_pin"] = "999999"  # the server checks another PIN (an expired old one was used): wrong PIN
+    tok = k.pin(PIN)["token"]
+    for t in ("in", "out", "in"):
+        assert k.manual_punch(k.supervisor(tok), "w1", t)["ok"]
+    k.sync.cycle()  # uploads: all three refused
+    k.sync.cycle()  # next heartbeat reports them
+    assert fake.health["quarantinedPunches"] == 3
+    [g] = fake.health["rejectedPunches"]
+    assert (g["code"], g["source"], g["count"]) == ("PIN_INVALID", "manual", 3) and g["lastAt"]
+    assert "upload_quarantine" in fake.health["degraded"]
+    assert "3 manual: wrong PIN" in k.display()["rejected"]
+
+
+def test_tap_your_name_holds_the_pin_in_the_kiosk_only_and_drops_it_when_idle(tmp_path, fake, face_png):
+    """Review P3-7: the page gets a one-use token, and the held PIN goes after CHOICE_IDLE_S."""
+    from fwg_kiosk.app import CHOICE_IDLE_S
+    from fwg_kiosk.ui import PAGE
+    seed(fake, face_png)
+    fake.supervisors.append(supervisor("m2", "Bea Twin", pin=PIN))
+    clock = Clock()
+    k = Kiosk(make_cfg(tmp_path, fake, face_png), clock=clock,
+              camera=FileCamera(str(face_png), still=True, clock=clock, sleep=clock.sleep))
+    k.load_kit()
+    k.sync.cycle()
+    r = k.pin(PIN)
+    assert r["choice"] and PIN not in json.dumps(r) and "heldPin" not in PAGE
+    assert k.choose("not-the-token", "m2")["ok"] is False and k.choice is None  # one try only
+    r = k.pin(PIN)
+    assert k.choose(r["choice"], "m9")["ok"] is False and k.choice is None  # not an offered name
+    r = k.pin(PIN)
+    clock.t += CHOICE_IDLE_S
+    k.step_once()  # the main loop drops it on time, whether or not anyone taps
+    assert k.choice is None and k.choose(r["choice"], "m2") == {"ok": False, "message": "Enter your PIN again."}
+    r = k.pin(PIN)
+    clock.t += CHOICE_IDLE_S - 1
+    ok = k.choose(r["choice"], "m2")
+    assert ok["ok"] and ok["name"] == "Bea Twin" and k.session["id"] == "m2" and k.choice is None
+
+
+def test_tap_your_name_over_the_local_page(tmp_path, fake, face_png):
+    seed(fake, face_png)
+    fake.supervisors.append(supervisor("m2", "Bea Twin", pin=PIN))
+    k = Kiosk(make_cfg(tmp_path, fake, face_png), camera=FileCamera(str(face_png), still=True))
+    k.load_kit()
+    k.sync.cycle()
+    server = serve(k, 0)
+    try:
+        port = server.server_address[1]
+
+        def post(body):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/pin", data=json.dumps(body).encode(), method="POST",
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return json.loads(resp.read())
+        r = post({"pin": PIN})
+        assert r["choose"] and PIN not in json.dumps(r)
+        assert post({"choice": r["choice"], "memberId": "m1"})["ok"] is True
+    finally:
+        server.shutdown()

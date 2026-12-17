@@ -7,6 +7,8 @@ import { departmentCoverage, todayRank } from "../domain/today";
 import type { ExceptionType, Severity } from "../domain/types";
 import type { Doc, Id } from "./_generated/dataModel";
 import { query, type QueryCtx } from "./_generated/server";
+import { evaluatedAt } from "./engine";
+import { recomputeStatus } from "./jobs";
 import { ALL, getSettings, purgePending as needsPurgeAck, requireDate, requireMember, rosterCounter, rosterEvidence } from "./lib";
 
 const EXCEPTION_TEXT: Record<ExceptionType, string> = {
@@ -61,7 +63,8 @@ export async function buildToday(ctx: QueryCtx, date: string): Promise<TodayView
   }
   list.sort((a, b) => todayRank(a.arrival, a.presence) - todayRank(b.arrival, b.presence) || a.name.localeCompare(b.name));
 
-  const computedAt = rows.reduce((m, s) => Math.max(m, s.computedAt), 0);
+  // The cron leaves unchanged rows as they are; its last full pass over the date counts as their evaluation too.
+  const computedAt = rows.length ? Math.max(rows.reduce((m, s) => Math.max(m, s.computedAt), 0), await evaluatedAt(ctx, date)) : 0;
   const departments = departmentCoverage(
     list.filter((r) => r.scheduleId && r.scheduledStart && r.scheduledEnd).map((r) => ({
       department: r.department, scheduleId: r.scheduleId!, scheduleName: r.scheduleName!, start: r.scheduledStart!, end: r.scheduledEnd!,
@@ -88,6 +91,10 @@ export async function buildToday(ctx: QueryCtx, date: string): Promise<TodayView
       : k.warnings.includes("clock_skew") ? "has the wrong time" : "has punches waiting to upload";
     attention.push({ kind: "kiosk", severity: critical ? "critical" : "warning", label: `${k.name} ${what}`, href: "/kiosks", count: 1 });
   }
+  const recompute = await recomputeStatus(ctx);
+  if (recompute.stopped) {
+    attention.push({ kind: "system", severity: "critical", label: "Attendance stopped updating after a schedule change", href: "/settings", count: 1 });
+  }
   const { value, lastPurgeSequence } = await rosterCounter(ctx);
   const purgePending = kiosks.filter((k) => needsPurgeAck(k, value, lastPurgeSequence)).length;
   if (purgePending) attention.push({ kind: "purge", severity: "warning", label: `Face data removal not yet confirmed by ${purgePending} kiosk${purgePending > 1 ? "s" : ""}`, href: "/kiosks", count: purgePending });
@@ -98,7 +105,8 @@ export async function buildToday(ctx: QueryCtx, date: string): Promise<TodayView
   }
   const notEnrolled = [...workers.values()].filter((w) => !w.template || w.template.modelVersion !== C.face.modelVersion).length;
   if (notEnrolled) attention.push({ kind: "enrollment", severity: "info", label: `${notEnrolled} worker${notEnrolled > 1 ? "s" : ""} need face enrollment`, href: "/people", count: notEnrolled });
-  attention.sort((a, b) => SEV[a.severity] - SEV[b.severity]);
+  // A stopped recompute comes first: it can make every other item out of date, and only 8 items are shown.
+  attention.sort((a, b) => Number(b.kind === "system") - Number(a.kind === "system") || SEV[a.severity] - SEV[b.severity]);
 
   const expected = list.filter((r) => ["on_time", "late", "missing", "not_yet_due"].includes(r.arrival));
   return {
@@ -116,7 +124,10 @@ export async function buildToday(ctx: QueryCtx, date: string): Promise<TodayView
     workers: list.map(({ scheduleId: _s, ...r }) => r),
     departments,
     attention: attention.slice(0, 8),
-    kiosks: kiosks.map((k) => ({ ...rosterEvidence(k, value), kioskId: k._id, name: k.name, status: k.status, warnings: k.warnings, lastSeenAt: k.lastSeenAt })),
+    kiosks: kiosks.map((k) => ({
+      ...rosterEvidence(k, value), kioskId: k._id, name: k.name, status: k.status, warnings: k.warnings, lastSeenAt: k.lastSeenAt,
+      rejectedPunches: k.health?.rejectedPunches ?? [],
+    })),
     computedAt,
   };
 }

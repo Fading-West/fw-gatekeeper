@@ -156,7 +156,7 @@ test.each([1, 100, 101, 125])("all %i future shifts recalculate with closeout pr
         await recomputeWorker(ctx, workerId, chunk);
       });
     }
-    const jobs = () => t.run(async ctx => (await lib.getSettings(ctx)).doc?.forwardJobs ?? 0);
+    const jobs = () => t.run(async ctx => (await ctx.db.query("recomputeJobs").collect()).length);
     const future = () => t.run(ctx => ctx.db.query("shifts")
       .withIndex("by_worker_date", q => q.eq("workerId", workerId).gt("factoryDate", today)).take(size + 1));
     expect(await send()).toBe("deactivated");

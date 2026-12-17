@@ -18,11 +18,15 @@ use. A zero queue report, recent heartbeat, or empty database cannot rule out of
   disconnected devices and restored copies outside this path. If any history or uncertainty remains,
   leave both gates unset. Never clear records or reset device sequences to pass a guard.
 - Approval and first commit require zero workers including inactive ones, zero roster counter, no purge
-  marker, no prior committed batch or competing approval, no pending schedule rebuild or forward jobs,
-  and no device or attendance evidence of any kind: kiosk rows (including retired devices), bench
-  grants, alert episodes or emails, enrollment requests or cancelled enrollment keys, recognition
-  attempts, punches, corrections, shifts, exceptions, closeouts or closeout history, kiosk-actor audit
-  entries (including a surviving kiosk actor kind without its ID or an ID without the kind), audit entries targeting any of those, or kiosk PIN failures. A partial restore that removed
+  marker, no prior committed batch or competing approval, no pending schedule rebuild or forward jobs
+  (any `recomputeJobs` row, including a failed or canceled chain still awaiting "Recompute again", or a
+  legacy schedule-rebuild or forward-job value left in settings), and no device or attendance evidence
+  of any kind: kiosk rows (including retired devices), bench grants, alert episodes or emails, enrollment
+  requests or cancelled enrollment keys, recognition attempts, punches, corrections, shifts, exceptions,
+  closeouts or closeout history, per-kiosk PIN lockout rows (`kioskPinFailures`), kiosk-actor audit
+  entries (including a surviving kiosk actor kind without its ID or an ID without the kind), audit entries
+  targeting any of those, or legacy member kiosk PIN failures. The engine cron's per-date recompute marks
+  are written on every site and are not evidence. A partial restore that removed
   the kiosk but kept any one of these still blocks the import. Never delete evidence to qualify a site.
   Existing admin accounts and schedules are compatible. The guards run again on every write.
 - Have the owner confirm source freshness, authority, effective date, explicit decisions and schedule

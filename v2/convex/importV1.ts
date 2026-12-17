@@ -12,7 +12,7 @@ import { IMPORT_MAX_BYTES, IMPORT_MAX_ROWS, IMPORT_PROTOCOL, type ImportRoster, 
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
-import { recomputeWorker, scheduleForwardRecompute, startWorkerLater } from "./engine";
+import { activeChangePastDates, recomputeWorker, scheduleForwardRecompute, startWorkerLater } from "./engine";
 import { insertKiosk } from "./kiosks";
 import { audit, bumpRoster, fail, getSettings, normalizeEmployeeId, rosterCounter } from "./lib";
 
@@ -173,12 +173,14 @@ const importWorker: Each = async (ctx, w, r, { tz, released }) => {
   if (!fields) { r.unchanged++; return; }
   const deactivatedAt = fields.active ? { deactivatedAt: active ? null : Number.isFinite(updatedAt) ? updatedAt : Date.now() } : {};
   await ctx.db.patch(existing._id, { ...next, ...deactivatedAt, rosterSequence: await bumpRoster(ctx) });
-  // Same rule as workers.update / setActive: today and later dates that already have rows. Today here; later dates
-  // (any number, any distance ahead) in bounded pages, scheduled in this transaction so an interruption cannot lose them.
+  // Same rule as workers.update / setActive: today and later dates that already have rows (and, for an active change,
+  // yesterday where the cron covers it). Today here; later dates (any number, any distance ahead) in bounded pages,
+  // scheduled in this transaction so an interruption cannot lose them.
   if (fields.department || fields.active) {
     const now = Date.now();
     const today = factoryDateOf(now, tz);
-    await recomputeWorker(ctx, existing._id, [today], now);
+    const past = fields.active ? await activeChangePastDates(ctx, (await ctx.db.get(existing._id))!, today) : [];
+    await recomputeWorker(ctx, existing._id, [...past, today], now);
     const later = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", existing._id).gt("factoryDate", today)).first();
     if (later) await startWorkerLater(ctx, existing._id, today);
   }

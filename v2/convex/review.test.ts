@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { C } from "../domain/constants";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { addKiosk, addMember, addSchedule, addWorker, expectCode, kioskFetch, punchRow, setup, type T } from "./test.helpers";
+import { addKiosk, addMember, addSchedule, addWorker, expectCode, kioskFetch, manualRow, punchRow, setPin, setup, useSealingKey, type T } from "./test.helpers";
 
 const D = "2026-12-09";
 const at = (iso: string) => Date.parse(iso);
@@ -94,9 +94,10 @@ describe("stable exception ids (R-EXC-01/04)", () => {
     const w = await world(t, "2026-12-09T15:00:00Z");
     await addSchedule(t, { start: "07:00", end: "15:30" });
     const workerId = await addWorker(t);
-    await kioskFetch(t, (await addKiosk(t)).token)("/punches", {
-      punches: [punchRow(workerId, "in", at("2026-12-09T13:10:00Z"), { source: "manual", score: null, margin: null, supervisorId: w.sup.memberId })],
-    });
+    useSealingKey();
+    await setPin(w.sup);
+    const k = await addKiosk(t);
+    await kioskFetch(t, k.token)("/punches", { punches: [await manualRow(k.kioskId, workerId, "in", at("2026-12-09T13:10:00Z"), w.sup.memberId)] });
     await w.sup.as.mutation(api.corrections.create, { workerId, date: D, action: "add_out", occurredAt: at("2026-12-09T14:00:00Z"), reason: "left early" });
     const [late] = await listFor(t, w.sup.as);
     await w.sup.as.mutation(api.exceptions.setStatus, { exceptionId: late.exceptionId, evidenceKey: late.evidenceKey, status: "reviewed" });
@@ -202,8 +203,8 @@ describe("closeout (R-CLOSE-*)", () => {
       });
     };
     vi.runOnlyPendingTimers();
-    await t.finishInProgressScheduledFunctions(); // the worker page ran (token cleared); the worker's future job has not
-    expect(await t.run(async (ctx) => (await ctx.db.query("settings").first())?.scheduleRecompute ?? null)).toBeNull();
+    await t.finishInProgressScheduledFunctions(); // the worker page ran (its chain finished); the worker's future job has not
+    expect((await t.run((ctx) => ctx.db.query("recomputeJobs").collect())).map((j) => j.step.kind)).toEqual(["worker"]);
     await expectCode(complete(D), "INVALID_ARGUMENT");
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     await expectCode(complete("2026-12-10"), "INVALID_ARGUMENT"); // D+1 has not started
@@ -293,7 +294,7 @@ describe("closeout (R-CLOSE-*)", () => {
     const signed = await w.sup.as.query(api.closeouts.get, { date: D });
     expect(signed.evidence).toMatchObject({ status: "unchanged", signed: { punches: 1, corrections: 0, crossDay: 1 } });
     const hours = await w.sup.as.query(api.records.hours, { from: D, to: "2026-12-10" });
-    expect(hours.map((h) => [h.factoryDate, h.hoursMs, h.overnightFrom])).toEqual([[D, 8 * 3_600_000, null], ["2026-12-10", 0, D]]);
+    expect(hours.rows.map((h) => [h.factoryDate, h.hoursMs, h.overnightFrom])).toEqual([[D, 8 * 3_600_000, null], ["2026-12-10", 0, D]]);
 
     // Corrections land on Dec 10 only; Dec 9's own punches and corrections are untouched.
     await w.sup.as.mutation(api.corrections.create, { workerId, date: "2026-12-10", action: "void", punchId: outId, reason: "scanned the wrong door" });
@@ -430,7 +431,7 @@ describe("signing the reviewed state", () => {
     await addSchedule(t, { start: "09:00", end: "17:00" });
     const worker = await addWorker(t);
     const get = () => w.sup.as.query(api.closeouts.get, { date: D });
-    const hours = async () => (await w.sup.as.query(api.records.hours, { from: D, to: D }))[0].hoursMs;
+    const hours = async () => (await w.sup.as.query(api.records.hours, { from: D, to: D })).rows[0].hoursMs;
     const stored = () => t.run(async ctx => ({
       days: await ctx.db.query("closeouts").collect(), history: await ctx.db.query("closeoutHistory").collect(),
       audit: await ctx.db.query("auditLog").collect(),

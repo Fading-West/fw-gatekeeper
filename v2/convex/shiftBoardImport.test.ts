@@ -3,7 +3,7 @@ import { deviceFreeDigest, directoryDigest, type ReviewedDirectory } from "../do
 import { api, internal } from "./_generated/api";
 import * as lib from "./lib";
 import { approval as approvalFor, date, fixture, NO_SCHEDULES, readinessArgs, schedulesNow, target } from "./shiftBoardImport.fixture";
-import { addKiosk, kioskFetch, punchRow, addMember, addSchedule, expectCode, setup, type T } from "./test.helpers";
+import { addKiosk, kioskFetch, manualRow, addMember, addSchedule, expectCode, setPin, setup, useSealingKey, type T } from "./test.helpers";
 
 const ops = api.shiftBoardImport;
 const clock = (time: string) => vi.setSystemTime(new Date(date + "T" + time + ":00-06:00"));
@@ -18,7 +18,7 @@ beforeEach(() => {
   vi.stubEnv("CONVEX_CLOUD_URL", target.deployment);
   pin(approval().digest);
 });
-afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
+afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); useSealingKey(false); });
 
 async function prepare(batch = fixture(), configure?: (t: T) => Promise<unknown>) {
   const t = setup({ transactionLimits: true });
@@ -493,7 +493,7 @@ test("session expiration is enforced on all import operations before cleanup", a
   await expectCode(d.apply(), "UNAUTHENTICATED");
 });
 
-test.each(["inactive", "receipt", "ahead", "no heartbeat", "purge", "history", "schedule job", "worker", "counter"])(
+test.each(["inactive", "receipt", "ahead", "no heartbeat", "purge", "history", "schedule job", "recompute job", "kiosk PIN failure", "worker", "counter"])(
   "non-virgin target blocks a pending commit (%s)", async kind => {
     const d = await prepare();
     if (kind === "purge" || kind === "counter") {
@@ -502,6 +502,18 @@ test.each(["inactive", "receipt", "ahead", "no heartbeat", "purge", "history", "
       }));
     } else if (kind === "schedule job") {
       await d.t.run(ctx => ctx.db.insert("settings", { key: "factory", timezone: target.timezone, factoryName: "", forwardJobs: 1 }));
+    } else if (kind === "recompute job") {
+      // A failed chain keeps its row (scheduledId null) and is still unfinished work.
+      await d.t.run(ctx => ctx.db.insert("recomputeJobs", {
+        step: { kind: "batch", dates: ["2026-01-01"], cursor: null, forward: true }, scheduledId: null, startedAt: 1, updatedAt: 1,
+      }));
+    } else if (kind === "kiosk PIN failure") {
+      // A partial restore can keep the per-kiosk lockout row after the kiosk itself is gone.
+      const k = await addKiosk(d.t);
+      await d.t.run(async ctx => {
+        await ctx.db.insert("kioskPinFailures", { kioskId: k.kioskId, memberId: d.memberId, count: 1, lockedUntil: null, lockouts: 0, updatedAt: 1 });
+        await ctx.db.delete(k.kioskId);
+      });
     } else if (kind === "worker") {
       await d.t.run(ctx => ctx.db.insert("workers", {
         name: "Synthetic inactive", employeeId: null, department: "", active: false, joinedAt: 1, deactivatedAt: 1,
@@ -557,6 +569,9 @@ test.each([99, -1, 1.5])("an invalid stored acknowledgment %s cannot confirm a p
 test("unconfirmed delivery or an offline queue blocks retirement and preserves the delayed event", async () => {
   const d = await prepare();
   await d.apply();
+  // Manual punches carry the supervisor's PIN sealed to the server (R-PUNCH-04). Set before the snapshot below.
+  useSealingKey();
+  await setPin({ as: d.as } as Parameters<typeof setPin>[0]);
   const k = await addKiosk(d.t);
   const post = kioskFetch(d.t, k.token);
   const page = (await post("/roster", { cursor: null })).body;
@@ -567,7 +582,7 @@ test("unconfirmed delivery or an offline queue blocks retirement and preserves t
   const second = await addMember(d.t, "admin");
   const before = await state(d.t);
   await expectCode(second.as.mutation(ops.retire, { ...d.key, expectedState: "applied", reason: "fixture" }), "INVALID_ARGUMENT");
-  const row = punchRow(worker.workerId, "in", Date.now(), { source: "manual", supervisorId: d.memberId, modelVersion: null, score: null });
+  const row = await manualRow(k.kioskId, worker.workerId, "in", Date.now(), d.memberId);
   for (const status of ["created", "duplicate"]) expect((await post("/punches", { punches: [row] })).body.results[0].status).toBe(status);
   const saved = await d.t.run(ctx => ctx.db.query("punches").collect());
   expect(saved).toHaveLength(1);

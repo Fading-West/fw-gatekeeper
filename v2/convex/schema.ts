@@ -7,6 +7,13 @@ import { v, type Validator } from "convex/values";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const nullable = <T extends Validator<any, "required", any>>(x: T) => v.union(x, v.null());
 
+export const pinVerifier = v.object({
+  algorithm: v.literal("pbkdf2-sha256-trunc"),
+  iterations: v.number(),
+  salt: v.string(), // base64, independent of the hash salt
+  bits: v.number(),
+  value: v.number(),
+});
 export const role = v.union(v.literal("admin"), v.literal("supervisor"), v.literal("viewer"));
 export const punchType = v.union(v.literal("in"), v.literal("out"));
 export const punchSource = v.union(v.literal("face"), v.literal("manual"), v.literal("import"));
@@ -119,8 +126,27 @@ export default defineSchema({
       salt: v.string(), // base64
       hash: v.string(), // base64
       setAt: v.number(),
+      /** Lossy kiosk verifier (CONTRACT 6.7). Absent on PINs set before it existed: they must be set again. */
+      verifier: v.optional(pinVerifier),
     })),
-    /** Server-side failures for PINs typed at a kiosk enrollment (R-PIN-04). */
+    /** The PIN this one replaced: still proves manual punches made before `replacedAt` (R-PUNCH-04). */
+    kioskPinPrevious: v.optional(nullable(v.object({
+      algorithm: v.literal("pbkdf2-sha256"),
+      iterations: v.number(),
+      salt: v.string(),
+      hash: v.string(),
+      setAt: v.number(),
+      replacedAt: v.number(),
+    }))),
+    /**
+     * Kiosk rights periods (R-PUNCH-04): when the member last became an active admin/supervisor (null while
+     * not one; absent = since the account was created), and the last period that ended: from
+     * `kioskRightsEndedFrom` (absent/null = account creation) to `kioskRightsEndedAt` (deactivated or made a viewer).
+     */
+    kioskRightsSince: v.optional(nullable(v.number())),
+    kioskRightsEndedFrom: v.optional(nullable(v.number())),
+    kioskRightsEndedAt: v.optional(nullable(v.number())),
+    /** Unused since kiosk PIN lockouts became per kiosk (`kioskPinFailures`); kept for existing rows. */
     pinFailures: nullable(v.object({ count: v.number(), lockedUntil: nullable(v.number()) })),
     createdAt: v.number(),
   })
@@ -133,9 +159,9 @@ export default defineSchema({
     key: v.literal("factory"),
     factoryName: v.string(),
     timezone: v.string(), // IANA, default constants.factory.defaultTimezone
-    // Set while the forward recompute after a schedule edit runs; closeout completion waits for it.
+    // Unused since recompute chains are tracked in `recomputeJobs` (a failed chain left these set forever and every
+    // forward job wrote this hot singleton); kept optional so older rows validate. Never read.
     scheduleRecompute: v.optional(nullable(v.string())),
-    // Per-worker forward recompute chains (engine.recomputeWorkerLater) still running; closeout completion waits for 0.
     forwardJobs: v.optional(v.number()),
   }).index("by_key", ["key"]),
 
@@ -284,6 +310,10 @@ export default defineSchema({
       queuedPunches: v.number(),
       queuedAttempts: v.number(),
       quarantinedPunches: v.number(),
+      /** Refused punches still on the kiosk, by reason (newest first). Absent from older kiosks. */
+      rejectedPunches: v.optional(v.array(v.object({
+        code: v.string(), source: v.union(v.literal("face"), v.literal("manual")), count: v.number(), lastAt: nullable(v.number()),
+      }))),
       lastScanAt: nullable(v.number()),
       degraded: v.array(degradedReason),
       softwareVersion: v.string(),
@@ -340,6 +370,19 @@ export default defineSchema({
     receipt: nullable(v.string()),
     attempt: nullable(v.object({ key: v.string(), bestScore: v.number(), occurredAt: v.number() })),
   }).index("by_slot", ["slot"]),
+  /** Wrong supervisor PINs checked by the server, per kiosk (R-PIN-02): a stolen kiosk can't lock a supervisor out elsewhere. */
+  kioskPinFailures: defineTable({
+    kioskId: v.id("kiosks"),
+    memberId: v.id("members"),
+    /** Checks counted since the last success or lockout (reserved before the check runs). */
+    count: v.number(),
+    lockedUntil: nullable(v.number()),
+    /** Lockouts in a row without a success; each one doubles the next (up to pin.maxLockoutSeconds). */
+    lockouts: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_kiosk_member", ["kioskId", "memberId"])
+    .index("by_member", ["memberId"]),
 
   alertEpisodes: defineTable({
     kioskId: v.id("kiosks"),
@@ -455,7 +498,35 @@ export default defineSchema({
     computedAt: v.number(),
   })
     .index("by_worker_date", ["workerId", "factoryDate"])
-    .index("by_date", ["factoryDate"]),
+    .index("by_date", ["factoryDate"])
+    // Hours export (R-HOURS-04): only rows with a punch, per date, without reading every scheduled row.
+    .index("by_date_punches", ["factoryDate", "punchCount"]),
+
+  /**
+   * A scheduled recompute chain that closeout completion waits for (R-CLOSE-04, R-SYS-01): the forward recompute after
+   * a schedule edit (`batch`) and each worker's later-dates chain (`worker`). `scheduledId` is the chain's current step;
+   * the row is deleted by the chain's last step. A row whose step failed or was canceled stays, does not block
+   * closeout, and is shown to admins until "Recompute again" restarts it from `step`.
+   */
+  recomputeJobs: defineTable({
+    step: v.union(
+      v.object({ kind: v.literal("batch"), dates: v.array(v.string()), cursor: nullable(v.string()), forward: v.boolean() }),
+      v.object({ kind: v.literal("worker"), workerId: v.id("workers"), after: v.string() }),
+    ),
+    scheduledId: nullable(v.id("_scheduled_functions")),
+    startedAt: v.number(),
+    updatedAt: v.number(),
+  }),
+
+  /**
+   * Per factory date: every active worker's row (and every inactive worker's open clock-in row) was evaluated at or
+   * after `evaluatedAt` by the engine cron (R-EXC-02). Rows the cron found unchanged keep their older `computedAt`, so
+   * closeout's freshness check (R-CLOSE-04) and Today use the later of the two.
+   */
+  recomputeMarks: defineTable({
+    factoryDate: v.string(),
+    evaluatedAt: v.number(),
+  }).index("by_date", ["factoryDate"]),
 
   exceptions: defineTable({
     key: v.string(),

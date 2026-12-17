@@ -1,0 +1,45 @@
+{
+  "rules": [
+    "R-HOURS-05",
+    "R-HOURS-04"
+  ],
+  "timezone": "America/Chicago",
+  "kind": "csv",
+  "rows": [
+    {
+      "factoryDate": "2026-12-09",
+      "workerId": "w1",
+      "employeeId": "E1",
+      "name": "Ana Ruiz",
+      "department": "Framing",
+      "firstInAt": "2026-12-09T07:00:00-06:00",
+      "lastOutAt": null,
+      "hoursMs": null,
+      "withheld": [
+        "unclosed_in"
+      ],
+      "overnightFrom": null,
+      "inProgress": true
+    },
+    {
+      "factoryDate": "2026-12-09",
+      "workerId": "w2",
+      "employeeId": null,
+      "name": "=HYPERLINK(\"x\")",
+      "department": "Paint",
+      "firstInAt": "2026-12-09T06:00:00-06:00",
+      "lastOutAt": null,
+      "hoursMs": null,
+      "withheld": [
+        "unclosed_in"
+      ],
+      "overnightFrom": null,
+      "inProgress": false
+    }
+  ],
+  "expect": [
+    "Date,Employee ID,Name,Department,First in,Last out,Hours,Note",
+    "2026-12-09,E1,Ana Ruiz,Framing,07:00,,,still clocked in; hours not final",
+    "2026-12-09,,\"'=HYPERLINK(\"\"x\"\")\",Paint,06:00,,,needs review: clock-in without clock-out; hours withheld"
+  ]
+}

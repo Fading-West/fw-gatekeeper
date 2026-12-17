@@ -27,7 +27,8 @@ async function setupDay() {
     return response.body.results[0];
   };
   const get = () => as.query(api.closeouts.get, { date });
-  const hours = () => as.query(api.records.hours, { from: date, to: date });
+  // One date with a handful of rows fits on the first page.
+  const hours = async () => (await as.query(api.records.hours, { from: date, to: date })).rows;
   const warnings = (day = date, offset = 0) => as.query(api.records.reviewWarnings, { date: day, offset });
   const read = async () => ({
     day: await get(), hours: await hours(),

@@ -12,6 +12,23 @@ const cache = new Map<string, unknown>();
 
 export function useQuery(ref: FunctionReference<"query">, args?: Record<string, unknown> | "skip"): unknown {
   if (args === "skip") return undefined;
+  return answer(ref, args);
+}
+
+/** Same answers as useQuery; a failing fixture comes back as an Error value, as in convex/react. */
+export function useQueries(queries: Record<string, { query: FunctionReference<"query">; args: Record<string, unknown> }>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, q] of Object.entries(queries)) {
+    try {
+      out[k] = answer(q.query, q.args);
+    } catch (e) {
+      out[k] = e;
+    }
+  }
+  return out;
+}
+
+function answer(ref: FunctionReference<"query">, args?: Record<string, unknown>): unknown {
   const name = getFunctionName(ref);
   if (harnessParam("loading") === name) return undefined;
   if (harnessParam("fail") === name) throw new Error("network connection lost");

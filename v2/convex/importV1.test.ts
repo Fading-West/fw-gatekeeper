@@ -505,7 +505,7 @@ describe("v1 importer", () => {
     await runImport({ dir: exportOf("16:00"), actorEmail: ADMIN, call });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     for (const i of [0, N - 1]) for (const d of weeks) expect((await shiftOf(t, `wm${i}`, d))?.scheduleCandidates?.map((s) => s.end)).toEqual(["16:00"]);
-    expect(await t.run(async (ctx) => (await ctx.db.query("settings").first())?.scheduleRecompute ?? null)).toBeNull();
+    expect(await t.run((ctx) => ctx.db.query("recomputeJobs").collect())).toEqual([]); // every tracked chain finished
   }, 300_000);
 
   test("legacy CLI, release-only requests and an old server fail before any write", async () => {

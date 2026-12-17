@@ -124,3 +124,9 @@ def test_failed_first_install_stops_and_can_retry(tmp_path, env):
     assert not (Path(env["FWG_ROOT"]) / "current").is_symlink()
     assert "systemctl stop fwg-kiosk" in log(env)[-1]
     assert update(env, release(tmp_path / "retry", "2.0.0")).returncode == 0
+
+
+def test_kiosk_service_never_writes_core_dumps():
+    """A crash must not put a held supervisor PIN or face data on disk (review P3-7)."""
+    unit = (DEPLOY / "fwg-kiosk.service").read_text().splitlines()
+    assert "LimitCORE=0" in unit and unit.index("LimitCORE=0") > unit.index("[Service]")

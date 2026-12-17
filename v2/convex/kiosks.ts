@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import type { AttemptRow, AttemptsView, IssuedCredential, KioskRow } from "../domain/api";
 import { C } from "../domain/constants";
 import { bytesToBase64Url, sha256HexSync } from "../domain/digest";
-import { kioskState } from "../domain/kiosk";
+import { contactNeedsWrite, kioskState } from "../domain/kiosk";
 import type { AttemptDecision } from "../domain/types";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -35,6 +35,19 @@ export async function refreshKiosk(ctx: MutationCtx, k: Doc<"kiosks">, now: numb
     await ctx.db.patch(k._id, { ...extra, ...s, registrationRevision: merged.registrationRevision });
   }
   return { ...merged, ...s };
+}
+
+/**
+ * A kiosk request's contact (R-CLOCK-01, CONTRACT 6.1): clock reading, and from a heartbeat also last contact and
+ * health. Writes only when the dashboard would show something new (R-KIOSK-04, `contactNeedsWrite`).
+ * Returns the kiosk as of this request, written or not.
+ */
+export async function recordContact(ctx: MutationCtx, k: Doc<"kiosks">, now: number, contact: Partial<Pick<Doc<"kiosks">, "clock" | "lastSeenAt" | "health">>) {
+  const merged = { ...k, ...contact };
+  const s = kioskState(merged, now);
+  const next = { ...merged, ...s };
+  if (contactNeedsWrite(k, next, now)) await ctx.db.patch(k._id, { ...contact, ...s });
+  return next;
 }
 
 export function newToken(): { token: string; hash: string } {
@@ -164,9 +177,12 @@ export const attempts = query({
   handler: async (ctx, { date, kioskId }): Promise<AttemptsView> => {
     await requireMember(ctx, AS);
     requireDate(date);
-    const rows = kioskId
-      ? await ctx.db.query("recognitionAttempts").withIndex("by_kiosk_date", (q) => q.eq("kioskId", kioskId).eq("factoryDate", date)).collect()
-      : await ctx.db.query("recognitionAttempts").withIndex("by_date", (q) => q.eq("factoryDate", date)).collect();
+    // Bounded: the newest records.maxDayRows attempts of the day (a busy door records every face it sees).
+    const read = kioskId
+      ? await ctx.db.query("recognitionAttempts").withIndex("by_kiosk_date", (q) => q.eq("kioskId", kioskId).eq("factoryDate", date)).order("desc").take(C.records.maxDayRows + 1)
+      : await ctx.db.query("recognitionAttempts").withIndex("by_date", (q) => q.eq("factoryDate", date)).order("desc").take(C.records.maxDayRows + 1);
+    const truncated = read.length > C.records.maxDayRows;
+    const rows = read.slice(0, C.records.maxDayRows);
     const names = new Map<string, string | null>();
     const nameOf = async (id: Id<"kiosks"> | Id<"workers"> | null) => {
       if (!id) return null;
@@ -174,7 +190,7 @@ export const attempts = query({
       return names.get(id)!;
     };
     const attempts: AttemptRow[] = [];
-    for (const r of [...rows].reverse()) {
+    for (const r of rows) {
       attempts.push({
         attemptId: r._id, kioskId: r.kioskId, kioskName: (await nameOf(r.kioskId)) ?? "", occurredAt: r.occurredAt, decision: r.decision,
         candidateWorkerId: r.candidateWorkerId, candidateName: await nameOf(r.candidateWorkerId), bestScore: r.bestScore, secondScore: r.secondScore,
@@ -191,7 +207,7 @@ export const attempts = query({
       }
       if (r.decision === "accepted" && r.margin !== null && r.margin <= C.recognition.lowMarginReview) lowMarginAccepted++;
     }
-    return { date, attempts, stats: { total: rows.length, byDecision, scoreBuckets, lowMarginAccepted } };
+    return { date, attempts, stats: { total: rows.length, byDecision, scoreBuckets, lowMarginAccepted }, truncated };
   },
 });
 

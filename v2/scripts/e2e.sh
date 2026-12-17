@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end check (CONTRACT 11). Owner: builder A; everyone keeps it green.
 #
-#   npm run e2e                      # full: fwg-face enroll -> seed -> fwg-kiosk (image camera) -> Today shows "in"
+#   npm run e2e                      # full: fwg-face enroll -> seed -> fwg-kiosk (image camera) -> Today shows "in";
+#                                    #   then a manual punch whose sealed supervisor PIN the server checks
 #   npm run e2e -- --backend-only    # no face/kiosk code: a curl "kiosk" posts the punch instead
 #   npm run e2e -- --keep            # leave the local backend running for step 6 (manual dashboard check)
 #
@@ -62,6 +63,11 @@ for _ in $(seq 1 120); do
 done
 grep -q "Convex functions ready" "$WORK/convex.log" || { cat "$WORK/convex.log"; echo "e2e: backend not ready after 120 s" >&2; exit 1; }
 npx convex env set FWG_DEV_TOOLS 1 >/dev/null
+if [[ -z "$(npx convex env get KIOSK_PIN_SEALING_KEY 2>/dev/null)" ]]; then
+  # Private key for manual-punch PINs (docs/CUTOVER.md "PIN sealing key"); kiosks get the public half.
+  echo "creating the manual-punch PIN sealing key for this local backend"
+  npx convex env set KIOSK_PIN_SEALING_KEY -- "$(npm run --silent pin-sealing-key)" >/dev/null
+fi
 if [[ -z "$(npx convex env get JWKS 2>/dev/null)" ]]; then
   echo "creating Convex Auth signing keys for this local backend"
   # Convex Auth signing keys for password sign-in on this local backend (what `npx @convex-dev/auth` sets up).
@@ -95,7 +101,12 @@ fi
 step "3. seed worker, kiosk and credential"
 npx convex run devtools:seedE2E "{\"workerName\":\"E2E Worker\",\"embedding\":$TEMPLATE}" >"$WORK/seed.json"
 WORKER_ID="$(json 'r=>r.workerId' <"$WORK/seed.json")"
+KIOSK_ID="$(json 'r=>r.kioskId' <"$WORK/seed.json")"
 TOKEN="$(json 'r=>r.token' <"$WORK/seed.json")"
+post() {
+  curl -sS -X POST "$SITE/kiosk/v1/$1" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+    -H "X-Kiosk-Clock-Ms: $(node -e 'console.log(Date.now())')" --data-binary "$2"
+}
 echo "worker $WORKER_ID"
 
 # live subscription started before the kiosk runs (step 5 checks it printed the update)
@@ -122,10 +133,6 @@ EOF
   (cd kiosk && exec uv run --frozen fwg-kiosk --config "$WORK/kiosk.toml") >"$WORK/kiosk.log" 2>&1 &
   PIDS+=($!)
 else
-  post() {
-    curl -sS -X POST "$SITE/kiosk/v1/$1" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-      -H "X-Kiosk-Clock-Ms: $(node -e 'console.log(Date.now())')" --data-binary "$2"
-  }
   post heartbeat '{"ntpSynced":true,"health":{"cameraOk":true,"modelOk":true,"livenessAvailable":false,"rosterSize":1,"queuedPunches":0,"queuedAttempts":0,"quarantinedPunches":0,"lastScanAt":null,"degraded":[],"softwareVersion":"e2e","modelVersion":"e2e"}}' >/dev/null
   post roster '{"cursor":null}' | json 'r=>`roster: ${r.workers.length} worker(s), template ${r.workers[0].template ? "present" : "missing"}`'
   MODEL="$(node -e "console.log(require('./spec/constants.json').face.modelVersion)")"
@@ -157,5 +164,24 @@ const hits=[...s.matchAll(new RegExp(process.argv[2],'g'))].map(m=>s.slice(Math.
 if(!hits.some(w=>/\"presence\": \"in\"/.test(w))){console.error('watch did not print the update:\n'+s.slice(-2000));process.exit(1)}
 console.log('watch: live subscription printed the update');" "$WORK/watch.log" "$WORKER_ID"
 
-step "6. manual: npm run dev, sign in as admin@example.com / Change-me-1; Today shows the worker as in."
+# ---------------------------------------------------------------- 6. manual punch (sealed PIN)
+step "6. manual punch: the server opens the sealed supervisor PIN and checks it"
+SUP_ID="$(npx convex run devtools:seedE2ESupervisor '{"pin":"482913"}' | json 'r=>r.memberId')"
+SUPS="$(post supervisors '{}')"
+json 'r=>r.sealingKey ? `sealing key ${r.sealingKey.keyId.slice(0,12)}…, ${r.supervisors.length} supervisor verifier(s), no hashes: ${!JSON.stringify(r).includes("hash")}` : "NO SEALING KEY"' <<<"$SUPS"
+manual() { # TYPE PIN -> the row's status or rejection code
+  local key at row seal
+  key="$(node -e 'console.log(crypto.randomUUID())')"
+  at="$(node -e 'console.log(Date.now()-1000)')"
+  row="{\"kioskId\":\"$KIOSK_ID\",\"key\":\"$key\",\"workerId\":\"$WORKER_ID\",\"type\":\"$1\",\"occurredAt\":$at,\"supervisorId\":\"$SUP_ID\",\"clockSynced\":true}"
+  seal="$(json 'r=>JSON.stringify(r.sealingKey)' <<<"$SUPS" | npm run --silent pin-sealing-key -- seal "$2" "$row")"
+  post punches "{\"punches\":[{\"key\":\"$key\",\"workerId\":\"$WORKER_ID\",\"type\":\"$1\",\"occurredAt\":$at,\"source\":\"manual\",\"score\":null,\"margin\":null,\"liveness\":\"not_checked\",\"clockSynced\":true,\"modelVersion\":null,\"supervisorId\":\"$SUP_ID\",\"pinSeal\":$seal}]}" \
+    | json 'r=>r.results ? (r.results[0].code ?? r.results[0].status) : JSON.stringify(r)'
+}
+WRONG="$(manual out 000000)"
+RIGHT="$(manual out 482913)"
+echo "wrong PIN: $WRONG; right PIN: $RIGHT"
+[[ "$WRONG" == PIN_INVALID && "$RIGHT" == created ]] || { echo "e2e: manual punch PIN check failed" >&2; tail -40 "$WORK/convex.log" >&2; exit 1; }
+
+step "7. manual: npm run dev, sign in as admin@example.com / Change-me-1; Today shows the worker (clocked out by the manual punch)."
 echo "e2e: PASS ($MODE)"

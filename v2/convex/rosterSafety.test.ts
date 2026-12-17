@@ -4,13 +4,13 @@ import { C } from "../domain/constants";
 import { factoryDateOf } from "../domain/time";
 import { api, internal } from "./_generated/api";
 import { bumpRoster, rosterCounter } from "./lib";
-import { addKiosk, addMember, addWorker, expectCode, kioskFetch, punchRow, setup } from "./test.helpers";
+import { addKiosk, addMember, addWorker, expectCode, kioskFetch, manualRow, setPin, setup, useSealingKey } from "./test.helpers";
 
 const health = {
   cameraOk: true, modelOk: true, livenessAvailable: false, rosterSize: 1, queuedPunches: 1, queuedAttempts: 0,
   quarantinedPunches: 0, lastScanAt: null, degraded: [], softwareVersion: "synthetic", modelVersion: C.face.modelVersion,
 };
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); useSealingKey(false); });
 
 async function device() {
   const t = setup({ transactionLimits: true });
@@ -84,7 +84,10 @@ test("blocked roster still accepts a delayed manual punch exactly once", async (
   const d = await device();
   await d.t.run(ctx => ctx.db.patch(d.kioskId, { rosterAppliedSequence: 2 }));
   expect((await d.post("/roster", { cursor: null })).status).toBe(409);
-  const row = punchRow(d.workerId, "in", Date.now(), { source: "manual", supervisorId: d.admin.memberId, modelVersion: null, score: null });
+  // Manual punches carry the supervisor's PIN sealed to the server (R-PUNCH-04).
+  useSealingKey();
+  await setPin(d.admin);
+  const row = await manualRow(d.kioskId, d.workerId, "in", Date.now(), d.admin.memberId);
   for (const status of ["created", "duplicate"]) {
     expect((await d.post("/punches", { punches: [row] })).body.results[0].status).toBe(status);
   }

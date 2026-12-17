@@ -18,9 +18,9 @@ Requests execute serially, one worker per transaction. Every actual change bumps
 
 ### Future attendance
 
-The shared worker helper recomputes today immediately. If any later shift exists, the same transaction queues the existing `engine.recomputeWorkerLater` chain and increments `settings.forwardJobs`. It revisits later dates in 25-row pages using the current worker state, including dates beyond the former 100-row limit. This also affects individual status changes, department changes and active-worker purges. A successful action confirms the worker change. Future totals can still be updating.
+The shared worker helper recomputes today immediately (and, for a status change, yesterday where the engine cron covers it). If any later shift exists, the same transaction starts the existing `engine.recomputeWorkerLater` chain and records it as a `recomputeJobs` row. It revisits later dates in 25-row pages using the current worker state, including dates beyond the former 100-row limit. This also affects individual status changes, department changes, People > Import rows and active-worker purges. A successful action confirms the worker change. Future totals can still be updating.
 
-Closeout completion waits until all counted chains finish. Before relying on future totals or reverting backend code, verify the job count returns to zero, check failed scheduled functions, and reconcile affected dates and exceptions. If a chain fails, retain the closeout block. Investigate its last completed date and coordinate an authorized recovery of the outstanding work. Do not clear the counter to force a closeout or repeat the worker action to repair totals.
+Closeout completion waits while any chain's current step is pending or running. A chain whose step failed or was canceled keeps its row, stops blocking closeout and is shown to admins (a critical Today item and Settings) until an admin chooses **Recompute again**, which restarts it from its stopped step. Before relying on future totals or reverting backend code, verify no chain is running or stopped (`jobs.status`), check failed scheduled functions, and reconcile affected dates and exceptions. Investigate a stopped chain's cause and last completed date before restarting it. Do not delete job rows to clear the notice or repeat the worker action to repair totals.
 
 ### Initial import and retirement
 

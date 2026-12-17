@@ -3,7 +3,7 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import { type FormEvent, useState } from "react";
 import { C, type AttemptDecision, type AttemptsView, type IssuedCredential, type KioskDirection, type KioskRow } from "../../../domain";
 import { api } from "../convex";
-import { DECISION_TEXT, DEGRADED_TEXT, DIRECTION_TEXT, KIOSK_WARNING_TEXT, rosterNotice } from "../lib/labels";
+import { DECISION_TEXT, DEGRADED_TEXT, DIRECTION_TEXT, KIOSK_WARNING_TEXT, rejectedText, rosterNotice } from "../lib/labels";
 import { useNow, useSession, useToday } from "../lib/session";
 import { formatAgo, formatDateTime, formatTime } from "../lib/time";
 import { Boundary, Button, Checkbox, Confirm, CopyButton, cx, Dialog, Empty, Loading, Notice, PageHeader, Pill, Section, Select, TextInput, useRun } from "../ui";
@@ -13,6 +13,7 @@ const R = C.recognition;
 export default function Kiosks() {
   const { isAdmin, canEdit } = useSession();
   const rows = useQuery(api.kiosks.list, {});
+  const sealing = useQuery(api.pinSealing.status, {});
   const [adding, setAdding] = useState(false);
   const active = rows?.filter((k) => k.active) ?? [];
   const retired = rows?.filter((k) => !k.active) ?? [];
@@ -29,6 +30,15 @@ export default function Kiosks() {
           )
         }
       />
+      {sealing && !sealing.configured && (
+        <div className="mb-4">
+          <Notice tone="crit">
+            Manual punches are off at every kiosk: the server's PIN sealing key ({C.pin.sealing.envVar}){" "}
+            {sealing.problem === "missing" ? "isn't set" : sealing.problem === "too_small" ? "is too short" : "isn't a valid key"}. Kiosks refuse
+            manual punches and the server rejects them until an admin sets it (docs/CUTOVER.md).
+          </Notice>
+        </div>
+      )}
       {rows === undefined ? (
         <Loading rows={3} label="Loading kiosks" />
       ) : active.length === 0 ? (
@@ -103,6 +113,12 @@ function KioskCard({ k }: { k: KioskRow }) {
             </ul>
           )}
           {h && h.degraded.length > 0 && <p className="text-[13px] text-crit">{h.degraded.map((d) => DEGRADED_TEXT[d]).join(". ")}.</p>}
+          {(h?.rejectedPunches ?? []).map((g) => (
+            <p key={`${g.code}:${g.source}`} className="text-[13px] text-crit">
+              {rejectedText(g)}
+              {g.lastAt !== null && `, latest ${formatAgo(g.lastAt, now, tz)}`}. Kept on the kiosk; add a correction if the punch was real.
+            </p>
+          ))}
           {k.purgePending && <p className="mt-1 text-[13px] text-warn">Face data removal is awaiting confirmation.</p>}
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1">
@@ -405,6 +421,7 @@ function RecognitionBody({ view }: { view: AttemptsView }) {
           </p>
         )}
         <ScoreHistogram buckets={s.scoreBuckets} threshold={view.attempts[0]?.threshold ?? R.matchThreshold} />
+        {view.truncated && <p className="mt-3 text-[13px] text-muted">Busy day: these counts cover the latest {s.total} scans only.</p>}
       </div>
       <div>
         <h3 className="mb-2 text-sm font-semibold">Not matched, latest first</h3>

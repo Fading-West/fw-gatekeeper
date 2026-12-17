@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { CloseoutView, ExceptionDetail, HoursRow, PunchRow } from "../../../domain";
+import type { CloseoutView, ExceptionDetail, HoursPage, HoursRow, PunchRow } from "../../../domain";
 import { FIXTURES, TODAY } from "./fixtures";
 
 it("the warning, original scans, exception and hours agree on the repeated clock-in", () => {
@@ -7,7 +7,13 @@ it("the warning, original scans, exception and hours agree on the repeated clock
   const { punches, exception } = FIXTURES["exceptions:get"]({ exceptionId: "x3" }) as ExceptionDetail;
   const { workerId } = exception;
   const scans = FIXTURES["records:punches"]({ date, workerId }) as PunchRow[];
-  const hours = FIXTURES["records:hours"]({ from: date, to: date }) as HoursRow[];
+  // records:hours is paged (HoursPage); follow the cursor like the dashboard does.
+  const hours: HoursRow[] = [];
+  for (let cursor: string | null = null, n = 0; n === 0 || cursor !== null; n++) {
+    const page = FIXTURES["records:hours"]({ from: date, to: date, cursor }) as HoursPage;
+    hours.push(...page.rows);
+    cursor = page.cursor;
+  }
   const [first, second] = punches.filter(p => p.factoryDate === date);
   expect(scans).toHaveLength(2);
   expect(scans[0]).toMatchObject(second);

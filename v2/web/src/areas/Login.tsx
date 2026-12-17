@@ -1,4 +1,4 @@
-// /login: sign in, and the forced password change after an invite or reset.
+// /login: sign in, and the forced password change after an admin adds an account or resets a password.
 import { useAuthActions } from "@convex-dev/auth/react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import type { MeView } from "../../../domain";

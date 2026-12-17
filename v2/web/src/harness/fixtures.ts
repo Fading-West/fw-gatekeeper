@@ -10,6 +10,7 @@ import {
   type ExceptionDetail,
   type ExceptionView,
   type FactoryDate,
+  type HoursPage,
   type HoursRow,
   type Id,
   type KioskRow,
@@ -148,7 +149,10 @@ const KIOSKS: KioskRow[] = [
   {
     kioskId: id("k3"), name: "Side Door", location: "Loading dock", direction: "out", active: true, status: "offline", warnings: ["offline", "device_fault"],
     lastSeenAt: NOW - 3 * 3_600_000, credential: "active", credentialIssuedAt: at("2026-11-04", "09:00"),
-    health: health({ cameraOk: false, degraded: ["camera_error"], lastScanAt: NOW - 5 * 3_600_000, quarantinedPunches: 1 }),
+    health: health({
+      cameraOk: false, degraded: ["camera_error", "upload_quarantine"], lastScanAt: NOW - 5 * 3_600_000, quarantinedPunches: 4,
+      rejectedPunches: [{ code: "PIN_INVALID", source: "manual", count: 3, lastAt: NOW - 3 * 3_600_000 }, { code: "IMPLAUSIBLE_TIME", source: "face", count: 1, lastAt: NOW - 30 * 3_600_000 }],
+    }),
     clock: { offsetMs: 900, ntpSynced: true, observedAt: NOW - 3 * 3_600_000 }, rosterAppliedSequence: 4519, purgePending: true,
     settings: { livenessRequired: false, matchThreshold: null, minMargin: null },
   },
@@ -309,6 +313,16 @@ function punchRows(date: FactoryDate): PunchRow[] {
   }
   return rows.sort((a, b) => b.occurredAt - a.occurredAt);
 }
+/** ?recompute=stopped: a schedule-change recompute that failed (R-SYS-01). */
+const RECOMPUTE_STOPPED = harnessParam("recompute") === "stopped";
+
+/** Two pages, like a large export: the dashboard follows the cursor and joins them. */
+function hoursPage(from: FactoryDate, to: FactoryDate, cursor: string | null): HoursPage {
+  const all = hours(from, to);
+  const half = Math.ceil(all.length / 2);
+  return cursor === null ? { rows: all.slice(0, half), cursor: half < all.length ? "page-2" : null } : { rows: all.slice(half), cursor: null };
+}
+
 function hours(from: FactoryDate, to: FactoryDate): HoursRow[] {
   const out: HoursRow[] = [];
   for (let d = from; d <= to; d = addDays(d, 1)) {
@@ -323,6 +337,8 @@ function hours(from: FactoryDate, to: FactoryDate): HoursRow[] {
           firstInAt: w.firstInAt, lastOutAt, hoursMs: lastOutAt === null ? null : lastOutAt - w.firstInAt,
           withheld: w.workerId === repeated.worker.workerId ? ["repeated_in"] : lastOutAt === null ? ["unclosed_in"] : [],
           overnightFrom: null,
+          // Still running at 09:42 (R-HOURS-05); the repeated clock-in needs review.
+          inProgress: w.workerId !== repeated.worker.workerId && lastOutAt === null,
         });
       }
       continue;
@@ -335,6 +351,7 @@ function hours(from: FactoryDate, to: FactoryDate): HoursRow[] {
         factoryDate: d, workerId: w.workerId, employeeId: w.employeeId, name: w.name, department: w.department,
         firstInAt, lastOutAt, hoursMs: lastOutAt === null ? null : lastOutAt - firstInAt,
         withheld: missing ? ["unclosed_in"] : [], overnightFrom: null,
+        inProgress: false, // past days are closed; yesterday's open one needs review
       });
     });
   }
@@ -362,13 +379,14 @@ const role = (harnessParam("as") ?? "admin") as "admin" | "supervisor" | "viewer
 
 const queries: Fx = {
   members: {
-    me: () => ({ memberId: id("m1"), email: "dana@example.com", name: "Dana Lee", role, mustChangePassword: harnessParam("mustchange") === "1", hasKioskPin: true }),
+    me: () => ({ memberId: id("m1"), email: "dana@example.com", name: "Dana Lee", role, mustChangePassword: harnessParam("mustchange") === "1", hasKioskPin: true,
+      kioskPinMustBeReset: harnessParam("pinreset") === "1" }),
     list: () => [
-      { memberId: id("m1"), email: "dana@example.com", name: "Dana Lee", role: "admin", active: true, hasKioskPin: true, createdAt: at("2026-10-01", "09:00") },
-      { memberId: id("m2"), email: "chris@example.com", name: "Chris Moreno", role: "supervisor", active: true, hasKioskPin: true, createdAt: at("2026-10-03", "09:00") },
-      { memberId: id("m3"), email: "pat@example.com", name: "Pat Singh", role: "supervisor", active: true, hasKioskPin: false, createdAt: at("2026-10-20", "09:00") },
-      { memberId: id("m4"), email: "payroll@example.com", name: "Payroll Office", role: "viewer", active: true, hasKioskPin: false, createdAt: at("2026-11-01", "09:00") },
-      { memberId: id("m5"), email: "lee@example.com", name: "Lee Grant", role: "supervisor", active: false, hasKioskPin: false, createdAt: at("2026-10-05", "09:00") },
+      { memberId: id("m1"), email: "dana@example.com", name: "Dana Lee", role: "admin", active: true, hasKioskPin: true, kioskPinMustBeReset: false, createdAt: at("2026-10-01", "09:00") },
+      { memberId: id("m2"), email: "chris@example.com", name: "Chris Moreno", role: "supervisor", active: true, hasKioskPin: true, kioskPinMustBeReset: true, createdAt: at("2026-10-03", "09:00") },
+      { memberId: id("m3"), email: "pat@example.com", name: "Pat Singh", role: "supervisor", active: true, hasKioskPin: false, kioskPinMustBeReset: false, createdAt: at("2026-10-20", "09:00") },
+      { memberId: id("m4"), email: "payroll@example.com", name: "Payroll Office", role: "viewer", active: true, hasKioskPin: false, kioskPinMustBeReset: false, createdAt: at("2026-11-01", "09:00") },
+      { memberId: id("m5"), email: "lee@example.com", name: "Lee Grant", role: "supervisor", active: false, hasKioskPin: false, kioskPinMustBeReset: false, createdAt: at("2026-10-05", "09:00") },
     ],
   },
   settings: { get: () => ({ factoryName: "Main plant", timezone: TZ, timezoneEditable: false, modelVersion: C.face.modelVersion }) },
@@ -385,6 +403,9 @@ const queries: Fx = {
         { department: "Finish", scheduleName: "Finish late", scheduledStart: "10:00", scheduledEnd: "18:30", expected: 2, present: 0, late: 0, missing: 0, notYetDue: 2, status: "not_yet_due" },
       ],
       attention: [
+        ...(RECOMPUTE_STOPPED
+          ? [{ kind: "system" as const, severity: "critical" as const, label: "Attendance stopped updating after a schedule change", href: "/settings", count: 1 }]
+          : []),
         { kind: "exception", severity: "critical", label: "Marcus Bell hasn't clocked in. Shift started 7:00 AM.", href: "/review?exception=x1", count: 1 },
         { kind: "exception", severity: "critical", label: "Priya Nair clocked in 34 min late", href: "/review?exception=x2", count: 1 },
         { kind: "kiosk", severity: "critical", label: "Side Door is offline and its camera isn't working", href: "/kiosks", count: 1 },
@@ -392,7 +413,9 @@ const queries: Fx = {
         { kind: "exception", severity: "warning", label: "More items to review today", href: "/review", count: 4 },
         { kind: "enrollment", severity: "info", label: "Workers who need a face enrolled", href: "/people?show=needs_face", count: 2 },
       ],
-      kiosks: KIOSKS.filter((k) => k.active).map(({ kioskId, name, status, warnings, lastSeenAt }) => ({ kioskId, name, status, warnings, lastSeenAt })),
+      kiosks: KIOSKS.filter((k) => k.active).map(({ kioskId, name, status, warnings, lastSeenAt, health: h }) => ({
+        kioskId, name, status, warnings, lastSeenAt, rejectedPunches: h?.rejectedPunches ?? [],
+      })),
     }),
   },
   exceptions: {
@@ -451,10 +474,11 @@ const queries: Fx = {
     ],
   },
   schedules: { list: () => SCHEDULES },
+  pinSealing: { status: () => (harnessParam("nosealing") === "1" ? { configured: false, problem: "missing" } : { configured: true, problem: null }) },
   kiosks: {
     list: () => KIOSKS,
     attempts: ({ date }) => ({
-      date, attempts: ATTEMPTS,
+      date, attempts: ATTEMPTS, truncated: false,
       stats: {
         total: 63, lowMarginAccepted: 1,
         byDecision: { accepted: 54, near_miss: 3, rejected_unknown: 4, rejected_ambiguous: 1, rejected_liveness: 0, rejected_quality: 1 },
@@ -474,10 +498,16 @@ const queries: Fx = {
       }] : [];
       return { status: "ready" as const, revision: "fixture-" + date, offset: 0, total: rows.length, size: 20, rows };
     },
-    punches: ({ date, workerId }) => punchRows(date).filter((p) => !workerId || p.workerId === workerId), hours: ({ from, to }) => hours(from, to) },
+    punches: ({ date, workerId }) => punchRows(date).filter((p) => !workerId || p.workerId === workerId),
+    hours: ({ from, to, cursor }) => hoursPage(from, to, cursor ?? null),
+  },
+  jobs: {
+    status: () => (RECOMPUTE_STOPPED ? { running: 0, stopped: 2, stoppedSince: NOW - 25 * 60_000 } : { running: 0, stopped: 0, stoppedSince: null }),
+  },
 };
 
 const mutations: Fx = {
+  members: { create: () => ({ memberId: id("m9") }) },
   kiosks: { issueCredential: ({ kioskId }) => ({ kioskId, token: `${C.kioskProtocol.credentialPrefix}q7Vd2mXkP0aZ3nL8sR5tW1yB4cE6gH9jK2mN5pQ8rS0`, issuedAt: NOW }) },
   workers: {
     create: () => ({ workerId: id("w9") }),
@@ -487,12 +517,17 @@ const mutations: Fx = {
       if (!WORKERS[i].active) return "inactive";
       return expectedRosterSequence === i + 1 ? "deactivated" : "changed";
     },
+    // New rows get fresh ids (no face yet); one row shows how a refused row is reported.
+    importRoster: ({ rows }) => rows.map((r) => r.employeeId === "1019"
+      ? { key: r.key, status: "failed" as const, workerId: null, reactivated: false, code: "EMPLOYEE_ID_TAKEN" as const, message: "Another worker already has this employee ID." }
+      : { key: r.key, status: r.match ? ("updated" as const) : ("created" as const), workerId: r.match ?? id<"workers">(`new-${r.key}`), reactivated: r.reactivate, code: null, message: null }),
     saveTemplate: ({ workerId }) => ({ workerId, templateUpdatedAt: NOW, keptIndexes: [0, 1, 2] }),
     purgeBiometrics: () => ({ purgedAt: NOW }),
   },
   kioskEnrollments: { approve: () => ({ workerId: id("w9") }) },
   corrections: { create: () => ({ correctionId: id("c9") }) },
   closeouts: { save: () => ({ revision: 3, status: "completed" }) },
+  jobs: { retry: () => ({ restarted: 2 }) },
 };
 
 type AnyHandler = (args: never) => unknown;

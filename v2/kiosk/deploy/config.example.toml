@@ -5,7 +5,8 @@ server_url = ""
 # The kiosk only loads locally provisioned files that match the release pins.
 face_authorized = false
 credential_file = "/etc/fwg-kiosk/credential"  # 0600, the gkd2_ token only
-data_dir = "/var/lib/fwg-kiosk"
+data_dir = "/var/lib/fwg-kiosk"                # kiosk.db: roster templates, PIN verifiers (never PINs or hashes),
+                                               # the outbox (manual punches hold only a sealed PIN); secure_delete on
 model_dir = "/var/lib/fwg-kiosk/models"
 camera = "v4l2:0"                              # or "file:/path/clip.mp4" | "image:/path/face.png"
 camera_size = [640, 480]

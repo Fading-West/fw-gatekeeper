@@ -23,6 +23,7 @@ import type {
   PunchRef,
   PunchSource,
   PunchType,
+  RejectedPunchGroup,
   Role,
   ScheduleAssignmentKind,
   Severity,
@@ -70,6 +71,8 @@ export interface MeView {
   role: Role;
   mustChangePassword: boolean;
   hasKioskPin: boolean;
+  /** Set before kiosks got a lossy verifier: kiosks ignore it until it is set again. */
+  kioskPinMustBeReset: boolean;
 }
 
 export interface MemberRow {
@@ -79,6 +82,8 @@ export interface MemberRow {
   role: Role;
   active: boolean;
   hasKioskPin: boolean;
+  /** Set before kiosks got a lossy verifier: kiosks ignore it until it is set again. */
+  kioskPinMustBeReset: boolean;
   createdAt: EpochMs;
 }
 
@@ -125,7 +130,7 @@ export interface DepartmentRow {
 }
 
 export interface AttentionItem {
-  kind: "exception" | "kiosk" | "closeout" | "purge" | "enrollment";
+  kind: "exception" | "kiosk" | "closeout" | "purge" | "enrollment" | "system";
   severity: Severity;
   /** Plain-language one-liner composed by the backend. */
   label: string;
@@ -165,6 +170,8 @@ export interface KioskSummary {
   status: KioskStatus;
   warnings: KioskWarning[];
   lastSeenAt: EpochMs | null;
+  /** Refused punches the kiosk still holds (not a KioskWarning: it never blocks a closeout). */
+  rejectedPunches: RejectedPunchGroup[];
 }
 
 // ---------------------------------------------------------------- review: exceptions
@@ -339,6 +346,31 @@ export interface SaveTemplateResult {
   keptIndexes: number[];
 }
 
+/** workers.importRoster: one sheet row as previewed (domain/roster.ts planImport). */
+export interface RosterImportRow {
+  /** Caller's row key, echoed in the result (the sheet row number). */
+  key: number;
+  name: string;
+  /** null: none for a new worker, keep the current one for a matched worker. */
+  employeeId: string | null;
+  /** null: "" for a new worker, keep the current one for a matched worker. */
+  department: string | null;
+  /** The worker the preview matched, or null for a new worker. A different server-side match skips the row. */
+  match: Id<"workers"> | null;
+  /** The preview showed an inactive match and the user opted in to reactivate it (admin only). */
+  reactivate: boolean;
+}
+
+export interface RosterImportResult {
+  key: number;
+  /** skipped: the row no longer matches the preview, or is a problem; failed: the same check `create`/`update` refuse. */
+  status: "created" | "updated" | "unchanged" | "skipped" | "failed";
+  workerId: Id<"workers"> | null;
+  reactivated: boolean;
+  code: ApiErrorCode | null;
+  message: string | null;
+}
+
 /** kioskEnrollments.list: a kiosk enrollment waiting for approval (R-PIN-04). Worker fields are the new worker's, or the current worker's. */
 export interface PendingEnrollmentView {
   pendingId: Id<"pendingEnrollments">;
@@ -387,6 +419,7 @@ export interface KioskRow {
     queuedPunches: number;
     queuedAttempts: number;
     quarantinedPunches: number;
+    rejectedPunches?: RejectedPunchGroup[];
     lastScanAt: EpochMs | null;
     degraded: DegradedReason[];
     softwareVersion: string;
@@ -402,6 +435,13 @@ export interface KioskRow {
     matchThreshold: number | null;
     minMargin: number | null;
   };
+}
+
+/** pinSealing.status: can the server check manual-punch PINs (CONTRACT 6.4)? */
+export interface PinSealingStatus {
+  configured: boolean;
+  /** why not: env var unset, not a private RSA JWK, or a modulus under pin.sealing.minModulusBits */
+  problem: "missing" | "invalid" | "too_small" | null;
 }
 
 export interface IssuedCredential {
@@ -438,8 +478,11 @@ export interface AttemptStats {
 
 export interface AttemptsView {
   date: FactoryDate;
+  /** Newest first, at most `records.maxDayRows`; the stats cover the same rows. */
   attempts: AttemptRow[];
   stats: AttemptStats;
+  /** The day has more attempts than `records.maxDayRows`; only the newest are shown. */
+  truncated: boolean;
 }
 
 // ---------------------------------------------------------------- records
@@ -489,4 +532,23 @@ export interface HoursRow {
   hoursMs: number | null;
   withheld: WithheldReason[];
   overnightFrom: FactoryDate | null;
+  /**
+   * Still clocked in and not overdue yet: the only reason hours are withheld is today's open clock-in, it is under
+   * `shift.maxShiftHours` old, and no "still clocked in" exception was raised (R-EXC-MCO-01, R-HOURS-05).
+   */
+  inProgress: boolean;
+}
+
+/** One page of the hours export; `cursor` null = the last page (CONTRACT 5.5). */
+export interface HoursPage {
+  rows: HoursRow[];
+  cursor: string | null;
+}
+
+/** Tracked recompute chains (R-SYS-01): `stopped` ones failed or were canceled and no longer block closeout. */
+export interface RecomputeStatusView {
+  running: number;
+  stopped: number;
+  /** When the oldest stopped chain last made progress. */
+  stoppedSince: EpochMs | null;
 }
