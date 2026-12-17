@@ -625,7 +625,6 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     expect(r.read("outcome").signedStatus).toBe(false);
     expect((await r.status())!.stop?.reason).toBe("binding");
     r.enable();
-  vi.stubEnv("FWG_BENCH_MONITOR_SHA256", monitor.fingerprint);
     expect(await runLocal(r.run)).toBe("claimed");
     expect(r.calls).toEqual(["preflight", "open", "status"]);
   });

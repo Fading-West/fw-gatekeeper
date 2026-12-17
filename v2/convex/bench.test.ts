@@ -229,12 +229,26 @@ test("invalid identity, path, signature, owner, grant or request cannot cause fi
   expect(await ordinary(r.t)).toEqual(r.before);
 });
 
+test.each(["enroll", "enroll/verified"])("retired %s rejects bench and mixed requests without ordinary writes", async op => {
+  const r = await rig();
+  const path = "/kiosk/v1/" + op;
+  const signed = await r.device.sign(path, "{}");
+  const ordinaryHeaders = { authorization: "Bearer " + r.token, [C.kioskProtocol.clockHeader]: String(start) };
+  for (const headers of [signed, { ...signed, ...ordinaryHeaders }, { ...ordinaryHeaders, "x-bench-key": "" },
+    { ...ordinaryHeaders, "x-bench-signature": "" }]) {
+    const result = await r.t.fetch(path, { method: "POST", headers, body: "{}" });
+    expect(result.status).toBe(409);
+    expect(await result.json()).toMatchObject({ error: { code: "UPDATE_REQUIRED" } });
+  }
+  expect(await ordinary(r.t)).toEqual(r.before);
+});
+
 test("bench and ordinary authentication cannot cross routes, ordinary receipt remains usable", async () => {
   const r = await rig();
   const post = kioskFetch(r.t, r.token);
   const grant = await r.record();
   expect((await post("/bench/open", r.makeBody(r.payloads[0]))).status).toBe(403);
-  for (const op of ["heartbeat", "roster", "roster/ack", "supervisors", "attempts", "punches", "enroll"]) {
+  for (const op of ["heartbeat", "roster", "roster/ack", "supervisors", "attempts", "punches", "enroll/revision"]) {
     const path = "/kiosk/v1/" + op;
     const headers = await r.device.sign(path, "{}");
     expect((await r.t.fetch(path, { method: "POST", headers, body: "{}" })).status).toBe(401);
@@ -524,7 +538,7 @@ test("all tickets include the private salt and persist the exact attempt indepen
 
 test.each(["x-bench-key", "x-bench-signature", "x-bench-monitor"])("single %s prevents ordinary authentication effects", async h => {
   const r = await rig();
-  for (const op of ["heartbeat", "roster", "roster/ack", "supervisors", "punches", "attempts", "enroll"]) {
+  for (const op of ["heartbeat", "roster", "roster/ack", "supervisors", "punches", "attempts", "enroll/revision"]) {
     const headers = { [h]: "", authorization: "Bearer " + r.token, [C.kioskProtocol.clockHeader]: String(start) };
     expect((await r.t.fetch("/kiosk/v1/" + op, { method: "POST", headers, body: "{}" })).status).toBe(401);
   }

@@ -557,7 +557,7 @@ function classify(path: string, owner: string, state: Json, healthy: boolean, is
     const proof = object(read(path, op + ".proof"));
     time(proof.at);
     requireSafe(hex(proof.digest) && observedAt < leaseUntil && proof.at <= observedAt &&
-      observedAt - proof.at < 2000 && proof.at >= (observations.at(-1)?.at ?? 0) &&
+      observedAt - proof.at < 2000 && proof.at >= (observations[observations.length - 1]?.at ?? 0) &&
       !observations.some(p => p.digest === proof.digest));
     observations.push({ at: proof.at, digest: proof.digest });
     leaseUntil = Math.min(Number(deadline), proof.at + 12000);

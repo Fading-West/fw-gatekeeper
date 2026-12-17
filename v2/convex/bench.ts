@@ -119,7 +119,7 @@ const request = { gateClosed: v.boolean(), origin: v.string(), device: v.string(
   proof: v.union(v.null(), proof) };
 
 function currentEvidence(g: Grant, p: Infer<typeof proof> | null, now: number) {
-  const last = g.observations.at(-1);
+  const last = g.observations[g.observations.length - 1];
   if (!p || p.monitor !== g.monitor || g.monitor !== process.env.FWG_BENCH_MONITOR_SHA256 ||
       p.monitor === g.device || !Number.isSafeInteger(p.at) || p.at > now || now - p.at >= 2000 ||
       g.observations.length !== (g.owner === null ? 0 : g.commits.length + 1) ||
@@ -129,7 +129,7 @@ function currentEvidence(g: Grant, p: Infer<typeof proof> | null, now: number) {
 
 // Bound silent abandonment separately from freshness of each new proof.
 function leaseUntil(g: Grant) {
-  const last = g.observations.at(-1);
+  const last = g.observations[g.observations.length - 1];
   return last ? Math.min(last.at + 12000, g.deadline ?? g.expiresAt) : g.expiresAt;
 }
 
