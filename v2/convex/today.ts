@@ -7,6 +7,8 @@ import { departmentCoverage, todayRank } from "../domain/today";
 import type { ExceptionType, Severity } from "../domain/types";
 import type { Doc, Id } from "./_generated/dataModel";
 import { query, type QueryCtx } from "./_generated/server";
+import { evaluatedAt } from "./engine";
+import { recomputeStatus } from "./jobs";
 import { ALL, getSettings, requireDate, requireMember, rosterCounter } from "./lib";
 
 const EXCEPTION_TEXT: Record<ExceptionType, string> = {
@@ -61,7 +63,8 @@ export async function buildToday(ctx: QueryCtx, date: string): Promise<TodayView
   }
   list.sort((a, b) => todayRank(a.arrival, a.presence) - todayRank(b.arrival, b.presence) || a.name.localeCompare(b.name));
 
-  const computedAt = rows.reduce((m, s) => Math.max(m, s.computedAt), 0);
+  // The cron leaves unchanged rows as they are; its last full pass over the date counts as their evaluation too.
+  const computedAt = rows.length ? Math.max(rows.reduce((m, s) => Math.max(m, s.computedAt), 0), await evaluatedAt(ctx, date)) : 0;
   const departments = departmentCoverage(
     list.filter((r) => r.scheduleId && r.scheduledStart && r.scheduledEnd).map((r) => ({
       department: r.department, scheduleId: r.scheduleId!, scheduleName: r.scheduleName!, start: r.scheduledStart!, end: r.scheduledEnd!,
@@ -87,6 +90,10 @@ export async function buildToday(ctx: QueryCtx, date: string): Promise<TodayView
       : k.warnings.includes("device_fault") ? "cannot scan faces" : k.warnings.includes("stale") ? "has not checked in recently"
       : k.warnings.includes("clock_skew") ? "has the wrong time" : "has punches waiting to upload";
     attention.push({ kind: "kiosk", severity: critical ? "critical" : "warning", label: `${k.name} ${what}`, href: "/kiosks", count: 1 });
+  }
+  const recompute = await recomputeStatus(ctx);
+  if (recompute.stopped) {
+    attention.push({ kind: "system", severity: "critical", label: "Attendance stopped updating after a schedule change", href: "/settings", count: 1 });
   }
   const { lastPurgeSequence } = await rosterCounter(ctx);
   const purgePending = lastPurgeSequence === null ? 0 : kiosks.filter((k) => (k.rosterAppliedSequence ?? -1) < lastPurgeSequence).length;

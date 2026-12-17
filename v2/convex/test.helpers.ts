@@ -13,7 +13,7 @@ import schema from "./schema";
 
 export const modules = import.meta.glob("./**/*.*s");
 /** `transactionLimits` enforces Convex's per-transaction limits (off by default), e.g. `{ databaseQueries: 2048 }`. */
-export const setup = (opts: { transactionLimits?: boolean | { databaseQueries?: number } } = {}) => convexTest({ schema, modules, ...opts });
+export const setup = (opts: { transactionLimits?: boolean | { databaseQueries?: number; documentsRead?: number } } = {}) => convexTest({ schema, modules, ...opts });
 export type T = ReturnType<typeof setup>;
 export type Role = "admin" | "supervisor" | "viewer";
 

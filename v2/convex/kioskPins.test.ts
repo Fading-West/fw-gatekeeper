@@ -243,6 +243,19 @@ describe("kiosk supervisor data (CONTRACT 6.3, 6.7)", () => {
     expect((await w.post("/heartbeat", { ntpSynced: true, health: { ...HEALTH, rejectedPunches: [{ code: "X", source: "other", count: 1, lastAt: null }] } })).status).toBe(400);
     expect((await w.post("/heartbeat", { ntpSynced: true, health: HEALTH })).status).toBe(200); // older kiosks omit it
   });
+
+  test("a change in refused-punch reasons reaches the stored kiosk at once, inside the contact-write interval (R-KIOSK-04/05)", async () => {
+    const t = setup();
+    const w = await world(t);
+    const row = () => t.run((ctx) => ctx.db.get(w.kioskId as never)) as Promise<{ health: { rejectedPunches?: unknown } | null }>;
+    expect((await w.post("/heartbeat", { ntpSynced: true, health: HEALTH })).status).toBe(200);
+    const one = [{ code: "PIN_INVALID", source: "manual", count: 1, lastAt: Date.now() - 1000 }];
+    await w.post("/heartbeat", { ntpSynced: true, health: { ...HEALTH, quarantinedPunches: 1, rejectedPunches: one } });
+    expect((await row()).health?.rejectedPunches).toEqual(one);
+    const two = [{ ...one[0], count: 2, lastAt: Date.now() }];
+    await w.post("/heartbeat", { ntpSynced: true, health: { ...HEALTH, quarantinedPunches: 2, rejectedPunches: two } });
+    expect((await row()).health?.rejectedPunches).toEqual(two);
+  });
 });
 
 // ------------------------------------------------------------------ security review fixes (PR #399)

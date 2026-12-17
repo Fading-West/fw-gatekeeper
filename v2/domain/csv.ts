@@ -17,10 +17,21 @@ export function csvCell(value: string): string {
   return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
-export function hoursNote(row: Pick<HoursRow, "hoursMs" | "withheld" | "overnightFrom">): string {
+/** Shown for a shift that is still running (R-HOURS-05); its hours are not final yet, but nothing is wrong. */
+export const IN_PROGRESS_NOTE = "still clocked in; hours not final";
+
+export function hoursNote(row: Pick<HoursRow, "hoursMs" | "withheld" | "overnightFrom" | "inProgress">): string {
+  if (row.inProgress) return IN_PROGRESS_NOTE;
   if (row.withheld.length) return `needs review: ${row.withheld.map((w) => WITHHELD_TEXT[w]).join("; ")}; hours withheld`;
   return row.overnightFrom ? `overnight shift hours counted on ${row.overnightFrom}` : "";
 }
+
+/** R-HOURS-02/05: withheld hours a person must look at before payroll; a shift still in progress is not one yet. */
+export const needsReview = (row: Pick<HoursRow, "hoursMs" | "inProgress">) => row.hoursMs === null && !row.inProgress;
+
+/** Export order: date, then name, then worker id. */
+export const compareHoursRows = (a: HoursRow, b: HoursRow) =>
+  a.factoryDate.localeCompare(b.factoryDate) || a.name.localeCompare(b.name) || (a.workerId < b.workerId ? -1 : a.workerId > b.workerId ? 1 : 0);
 
 export function hoursCsv(rows: HoursRow[], tz: string): string {
   const header = ["Date", "Employee ID", "Name", "Department", "First in", "Last out", "Hours", "Note"];

@@ -12,7 +12,7 @@ import { embeddingToBase64 } from "../face/web/math";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { reconcileExceptions, recomputeWorker } from "./engine";
-import { refreshKiosk } from "./kiosks";
+import { recordContact } from "./kiosks";
 import { sealingKey } from "./pinSealing";
 import { audit, getSettings, normalizeEmployeeId, requireText, rosterCounter } from "./lib";
 import { assertEmployeeIdFree, buildTemplate, requireActiveForEnroll } from "./workers";
@@ -45,13 +45,15 @@ const isBool = (x: unknown): x is boolean => typeof x === "boolean";
 
 /** Authenticate the credential and record the clock reading (R-CLOCK-01). */
 async function begin(
-  ctx: MutationCtx, a: { tokenHash: string; clockMs: number }, extra?: (now: number, offsetMs: number) => Partial<Doc<"kiosks">>,
+  ctx: MutationCtx, a: { tokenHash: string; clockMs: number },
+  extra?: (now: number, offsetMs: number) => Partial<Pick<Doc<"kiosks">, "clock" | "lastSeenAt" | "health">>,
 ) {
   const k = await ctx.db.query("kiosks").withIndex("by_credential_hash", (q) => q.eq("credentialHash", a.tokenHash)).unique();
   if (!k || !k.active || !k.credentialHash) return null;
   const now = Date.now();
   const offsetMs = a.clockMs - now;
-  const kiosk = await refreshKiosk(ctx, k, now, {
+  // Written only when the dashboard would show something new (R-KIOSK-04): this runs on every kiosk request.
+  const kiosk = await recordContact(ctx, k, now, {
     clock: { offsetMs, ntpSynced: k.clock?.ntpSynced ?? false, observedAt: now }, ...extra?.(now, offsetMs),
   });
   return { kiosk, now, offsetMs };

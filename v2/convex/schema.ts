@@ -144,9 +144,9 @@ export default defineSchema({
     key: v.literal("factory"),
     factoryName: v.string(),
     timezone: v.string(), // IANA, default constants.factory.defaultTimezone
-    // Set while the forward recompute after a schedule edit runs; closeout completion waits for it.
+    // Unused since recompute chains are tracked in `recomputeJobs` (a failed chain left these set forever and every
+    // forward job wrote this hot singleton); kept optional so older rows validate. Never read.
     scheduleRecompute: v.optional(nullable(v.string())),
-    // Per-worker forward recompute chains (engine.recomputeWorkerLater) still running; closeout completion waits for 0.
     forwardJobs: v.optional(v.number()),
   }).index("by_key", ["key"]),
 
@@ -415,7 +415,35 @@ export default defineSchema({
     computedAt: v.number(),
   })
     .index("by_worker_date", ["workerId", "factoryDate"])
-    .index("by_date", ["factoryDate"]),
+    .index("by_date", ["factoryDate"])
+    // Hours export (R-HOURS-04): only rows with a punch, per date, without reading every scheduled row.
+    .index("by_date_punches", ["factoryDate", "punchCount"]),
+
+  /**
+   * A scheduled recompute chain that closeout completion waits for (R-CLOSE-04, R-SYS-01): the forward recompute after
+   * a schedule edit (`batch`) and each worker's later-dates chain (`worker`). `scheduledId` is the chain's current step;
+   * the row is deleted by the chain's last step. A row whose step failed or was canceled stays, does not block
+   * closeout, and is shown to admins until "Recompute again" restarts it from `step`.
+   */
+  recomputeJobs: defineTable({
+    step: v.union(
+      v.object({ kind: v.literal("batch"), dates: v.array(v.string()), cursor: nullable(v.string()), forward: v.boolean() }),
+      v.object({ kind: v.literal("worker"), workerId: v.id("workers"), after: v.string() }),
+    ),
+    scheduledId: nullable(v.id("_scheduled_functions")),
+    startedAt: v.number(),
+    updatedAt: v.number(),
+  }),
+
+  /**
+   * Per factory date: every active worker's row (and every inactive worker's open clock-in row) was evaluated at or
+   * after `evaluatedAt` by the engine cron (R-EXC-02). Rows the cron found unchanged keep their older `computedAt`, so
+   * closeout's freshness check (R-CLOSE-04) and Today use the later of the two.
+   */
+  recomputeMarks: defineTable({
+    factoryDate: v.string(),
+    evaluatedAt: v.number(),
+  }).index("by_date", ["factoryDate"]),
 
   exceptions: defineTable({
     key: v.string(),

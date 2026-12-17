@@ -77,7 +77,7 @@ deactivated or made a viewer afterwards still counts for **30 days**, so an offl
 late is kept; a punch dated while they had no rights never counts, even after they are made a
 supervisor again) and the PIN is theirs. A PIN replaced after the punch still counts for punches made
 before the change, for **30 days**. Otherwise the punch is refused with the reason (wrong PIN, not
-allowed), and that reason shows on the Kiosks page (R-KIOSK-04). A punch the server cannot check yet
+allowed), and that reason shows on the Kiosks page (R-KIOSK-05). A punch the server cannot check yet
 (PIN locked at that kiosk, no sealing key) is not refused: the kiosk keeps it and sends it again later,
 waiting longer each time. A manual punch never carries a liveness result or model version.
 **CHANGED**: before this rule, the server accepted any member named by the kiosk and never checked the
@@ -151,7 +151,16 @@ v1: `src/lib/attendance-hours.ts:96`, `README.md:330-336`.
 **R-HOURS-04 Export.** The hours CSV has one row per worker-day with a punch, for a date range of up
 to **31 days**, and is protected against spreadsheet formula injection. v1: `src/lib/csv.ts`.
 **CHANGED**: v1 exported one day computed in the browser with a second pairing engine; v2 exports the
-stored server result, so the CSV and the Review screen can never disagree.
+stored server result, so the CSV and the Review screen can never disagree. The server sends it in pages
+of at most **500** rows that the dashboard joins, so the export stays complete at any headcount.
+
+**R-HOURS-05 Still clocked in.** A worker-day whose only reason for withheld hours is a clock-in
+without a clock-out yet, while the worker is still in (R-ATT-04: under **16 hours**) and no "still
+clocked in" exception was raised (R-EXC-MCO-01: the scheduled end has not passed), is a shift in
+progress: its row says "still clocked in; hours not final" and is not counted as needing review before
+payroll. Once the scheduled end passes (or, without a schedule, **16 hours** pass) it is "needs review"
+as in R-HOURS-02. Hours stay blank either way. **CHANGED** (v2 review, Dec 2026): the export labelled
+today's open shifts "needs review" while people were still at work. v1 had no live export.
 
 ## 6. Schedules
 
@@ -207,7 +216,9 @@ this is the fix. **CHANGED** (storage).
 **R-EXC-02 When it is recomputed.** A worker's exceptions for a date are recomputed when a punch or
 correction for that worker lands on that date or a neighbouring date, when schedules change
 (R-SCHED-04), and every **5 minutes** for today and yesterday so time-based checks (missing,
-still clocked in) appear on time.
+still clocked in) appear on time. A recompute that changes nothing writes nothing; the 5-minute pass
+records, per date, when it last looked at every row, and that counts as the rows' last check.
+**CHANGED** (v2 review, Dec 2026): every pass used to rewrite every row with a new timestamp.
 
 **R-EXC-03 Cleared automatically.** If new evidence means the problem no longer exists (for example
 the missing clock-in arrived), the exception becomes "cleared". If it comes back with the same
@@ -332,7 +343,9 @@ today or yesterday is refused for a few minutes after a scheduled start or end p
 recompute (R-EXC-02) has caught up, so the stored counts never predate a missing arrival. It is also
 refused while the recompute after a schedule change is still running, including each worker's recompute
 of later dates (one of which can become today across factory midnight), and for a day that has not
-started yet.
+started yet. "Running" means its next step is waiting or in progress: a recompute that failed or was
+canceled no longer holds up completing (R-SYS-01). **CHANGED** (v2 review, Dec 2026): a failed
+recompute used to block every closeout until someone edited the database.
 v1: `convex/shiftCloseouts.ts:612-616`, `:657-699`.
 
 **R-CLOSE-05 Reopen.** Only a completed day can be reopened; this clears the acknowledgement and adds
@@ -359,7 +372,15 @@ v1: `convex/shiftBriefing.ts:145-157`.
 waiting to upload, or has clock skew (R-CLOCK-01). One kiosk counts once.
 v1: `convex/shiftBriefing.ts:159-166`.
 
-**R-KIOSK-04 Refused punches.** A kiosk reports how many punches the server refused, by reason, for as
+**R-KIOSK-04 Quiet contact.** Every kiosk request records the kiosk's clock (R-CLOCK-01), and a
+heartbeat also records last contact and health, but the stored kiosk changes only when something shown
+changes: status or warnings, clock synchronization, a clock difference that moved by **1 second** or
+more, or a health value other than the last scan time and waiting match records. Otherwise last contact
+and the other times are refreshed at most once a **minute**, so "last contact" on the dashboard is
+accurate to within a minute and status (R-KIOSK-01) is unaffected. **CHANGED** (v2 review, Dec 2026):
+every request (several a minute per kiosk) rewrote the kiosk and refreshed every open dashboard.
+
+**R-KIOSK-05 Refused punches.** A kiosk reports how many punches the server refused, by reason, for as
 long as it keeps them (**90 days**). The Kiosks page shows each reason (for example "3 manual punches
 refused: wrong supervisor PIN"), and Today's kiosk card shows those from the last 7 days, so the office
 can add a correction for a real punch. They are not R-KIOSK-03 warnings and never block a closeout.
@@ -384,6 +405,20 @@ on is written to the server log with its full text. Sent and given-up emails are
 v1 marked a kiosk alert as sent only after delivery, so the next check tried again
 (`convex/alerts.ts:546-613`), and sent people alerts with an idempotency key
 (`convex/peopleAlerts.ts:101-110`). **CHANGED**: v2 retries the stored email itself, with backoff.
+
+## 11a. System health and retention
+
+**R-SYS-01 A stopped recompute is shown, not hidden.** If the recompute after a schedule change (or a
+worker's recompute of later dates) fails or is canceled, Today shows "Attendance stopped updating after
+a schedule change" (critical) and Settings explains it; days can still be signed off (R-CLOSE-04). An
+admin's "Recompute again" restarts each stopped recompute where it stopped, and is audited. New in v2
+(v2 review, Dec 2026).
+
+**R-RETAIN-01 Recognition attempts are kept 90 days.** A daily job deletes recognition attempts whose
+factory date is more than **90 days** ago (the same 90 days kiosks keep refused scans), a batch at a
+time. Punches, corrections, exceptions, closeouts and the audit log are never deleted. A recognition
+review exception keeps its own facts after its attempt is gone. New in v2 (v2 review, Dec 2026); the
+bound matches the kiosk's `kioskProtocol.quarantineRetentionDays`.
 
 ## 12. Faces and biometric data
 

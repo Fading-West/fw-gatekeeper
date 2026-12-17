@@ -203,8 +203,8 @@ describe("closeout (R-CLOSE-*)", () => {
       });
     };
     vi.runOnlyPendingTimers();
-    await t.finishInProgressScheduledFunctions(); // the worker page ran (token cleared); the worker's future job has not
-    expect(await t.run(async (ctx) => (await ctx.db.query("settings").first())?.scheduleRecompute ?? null)).toBeNull();
+    await t.finishInProgressScheduledFunctions(); // the worker page ran (its chain finished); the worker's future job has not
+    expect((await t.run((ctx) => ctx.db.query("recomputeJobs").collect())).map((j) => j.step.kind)).toEqual(["worker"]);
     await expectCode(complete(D), "INVALID_ARGUMENT");
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     await expectCode(complete("2026-12-10"), "INVALID_ARGUMENT"); // D+1 has not started
@@ -294,7 +294,7 @@ describe("closeout (R-CLOSE-*)", () => {
     const signed = await w.sup.as.query(api.closeouts.get, { date: D });
     expect(signed.evidence).toMatchObject({ status: "unchanged", signed: { punches: 1, corrections: 0, crossDay: 1 } });
     const hours = await w.sup.as.query(api.records.hours, { from: D, to: "2026-12-10" });
-    expect(hours.map((h) => [h.factoryDate, h.hoursMs, h.overnightFrom])).toEqual([[D, 8 * 3_600_000, null], ["2026-12-10", 0, D]]);
+    expect(hours.rows.map((h) => [h.factoryDate, h.hoursMs, h.overnightFrom])).toEqual([[D, 8 * 3_600_000, null], ["2026-12-10", 0, D]]);
 
     // Corrections land on Dec 10 only; Dec 9's own punches and corrections are untouched.
     await w.sup.as.mutation(api.corrections.create, { workerId, date: "2026-12-10", action: "void", punchId: outId, reason: "scanned the wrong door" });
