@@ -449,6 +449,7 @@ function classify(path: string, owner: string, state: Json, healthy: boolean, is
   // Compare the signed-intent prefix with terminal evidence. A lost preflight
   // can leave a reserved owner with zero steps. A stop never counts as a step.
   const ops = ["preflight", ...sequence];
+  const signedCommits: number[] = [];
   let lastSignedAt: number | null = null;
   let lastMono = -Infinity;
   let lastObserved = issuedAt;
@@ -479,6 +480,7 @@ function classify(path: string, owner: string, state: Json, healthy: boolean, is
     requireSafe(at >= lastObserved && observedAt >= at && observedAt - at <= 5000 &&
       observedAt < Number(deadline) && observedAt <= now);
     lastObserved = observedAt;
+    if (i > 0) signedCommits.push(at);
     lastSignedAt = at;
     if (op === "confirm_cache") confirmation = at;
     if (op === "rejection") {
@@ -499,7 +501,7 @@ function classify(path: string, owner: string, state: Json, healthy: boolean, is
   }
   requireSafe(acks <= accepted && accepted <= intents && intents <= acks + 1);
   equal(state, { grant: fixed.grant, kioskId: fixed.kioskId, owner: reserved ? owner : null,
-    manifestSha: fixed.manifestSha, sequence: 53, commits, receipt, acknowledged: count >= 3,
+    manifestSha: fixed.manifestSha, sequence: 53, commits, signedCommits, receipt, acknowledged: count >= 3,
     ...event, finished, issuedAt, reservedAt, lastSignedAt, stop, expiresAt, deadline, snapshotMatchesNow: true,
     ordinaryUnchanged: true, appliedBefore: 7, appliedNow: 7, purgeBefore: 12, purgeNow: 12, pendingNow: false });
   const pendingAttempt = cacheEvidence(path, count, Math.max(0, acks - 1), event);

@@ -85,6 +85,7 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     const state = (await r.status())!;
     expect(state.stop).toBeNull();
     expect(state.reservedAt).toBe(r.read("preflight.ack").reservedAt);
+    expect(state.signedCommits).toEqual(steps.map(step => r.read(step + ".intent").at));
     expect(state.lastSignedAt).toBe(r.read("finish.intent").at);
     expect(state.commits).toEqual(steps.map(step => r.read(step + ".ack").observedAt));
     expect(r.read("rejection.intent").event).toEqual({
@@ -435,12 +436,12 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
       expect(r.calls).toEqual(step === "open" ? ["preflight", "open", "status"] : ["preflight", "status"]);
     });
 
-  test.each(["bestScore", "occurredAt", "lastSignedAt", "reservedAt", "stop", "commits"])(
+  test.each(["bestScore", "occurredAt", "lastSignedAt", "reservedAt", "stop", "commits", "signedCommits"])(
     "rejects matching but wrong status and operator evidence for %s", async field => {
       const r = await rig();
       const change = (value: unknown) => {
         const state = structuredClone(value) as Record<string, unknown>;
-        if (field === "commits") (state.commits as number[])[4]--;
+        if (field === "commits" || field === "signedCommits") (state[field] as number[])[4]--;
         else if (field === "stop") state.stop = { reason: "health", observedAt: Date.now() };
         else state[field] = Number(state[field]) + (field === "bestScore" ? 1e-10 : 1);
         return state;

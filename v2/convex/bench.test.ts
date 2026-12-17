@@ -246,7 +246,7 @@ test("bench and ordinary authentication cannot cross routes, ordinary receipt re
 });
 
 test.each(["roster", "workerId", "templateSha", "device", "kioskId", "origin", "pending", "supervisor", "inactive",
-  "zero", "nonfinite", "second-template", "wrong-model", "settings", "duplicate-credential"])(
+  "zero", "nonfinite", "second-template", "wrong-model", "settings", "duplicate-credential", "conflict", "ahead"])(
   "authorization refuses missing or invalid evidence for %s", async fault => {
     const r = await seed();
     r.enable();
@@ -268,6 +268,8 @@ test.each(["roster", "workerId", "templateSha", "device", "kioskId", "origin", "
         { template: { ...template, embedding: new Array(512).fill(fault === "zero" ? 0 : NaN) } });
       if (fault === "second-template") await ctx.db.patch(r.rows[0].id, { template });
       if (fault === "wrong-model") await ctx.db.patch(p.workerId, { template: { ...template, modelVersion: "wrong" } });
+      if (fault === "conflict") await ctx.db.patch(k._id, { rosterConflict: { head: 6, detectedAt: start } });
+      if (fault === "ahead") await ctx.db.patch(k._id, { rosterAppliedSequence: 54 });
       if (fault === "settings") await ctx.db.patch(k._id, { settings: { ...k.settings, livenessRequired: true } });
       if (fault === "duplicate-credential") {
         await ctx.db.insert("kiosks", fields(k));

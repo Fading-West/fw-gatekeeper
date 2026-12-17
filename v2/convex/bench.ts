@@ -6,7 +6,7 @@ import { base64ToBytes, canonicalJson, sha256BytesHexSync, sha256HexSync } from 
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { rosterWorker } from "./kioskApi";
-import { rosterCounter } from "./lib";
+import { rosterCounter, validSequence } from "./lib";
 
 const fixture = {
   negative: "561ccdc0a2b0602ed810f6a52bc15a25348d59f02b9f59f67f8917824656af22",
@@ -61,7 +61,8 @@ async function ordinary(ctx: QueryCtx, p: Pins) {
 
 async function inspect(ctx: QueryCtx, p: Pins) {
   const { k, counter, baseline } = await ordinary(ctx, p);
-  if (!k?.active || !Number.isSafeInteger(k.registrationRevision ?? 0) || !k.credentialHash ||
+  if (!k?.active || k.rosterConflict || !validSequence(k.rosterAppliedSequence ?? 0, counter.value) ||
+      !Number.isSafeInteger(k.registrationRevision ?? 0) || !k.credentialHash ||
       k.credentialIssuedAt === null || k.credentialRevokedAt !== null ||
       k.pendingReceipt !== null || counter.value !== fixture.sequence || k.settings.livenessRequired ||
       (k.settings.matchThreshold ?? C.recognition.matchThreshold) !== C.recognition.matchThreshold ||
