@@ -56,7 +56,7 @@ export const seedE2E = internalMutation({
     for (const w of await ctx.db.query("workers").collect()) {
       if (!w.active || w.name !== a.workerName) continue;
       await ctx.db.patch(w._id, { active: false, deactivatedAt: now, rosterSequence: await bumpRoster(ctx) });
-      await recomputeWorkerForward(ctx, w._id);
+      await recomputeWorkerForward(ctx, w._id, { activeChanged: true });
     }
     for (const k of await ctx.db.query("kiosks").collect()) {
       if (k.active && k.name === E2E_KIOSK) await ctx.db.patch(k._id, { active: false, credentialRevokedAt: now, pendingReceipt: null });

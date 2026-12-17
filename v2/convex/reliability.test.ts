@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { C } from "../domain/constants";
 import { IN_PROGRESS_NOTE, hoursNote } from "../domain/csv";
 import { addDays } from "../domain/time";
+import { joinPages, nextCursors, type Cursor } from "../web/src/lib/hours";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { addKiosk, addMember, addSchedule, addWorker, expectCode, kioskFetch, punchRow, setup, type T } from "./test.helpers";
@@ -118,6 +119,106 @@ describe("recompute chains never lock closeout (R-CLOSE-04, R-SYS-01)", () => {
   });
 });
 
+/** `n` tracked chains whose current step was canceled, i.e. stopped (R-SYS-01). */
+const stoppedJobs = (t: T, workerId: Id<"workers">, n: number) => t.run(async (ctx) => {
+  const scheduledId = await ctx.scheduler.runAfter(60_000, internal.engine.recomputeWorkerLater, { workerId, after: D });
+  await ctx.scheduler.cancel(scheduledId);
+  for (let i = 0; i < n; i++) {
+    await ctx.db.insert("recomputeJobs", { step: { kind: "worker", workerId, after: D }, scheduledId, startedAt: Date.now(), updatedAt: Date.now() });
+  }
+});
+const pendingSteps = (t: T) => t.run(async (ctx) =>
+  (await ctx.db.system.query("_scheduled_functions").collect()).filter((f) => f.state.kind === "pending"));
+const retryAudits = (t: T) => t.run((ctx) => ctx.db.query("auditLog").withIndex("by_table_action", (q) => q.eq("targetTable", "recomputeJobs")).collect());
+
+describe("restarting stopped recomputes (R-SYS-01)", () => {
+  test("a multi-page schedule-change recompute resumes at the page that failed, from its stored cursor", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T14:00:00Z"); // D 08:00, no schedules yet
+    const workers: Id<"workers">[] = [];
+    for (let i = 0; i < C.engine.recomputeBatchWorkers + 5; i++) workers.push(await addWorker(t, { name: `W${String(i).padStart(2, "0")}` }));
+    const [firstPage, lastPage] = [workers[0], workers[workers.length - 1]];
+    await w.punch(lastPage, "in", "2026-12-09T13:00:00Z");
+    const dup = await duplicateRow(t, lastPage, D);
+    await w.admin.as.mutation(api.schedules.create, { name: "Day", days: [0, 1, 2, 3, 4, 5, 6], start: "07:00", end: "15:30" });
+    vi.runOnlyPendingTimers();
+    await t.finishInProgressScheduledFunctions(); // page 1 ran
+    // A punch stored without a recompute: page 1's worker shows whether page 1 runs again.
+    await t.run((ctx) => ctx.db.insert("punches", {
+      workerId: firstPage, kioskId: w.kiosk.kioskId, type: "in", source: "face", occurredAt: at("2026-12-09T13:00:00Z"), receivedAt: 0, factoryDate: D,
+      idempotencyKey: "sentinel", score: 0.7, margin: 0.2, liveness: "not_checked", supervisorId: null, clockTrust: "ok", modelVersion: null, legacyId: null,
+    }));
+    await t.finishAllScheduledFunctions(vi.runAllTimers); // page 2 throws
+    const [job] = await t.run((ctx) => ctx.db.query("recomputeJobs").collect());
+    expect(job.step).toMatchObject({ kind: "batch", dates: [D], forward: true });
+    const cursor = job.step.kind === "batch" ? job.step.cursor : null;
+    expect(cursor).not.toBeNull();
+
+    await t.run((ctx) => ctx.db.delete(dup));
+    expect(await w.admin.as.mutation(api.jobs.retry, {})).toEqual({ restarted: 1 });
+    expect((await pendingSteps(t)).map((f) => [f.name, (f.args[0] as { cursor: string | null }).cursor])).toEqual([["engine:recomputeBatch", cursor]]);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await t.run((ctx) => ctx.db.query("recomputeJobs").collect())).toEqual([]);
+    const rows = new Map((await t.run((ctx) => ctx.db.query("shifts").withIndex("by_date", (q) => q.eq("factoryDate", D)).collect())).map((r) => [r.workerId, r]));
+    expect(rows.get(lastPage)).toMatchObject({ arrival: "on_time" });
+    expect(workers.slice(C.engine.recomputeBatchWorkers, -1).map((id) => rows.get(id)?.arrival)).toEqual(Array(4).fill("missing"));
+    expect(rows.get(firstPage)).toMatchObject({ arrival: "missing", punchCount: 0 }); // page 1 did not run again
+  });
+
+  test("a retry schedules at most engine.retryBatchJobs restarts per transaction and audits only when something stopped", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T14:00:00Z");
+    const workerId = await addWorker(t);
+    expect(await w.admin.as.mutation(api.jobs.retry, {})).toEqual({ restarted: 0 });
+    expect(await retryAudits(t)).toEqual([]);
+
+    const n = 2 * C.engine.retryBatchJobs + 5;
+    await stoppedJobs(t, workerId, n);
+    expect(await w.sup.as.query(api.jobs.status, {})).toMatchObject({ running: 0, stopped: n });
+    expect(await w.admin.as.mutation(api.jobs.retry, {})).toEqual({ restarted: n });
+    const scheduled = await pendingSteps(t);
+    expect(scheduled.length).toBe(C.engine.retryBatchJobs + 1);
+    expect(scheduled.filter((f) => f.name === "jobs:retryRest")).toHaveLength(1);
+    // The chains still queued for the continuation hold up closeout like the restarted ones (R-CLOSE-04).
+    expect(await w.sup.as.query(api.jobs.status, {})).toEqual({ running: n, stopped: 0, stoppedSince: null });
+    await expectCode(w.complete(), "INVALID_ARGUMENT");
+    vi.runOnlyPendingTimers();
+    await t.finishInProgressScheduledFunctions(); // the first restarts and the next chunk
+    expect((await pendingSteps(t)).length).toBe(C.engine.retryBatchJobs + 1);
+    expect(await w.sup.as.query(api.jobs.status, {})).toMatchObject({ running: n - C.engine.retryBatchJobs, stopped: 0 });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await w.sup.as.query(api.jobs.status, {})).toEqual({ running: 0, stopped: 0, stoppedSince: null });
+    expect(await t.run((ctx) => ctx.db.query("recomputeJobs").collect())).toEqual([]);
+    expect((await retryAudits(t)).map((a) => [a.action, JSON.parse(a.details as string).restarted])).toEqual([["recompute.retry", n]]);
+    expect((await w.complete()).status).toBe("completed");
+  });
+
+  test("chains queued for a retry continuation that fails show as stopped again", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T14:00:00Z");
+    const n = C.engine.retryBatchJobs + 3;
+    await stoppedJobs(t, await addWorker(t), n);
+    await w.admin.as.mutation(api.jobs.retry, {});
+    const rest = (await pendingSteps(t)).find((f) => f.name === "jobs:retryRest")!;
+    await t.run((ctx) => ctx.scheduler.cancel(rest._id));
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await w.sup.as.query(api.jobs.status, {})).toMatchObject({ running: 0, stopped: 3 });
+    expect(await w.admin.as.mutation(api.jobs.retry, {})).toEqual({ restarted: 3 });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await w.sup.as.query(api.jobs.status, {})).toEqual({ running: 0, stopped: 0, stoppedSince: null });
+  });
+
+  test("a stopped recompute is the first of Today's attention items, however many others there are", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T14:00:00Z");
+    for (let i = 0; i < 9; i++) await addKiosk(t); // never connected: critical
+    await stoppedJobs(t, await addWorker(t), 1);
+    const { attention } = await w.sup.as.query(api.today.get, { date: D });
+    expect(attention).toHaveLength(8);
+    expect(attention[0]).toMatchObject({ kind: "system", severity: "critical", href: "/settings" });
+  });
+});
+
 describe("kiosk requests write the kiosk row only on visible change (R-KIOSK-04)", () => {
   test("timestamps refresh at most once per contactWriteMs; status, sync, clock moves and health changes write at once", async () => {
     const t = setup();
@@ -199,6 +300,71 @@ describe("the cron does not rewrite unchanged rows (R-EXC-02)", () => {
   });
 });
 
+describe("the cron's per-date mark only vouches for rows it evaluated (R-EXC-02, R-CLOSE-04)", () => {
+  const Y = addDays(D, -1);
+  const exceptionTypes = (t: T, workerId: Id<"workers">, date: string) => t.run(async (ctx) =>
+    (await ctx.db.query("exceptions").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).eq("factoryDate", date)).collect())
+      .filter((e) => e.status === "open").map((e) => e.type).sort());
+
+  test("a worker deactivated after the tick started, before their batch page, still gets yesterday's missing clock-out", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-08T14:55:00Z"); // Y 08:55
+    await addSchedule(t, { start: "09:00", end: "17:00" });
+    const open = await addWorker(t, { name: "Open" });
+    await w.punch(open, "in", "2026-12-08T14:55:00Z");
+    vi.setSystemTime(at("2026-12-09T06:05:00Z")); // D 00:05: Y's 17:00 end has passed since the row was evaluated
+    await t.mutation(internal.engine.tick, {}); // the worker is active: left to the batch page
+    await w.admin.as.mutation(api.workers.setActive, { workerId: open, active: false }); // before that page runs
+    await t.finishAllScheduledFunctions(vi.runAllTimers); // the batch skips them and marks Y as evaluated
+
+    expect(await exceptionTypes(t, open, Y)).toEqual(["missing_clock_out"]);
+    expect((await w.complete(Y)).status).toBe("completed");
+    const closeout = await w.sup.as.query(api.closeouts.get, { date: Y });
+    expect(closeout.signed).toMatchObject({ openExceptions: 1 });
+  });
+
+  test("a worker reactivated after their batch page passed is still judged on yesterday's shift", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-08T12:00:00Z"); // Y 06:00
+    await addSchedule(t, { start: "07:00", end: "15:30" });
+    const back = await addWorker(t, { name: "Back" }); // first in the batch's order
+    for (let i = 0; i < C.engine.recomputeBatchWorkers; i++) await addWorker(t, { name: `Other ${i}` });
+    await w.admin.as.mutation(api.workers.setActive, { workerId: back, active: false }); // by mistake, before Y's shift
+    vi.setSystemTime(at("2026-12-08T13:20:00Z"));
+    await w.punch(back, "in", "2026-12-08T13:20:00Z"); // 07:20: late, but not judged while inactive
+    vi.setSystemTime(at("2026-12-08T21:00:00Z"));
+    await w.punch(back, "out", "2026-12-08T21:00:00Z"); // 15:00, evaluated before the 15:30 end
+    vi.setSystemTime(at("2026-12-09T06:05:00Z")); // D 00:05
+    await t.mutation(internal.engine.tick, {});
+    vi.runOnlyPendingTimers();
+    await t.finishInProgressScheduledFunctions(); // the first batch page ran without them
+    await w.admin.as.mutation(api.workers.setActive, { workerId: back, active: true });
+    await t.finishAllScheduledFunctions(vi.runAllTimers); // the last page marks Y as evaluated
+
+    // What the next cron pass stores for the active worker, already before closeout can rely on the mark.
+    const row = await t.run((ctx) => ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", back).eq("factoryDate", Y)).unique());
+    expect(row).toMatchObject({ arrival: "late", minutesLate: 20 });
+    expect(await exceptionTypes(t, back, Y)).toContain("late_arrival");
+  });
+
+  test("deactivating leaves yesterday's closed rows as the cron does; reactivating recomputes them like the cron", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-08T12:00:00Z"); // Y 06:00
+    await addSchedule(t, { start: "07:00", end: "15:30" });
+    const absent = await addWorker(t, { name: "Absent" });
+    vi.setSystemTime(at("2026-12-08T14:00:00Z")); // Y 08:00
+    await w.tick();
+    vi.setSystemTime(at("2026-12-09T06:05:00Z")); // D 00:05
+    await w.tick();
+    expect(await exceptionTypes(t, absent, Y)).toEqual(["missing_arrival"]);
+    await w.admin.as.mutation(api.workers.setActive, { workerId: absent, active: false });
+    await w.tick();
+    expect(await exceptionTypes(t, absent, Y)).toEqual(["missing_arrival"]);
+    await w.admin.as.mutation(api.workers.setActive, { workerId: absent, active: true });
+    expect(await exceptionTypes(t, absent, Y)).toEqual(["missing_arrival"]);
+  });
+});
+
 /** Shift rows inserted directly (no engine): `punched` workers have a punch every day, the others are only scheduled. */
 async function seedRows(t: T, from: string, days: number, punched: number, scheduled: number) {
   const make = (name: string) => t.run((ctx) => ctx.db.insert("workers", {
@@ -253,6 +419,54 @@ describe("bounded reads (CONTRACT 5.5)", () => {
     const order = rows.map((r) => `${r.factoryDate}|${r.name}`);
     expect(order).toEqual([...order].sort());
     await expectCode(viewer.as.query(api.records.hours, { from, to, cursor: "not a cursor" }), "INVALID_ARGUMENT");
+  });
+
+  test("the dashboard's page chain covers a day with more punched rows than a page, and re-follows a page that moved", async () => {
+    const t = setup({ transactionLimits: { documentsRead: 4000 } });
+    vi.setSystemTime(at("2027-01-01T18:00:00Z"));
+    const viewer = await addMember(t, "viewer");
+    const from = "2026-12-01";
+    const to = "2026-12-02";
+    const big = 2 * C.records.hoursPageRows + 50;
+    await seedRows(t, from, 1, big, 20);
+    await seedRows(t, to, 1, 30, 0);
+    /** What useHoursRows does: request every page of the chain, follow the cursors until they settle, then join. */
+    const follow = async (start: Cursor[]) => {
+      let cursors = start;
+      for (let round = 0; round < 10; round++) {
+        const pages = await Promise.all(cursors.map((cursor) => viewer.as.query(api.records.hours, { from, to, cursor })));
+        const next = nextCursors(cursors, pages);
+        if (next === cursors) return { cursors, pages, rows: joinPages(cursors, pages) };
+        cursors = next;
+      }
+      throw new Error("the chain did not settle");
+    };
+    const first = await follow([null]);
+    const inDay = first.cursors.filter((c) => c !== null && (JSON.parse(c) as { d: string; c: string | null }).d === from && JSON.parse(c).c !== null);
+    expect(inDay.length).toBe(2); // continued twice within the first day
+    expect(first.rows).toHaveLength(big + 30);
+    expect(new Set(first.rows!.map((r) => `${r.factoryDate}|${r.workerId}`)).size).toBe(big + 30);
+    expect(first.pages.every((p) => p.rows.length <= C.records.hoursPageRows)).toBe(true);
+
+    // A row that sorts before the first page's end moves that page's cursor: the old chain must not be joined.
+    const extra = await t.run(async (ctx) => {
+      const workerId = await ctx.db.insert("workers", {
+        name: "Added", employeeId: null, department: "", active: true, joinedAt: 0, deactivatedAt: null, rosterSequence: 0, template: null,
+        biometricsPurgedAt: null, enrollRequestKey: null, legacyId: null,
+      });
+      await ctx.db.insert("shifts", {
+        workerId, factoryDate: from, intervals: [], openInRef: null, openInAt: null, withheld: [], overnightFrom: null, lastOutAt: null, scheduleId: null,
+        assignment: "none", minutesLate: null, computedAt: 0, hoursMs: 0, firstInAt: 1, punchCount: 1, arrival: "unscheduled", presence: "out",
+      });
+      return workerId;
+    });
+    const moved = await Promise.all(first.cursors.map((cursor) => viewer.as.query(api.records.hours, { from, to, cursor })));
+    expect(moved[0].cursor).not.toBe(first.cursors[1]);
+    expect(joinPages(first.cursors, moved)).toBeUndefined();
+    const again = await follow(first.cursors);
+    expect(again.rows).toHaveLength(big + 31);
+    expect(new Set(again.rows!.map((r) => `${r.factoryDate}|${r.workerId}`)).size).toBe(big + 31);
+    expect(again.rows!.some((r) => r.workerId === extra)).toBe(true);
   });
 
   test("a day's recognition attempts and scan log are capped at records.maxDayRows, newest first", async () => {

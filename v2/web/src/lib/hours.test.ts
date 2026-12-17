@@ -24,4 +24,13 @@ describe("hours export pages (CONTRACT 5.5)", () => {
     const rows = joinPages(cursors, [page([row("2026-12-02", "B"), row("2026-12-01", "Z")], "c1"), page([row("2026-12-02", "A")], null)]);
     expect(rows?.map((r) => `${r.factoryDate} ${r.name}`)).toEqual(["2026-12-01 Z", "2026-12-02 A", "2026-12-02 B"]);
   });
+
+  it("does not join a chain whose page moved its cursor until the next page follows it", () => {
+    const cursors = [null, "c1", "c2"];
+    const last = page([row("2026-12-03", "C")], null);
+    // Page 0 now ends at c9 (rows were added to it); page 1 is still the one requested from c1.
+    expect(joinPages(cursors, [page([row("2026-12-01", "A")], "c9"), page([row("2026-12-02", "B")], "c2"), last])).toBeUndefined();
+    expect(joinPages(cursors, [page([row("2026-12-01", "A")], "c1"), page([row("2026-12-02", "B")], "c8"), last])).toBeUndefined();
+    expect(joinPages(cursors, [page([row("2026-12-01", "A")], "c1"), page([row("2026-12-02", "B")], "c2"), last])).toHaveLength(3);
+  });
 });

@@ -111,7 +111,9 @@ active `void` correction, plus active `add_in`/`add_out` corrections (ref `c:<co
 
 **Recompute rule (A).** Any write that changes effective punches for (W, D) calls
 `recomputeWorker(W, [D-1, D, D+1])` in the same mutation. Schedule edits and worker department/active
-changes recompute today and later dates that already have rows. Crons recompute today and yesterday
+changes recompute today and later dates that already have rows; an active change also recomputes
+yesterday where the cron covers it (`activeChangePastDates`: an active worker, or an inactive one's open
+row), so a cron pass under way cannot mark a skipped row evaluated. Crons recompute today and yesterday
 for every active worker in batches of **50**. A recompute writes a `shifts` or `exceptions` row only
 when it changed. A row counts as evaluated at `max(computedAt, recomputeMarks.evaluatedAt)` for its
 date (closeout freshness, R-CLOSE-04; `TodayView.computedAt`).
@@ -149,7 +151,7 @@ Sign-in uses `useAuthActions()` from `@convex-dev/auth/react`:
 | `settings.get` | query | A S V | `{}` | `FactorySettingsView` |
 | `settings.update` | mutation | A | `{ factoryName?, timezone? }` | `null` (`TIMEZONE_LOCKED`) |
 | `jobs.status` | query | A S V | `{}` | `RecomputeStatusView` (`running`, `stopped`, `stoppedSince`; R-SYS-01) |
-| `jobs.retry` | mutation | A | `{}` | `{ restarted }` (restarts every stopped chain at its stopped step; audited `recompute.retry`) |
+| `jobs.retry` | mutation | A | `{}` | `{ restarted }` (restarts up to 1000 stopped chains at their stopped step, `engine.retryBatchJobs` per transaction; the rest wait on the scheduled `jobs.retryRest` (their `scheduledId`), so they count as running; audited `recompute.retry` unless nothing was stopped) |
 
 Password rule: `accounts.minPasswordLength` + `accounts.passwordRule`; **10** failed current-password
 checks per hour (R-AUTH-*). Disabling a member or changing/resetting a password sets
@@ -163,7 +165,7 @@ checks per hour (R-AUTH-*). Disabling a member or changing/resetting a password 
 
 `workers` contains every active worker with a `shifts` row for `date`, plus workers whose row for
 `date − 1` has `presence: "in"` (night shift still in), sorted missing → late → in → not yet due → out. `attention` is at most 8 items, critical first, each with an
-`href` into the dashboard; a stopped recompute chain adds a critical `system` item linking to Settings (R-SYS-01).
+`href` into the dashboard; a stopped recompute chain adds a critical `system` item linking to Settings, ranked first (R-SYS-01).
 Reads only `shifts`, `exceptions`, `kiosks`, `closeouts`, `recomputeJobs`, `recomputeMarks` (index reads).
 
 ### 5.3 Review (exceptions → correction → closeout)
@@ -261,7 +263,8 @@ worker's pending rows to `rejected` the same way (audit `kioskEnrollments.cancel
 
 `records.hours` reads only rows with a punch (`shifts.by_date_punches`); the cursor is opaque and only
 valid for the same `from`/`to` (`INVALID_ARGUMENT` otherwise). The dashboard subscribes to every page
-and joins them sorted by date, then name. `HoursRow.inProgress` marks a shift still in progress
+and joins them sorted by date, then name, only while the chain is unbroken (each page's `cursor` is the
+next page's request; a live page whose cursor moved is re-followed first). `HoursRow.inProgress` marks a shift still in progress
 (R-HOURS-05); the CSV note then reads "still clocked in; hours not final".
 
 Token = `C.kioskProtocol.credentialPrefix` + base64url(32 random bytes) (43 chars), generated in the
