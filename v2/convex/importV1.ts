@@ -141,7 +141,7 @@ async function releaseEmployeeIds(ctx: MutationCtx, rows: any[], released: Recor
 const importWorker: Each = async (ctx, w, r, { tz, released }) => {
   const stored = await byLegacy(ctx, "workers", w._id);
   // A worker whose ID was released for another worker is compared with the ID it had before the release.
-  const existing = stored && stored.employeeId === null && Object.hasOwn(released, w._id) ? { ...stored, employeeId: released[w._id] } : stored;
+  const existing = stored && stored.employeeId === null && Object.prototype.hasOwnProperty.call(released, w._id) ? { ...stored, employeeId: released[w._id] } : stored;
   if (typeof w.name !== "string" || !w.name.trim()) fail("INVALID_ARGUMENT", "Missing worker name.");
   const name = w.name.trim();
   // Sparse legacy snapshots are not instructions to clear reviewed metadata.
