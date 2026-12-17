@@ -1,4 +1,5 @@
 // /people/:id: one worker. Today's schedule, face enrollment, details, recent days, admin actions.
+import { departmentLabel } from "../../../domain/workerFields";
 import { useMutation, useQuery } from "convex/react";
 import { type FormEvent, lazy, Suspense, useState } from "react";
 import type { Id, ScheduleAssignmentKind, ShiftView, WorkerDetail } from "../../../domain";
@@ -41,8 +42,8 @@ function WorkerPage({ w }: { w: WorkerDetail }) {
       <header className="mb-5">
         <h1 className="text-2xl font-bold tracking-tight">{w.name}</h1>
         <p className="mt-0.5 flex flex-wrap items-center gap-2 text-sm text-muted">
-          {w.department}
-          {w.employeeId && <span>ID {w.employeeId}</span>}
+          {departmentLabel(w.department)}
+          <span>{w.employeeId ? `ID ${w.employeeId}` : `Worker ${w.workerId}`}</span>
           <Pill tone={f.tone}>{f.text}</Pill>
         </p>
       </header>
@@ -63,7 +64,7 @@ function WorkerPage({ w }: { w: WorkerDetail }) {
             <Boundary>
               <RecentDays workerId={w.workerId} />
             </Boundary>
-            {isAdmin && <DetailsForm w={w} />}
+            {isAdmin && <DetailsForm key={w.workerId} w={w} />}
             {isAdmin && <AdminSection w={w} />}
           </div>
         </div>
@@ -195,32 +196,60 @@ function ShiftRow({ s, tz }: { s: ShiftView; tz: string }) {
 function DetailsForm({ w }: { w: WorkerDetail }) {
   const update = useMutation(api.workers.update);
   const departments = useQuery(api.workers.list, {});
-  const [name, setName] = useState(w.name);
-  const [employeeId, setEmployeeId] = useState(w.employeeId ?? "");
-  const [department, setDepartment] = useState(w.department);
+  // A draft belongs to the revision on which editing started. Reverting the
+  // last change releases that revision so future server updates stay live.
+  type Fields = { name: string; employeeId: string; department: string };
+  const [draft, setDraft] = useState<{ base: WorkerDetail; fields: Partial<Fields> } | null>(null);
+  const base = draft?.base ?? w;
+  const name = draft?.fields.name ?? base.name;
+  const employeeId = draft?.fields.employeeId ?? base.employeeId ?? "";
+  const department = draft?.fields.department ?? base.department;
+  const edit = (key: keyof Fields, value: string) => {
+    setSaved(false);
+    setDraft(current => {
+      const original = current?.base ?? w;
+      const fields = { ...current?.fields, [key]: value };
+      if (value === (original[key] ?? "")) delete fields[key];
+      return Object.keys(fields).length ? { base: original, fields } : null;
+    });
+  };
   const [saved, setSaved] = useState(false);
   const { run, busy, error, setError } = useRun();
   // Compare as the server stores them (trimmed; employee ID uppercased), or a saved form never looks clean.
-  const dirty = name.trim() !== w.name || employeeId.trim().toUpperCase() !== (w.employeeId ?? "") || department.trim() !== w.department;
+  const changes = {
+    ...(name.trim() !== base.name && { name: name.trim() }),
+    ...(employeeId.trim().toUpperCase() !== (base.employeeId ?? "") && { employeeId: employeeId.trim() || null }),
+    ...(department.trim() !== (base.department ?? "") && { department: department.trim() }),
+  };
+  const dirty = Object.keys(changes).length > 0;
+  const incompatible = !Number.isSafeInteger(w.rosterSequence);
+  const stale = base.rosterSequence !== w.rosterSequence;
+  if (stale && !dirty) setDraft(null);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !department.trim()) return setError("Name and department can't be empty.");
+    if (!dirty || incompatible || stale || busy) return;
+    if (!name.trim()) return setError("Enter a name.");
     setSaved(false);
     const ok = await run(() =>
-      update({ workerId: w.workerId, name: name.trim(), employeeId: employeeId.trim() || null, department: department.trim() }).then(() => true),
+      update({ workerId: w.workerId, expectedSequence: base.rosterSequence, ...changes }).then(() => true),
     );
-    if (ok) setSaved(true);
+    if (ok) { setDraft(current => current === draft ? null : current); setSaved(true); }
   };
   return (
     <Section title="Details">
       <form onSubmit={submit} className="flex flex-col gap-3 rounded-lg border border-line bg-surface px-4 py-4">
-        <TextInput label="Full name" value={name} onChange={(e) => setName(e.target.value)} />
-        <TextInput label="Employee ID" value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} />
-        <DepartmentInput value={department} onChange={setDepartment} departments={[...new Set((departments ?? []).map((d) => d.department))].sort()} />
+        <TextInput label="Full name" value={name} onChange={(e) => edit("name", e.target.value)} />
+        <TextInput label="Employee ID (optional)" value={employeeId} onChange={(e) => edit("employeeId", e.target.value)} autoCapitalize="characters" />
+        <DepartmentInput value={department} onChange={value => edit("department", value)} departments={[...new Set((departments ?? []).map((d) => d.department))].sort()} />
         {error && <Notice tone="crit">{error}</Notice>}
+        {incompatible && <Notice tone="crit">This server cannot verify edits. Saving is disabled.</Notice>}
+        {stale && <Notice tone="crit">
+          This worker changed while you were editing. Review the latest details before trying again.
+          <Button type="button" onClick={() => { setDraft(null); setError(null); }}>Discard draft and reload</Button>
+        </Notice>}
         {saved && !dirty && <Notice tone="ok">Saved. Kiosks pick up the change within a minute.</Notice>}
         <div>
-          <Button type="submit" variant="primary" busy={busy} disabled={!dirty}>
+          <Button type="submit" variant="primary" busy={busy} disabled={!dirty || incompatible || stale}>
             Save details
           </Button>
         </div>

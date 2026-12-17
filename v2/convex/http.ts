@@ -62,9 +62,15 @@ route("/supervisors", internal.kioskApi.supervisors);
 route("/punches", internal.kioskApi.punches);
 route("/attempts", internal.kioskApi.attempts);
 
-// Enroll: the PBKDF2 PIN check runs here, between two mutations (R-PIN-04).
+// Older kiosks cannot show a request reference. Never submit to an older server's direct-write route.
 http.route({
   path: `${C.kioskProtocol.apiPrefix}/enroll`, method: "POST",
+  handler: httpAction(async () => error(409, "UPDATE_REQUIRED", "Update the kiosk before enrolling.")),
+});
+
+// Enroll: the PBKDF2 PIN check runs here, between two mutations (R-PIN-04).
+http.route({
+  path: `${C.kioskProtocol.apiPrefix}/enroll/verified`, method: "POST",
   handler: httpAction(async (ctx, req) => {
     const env = await envelope(req);
     if (env instanceof Response) return env;

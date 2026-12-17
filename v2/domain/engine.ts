@@ -52,7 +52,7 @@ export function isSupportedSchedule(s: Pick<ScheduleDef, "start" | "end">): bool
 const departmentKey = (d: string | null | undefined) => (d ?? "").trim().toLowerCase();
 
 /** R-SCHED-02/03. kind "unsupported" = exactly one candidate that breaks R-SCHED-01. */
-export function resolveSchedule(department: string, schedules: ScheduleDef[], date: FactoryDate): {
+export function resolveSchedule(department: string | null | undefined, schedules: ScheduleDef[], date: FactoryDate): {
   kind: ScheduleAssignmentKind; tier: "department" | "default" | null; schedule: ScheduleDef | null; candidates: ScheduleDef[];
 } {
   const day = weekday(date);

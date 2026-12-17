@@ -1,4 +1,5 @@
 // Workers, enrollment templates and biometric purge (CONTRACT 5.4, R-BIO-*, R-ENROLL-*). Owner: builder A.
+import { normalizeDepartment, type WorkerFields } from "../domain/workerFields";
 import { v } from "convex/values";
 import type { SaveTemplateResult, ShiftView, WorkerDetail, WorkerRow } from "../domain/api";
 import { C } from "../domain/constants";
@@ -47,11 +48,11 @@ export async function recomputeWorkerForward(ctx: MutationCtx, workerId: Id<"wor
   if (later) await startWorkerLater(ctx, workerId, today);
 }
 
-export async function insertWorker(ctx: MutationCtx, a: { name: string; employeeId?: string | null; department: string }, joinedAt = Date.now()) {
+export async function insertWorker(ctx: MutationCtx, a: { name: string } & WorkerFields, joinedAt = Date.now()) {
   const employeeId = normalizeEmployeeId(a.employeeId);
   await assertEmployeeIdFree(ctx, employeeId);
   const workerId = await ctx.db.insert("workers", {
-    name: requireText(a.name, "Name"), employeeId, department: a.department.trim(), active: true, joinedAt, deactivatedAt: null,
+    name: requireText(a.name, "Name"), employeeId, department: normalizeDepartment(a.department), active: true, joinedAt, deactivatedAt: null,
     rosterSequence: await bumpRoster(ctx), template: null, biometricsPurgedAt: null, enrollRequestKey: null, legacyId: null,
   });
   // S4: store today's row now, so a closeout before the next cron tick sees the new worker.
@@ -118,7 +119,7 @@ export const get = query({
     const w = await getWorker(ctx, workerId);
     const a = resolveSchedule(w.department, await activeSchedules(ctx), date);
     return {
-      ...workerRow(w), joinedAt: w.joinedAt, deactivatedAt: w.deactivatedAt, consentAt: w.template?.consentAt ?? null,
+      ...workerRow(w), rosterSequence: w.rosterSequence, joinedAt: w.joinedAt, deactivatedAt: w.deactivatedAt, consentAt: w.template?.consentAt ?? null,
       enrolledVia: w.template?.via ?? null,
       scheduleToday: a.kind === "unique" && a.schedule ? { scheduleId: a.schedule._id, name: a.schedule.name, start: a.schedule.start, end: a.schedule.end } : null,
       assignmentToday: a.kind,
@@ -140,7 +141,7 @@ export const shifts = query({
 });
 
 export const create = mutation({
-  args: { name: v.string(), employeeId: v.optional(v.string()), department: v.string() },
+  args: { name: v.string(), employeeId: v.optional(v.union(v.string(), v.null())), department: v.optional(v.union(v.string(), v.null())) },
   handler: async (ctx, a): Promise<{ workerId: Id<"workers"> }> => {
     const actor = await requireMember(ctx, AS);
     const workerId = await insertWorker(ctx, a);
@@ -150,20 +151,23 @@ export const create = mutation({
 });
 
 export const update = mutation({
-  args: { workerId: v.id("workers"), name: v.optional(v.string()), employeeId: v.optional(v.union(v.string(), v.null())), department: v.optional(v.string()) },
+  args: { workerId: v.id("workers"), expectedSequence: v.number(), name: v.optional(v.string()), employeeId: v.optional(v.union(v.string(), v.null())), department: v.optional(v.union(v.string(), v.null())) },
   handler: async (ctx, a): Promise<null> => {
     const actor = await requireMember(ctx, AS);
     const w = await getWorker(ctx, a.workerId);
     const employeeId = a.employeeId === undefined ? w.employeeId : normalizeEmployeeId(a.employeeId);
     const next = {
       name: a.name === undefined ? w.name : requireText(a.name, "Name"),
-      employeeId, department: a.department === undefined ? w.department : a.department.trim(),
+      employeeId, department: a.department === undefined ? w.department : normalizeDepartment(a.department),
     };
     // An unchanged save writes nothing: no roster bump, no audit, no feed item (v1 convex/workers.ts:397-403).
     if (next.name === w.name && next.employeeId === w.employeeId && next.department === w.department) return null;
     // R-AUTH-01 (v1 convex/workers.ts:336-342): only an admin changes identity or department; an unchanged value is fine.
     if (actor.role !== "admin" && (next.name !== w.name || next.employeeId !== w.employeeId || next.department !== w.department)) {
       fail("FORBIDDEN", "Only an admin can change a worker's name, employee ID or department.");
+    }
+    if (a.expectedSequence !== w.rosterSequence) {
+      fail("INVALID_ARGUMENT", "This worker changed. Reload the current details and review your edits.");
     }
     if (employeeId !== w.employeeId) await assertEmployeeIdFree(ctx, employeeId, w._id);
     await ctx.db.patch(w._id, { ...next, rosterSequence: await bumpRoster(ctx) });

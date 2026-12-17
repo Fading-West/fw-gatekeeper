@@ -113,7 +113,7 @@ describe("activity feed auth (fail closed)", () => {
 describe("activity feed content", () => {
   test("lists only worker updates and deactivations from the real mutations, newest first, with no private data", async () => {
     const { t, actor, workerId } = await world();
-    await actor.as.mutation(api.workers.update, { workerId, employeeId: "PRIVATE-77", department: "Secret Dept" });
+    await actor.as.mutation(api.workers.update, { expectedSequence: 1, workerId, employeeId: "PRIVATE-77", department: "Secret Dept" });
     vi.setSystemTime(NOW + 60_000);
     await actor.as.mutation(api.workers.setActive, { workerId, active: false });
     vi.setSystemTime(NOW + 120_000);
@@ -143,7 +143,7 @@ describe("activity feed content", () => {
     const { t, actor, workerId } = await world();
     const seq = async () => (await t.run((ctx) => ctx.db.get(workerId)))!.rosterSequence;
     const before = await seq();
-    await actor.as.mutation(api.workers.update, { workerId, name: " Sample Worker ", department: "Private Department", employeeId: null });
+    await actor.as.mutation(api.workers.update, { expectedSequence: 1, workerId, name: " Sample Worker ", department: "Private Department", employeeId: null });
     expect(await seq()).toBe(before);
     expect((await feed(t)).items).toEqual([]);
   });

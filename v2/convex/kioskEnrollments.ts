@@ -10,6 +10,11 @@ import { insertWorker, writeTemplate } from "./workers";
 
 const EXPIRE_BATCH = 100;
 
+function verifiedTarget(p: Doc<"pendingEnrollments">, worker: Doc<"workers"> | null) {
+  if (p.newWorker) return p.workerId === null && p.targetSequence === null;
+  return worker !== null && worker.active && p.targetSequence === worker.rosterSequence;
+}
+
 export const list = query({
   args: {},
   handler: async (ctx): Promise<PendingEnrollmentView[]> => {
@@ -19,11 +24,13 @@ export const list = query({
     for (const p of rows) {
       const w = p.workerId ? await ctx.db.get(p.workerId) : null;
       const who = p.newWorker ?? { name: w?.name ?? "Unknown worker", employeeId: w?.employeeId ?? null, department: w?.department ?? "" };
+      const current = verifiedTarget(p, w);
       out.push({
         pendingId: p._id, workerId: p.workerId, isNew: p.newWorker !== null, ...who,
         kioskName: (await ctx.db.get(p.kioskId))?.name ?? "Unknown kiosk",
         supervisorName: (await memberName(ctx, p.supervisorId)) ?? "Unknown",
-        submittedAt: p.submittedAt, expiresAt: p.expiresAt, canApprove: p.supervisorId !== me._id,
+        submittedAt: p.submittedAt, expiresAt: p.expiresAt, canApprove: current && p.supervisorId !== me._id,
+        ...(!current ? { needsRecapture: true } : {}),
       });
     }
     return out.sort((a, b) => a.submittedAt - b.submittedAt);
@@ -41,14 +48,18 @@ const decided = (p: Doc<"pendingEnrollments">) => ({ kioskId: p.kioskId, supervi
 
 /** Apply exactly what a kiosk enrollment applied before approval existed: create the worker or replace the template. */
 export const approve = mutation({
-  args: { pendingId: v.id("pendingEnrollments") },
+  args: { pendingId: v.id("pendingEnrollments"), identityVerified: v.literal(true) },
   handler: async (ctx, { pendingId }): Promise<{ workerId: Id<"workers"> }> => {
     const actor = await requireMember(ctx, AS);
     const p = await getPending(ctx, pendingId);
     if (p.supervisorId === actor._id) fail("FORBIDDEN", "Someone else must approve an enrollment made with your PIN.");
     const now = Date.now();
     if (p.expiresAt <= now) fail("INVALID_ARGUMENT", "This enrollment expired. Enroll the face again.");
-    const worker = await ctx.db.get(p.newWorker ? await insertWorker(ctx, p.newWorker) : p.workerId!);
+    const existing = p.workerId ? await ctx.db.get(p.workerId) : null;
+    if (!verifiedTarget(p, existing)) {
+      fail("INVALID_ARGUMENT", "Enrollment target changed or cannot be verified. Reject and recapture this enrollment.");
+    }
+    const worker = existing ?? await ctx.db.get(await insertWorker(ctx, p.newWorker!));
     if (!worker) fail("NOT_FOUND", "Worker not found.");
     await writeTemplate(ctx, worker, { ...p.template!, via: "kiosk", consentBy: p.supervisorId, kioskId: p.kioskId, actor: actor._id });
     await ctx.db.patch(p._id, { status: "approved", template: null, workerId: worker._id, decidedAt: now, decidedBy: actor._id });

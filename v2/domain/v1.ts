@@ -1,6 +1,13 @@
 // v1 import helpers (CONTRACT 10). Pure. Owner: builder A.
 import { factoryDateOf, isFactoryDate, isWallTime, wallTimeOf, wallTimeToInstant } from "./time";
 
+// Bump when the importer's planning or write semantics change.
+export const IMPORT_PROTOCOL = "sparse-workers-v1";
+export type ImportRoster = {
+  sequence: number;
+  workers: { workerId: string; active: boolean; legacyId: string | null; employeeId: string | null; department: string }[];
+};
+
 export type V1Time = { ok: true; ms: number } | { ok: false; reason: string };
 
 /**

@@ -1,4 +1,5 @@
 // / Today: who's in, who's missing, what needs attention.
+import { departmentLabel } from "../../../domain/workerFields";
 import { useQuery } from "convex/react";
 import { useState } from "react";
 import type { AttentionItem, DepartmentCoverage, DepartmentRow, KioskSummary, TodayView } from "../../../domain";
@@ -178,8 +179,8 @@ function Workers({ view }: { view: TodayView }) {
                 <Link href={`/people/${w.workerId}`} className="flex items-center gap-3 px-4 py-2.5 no-underline hover:bg-paper">
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[15px] font-medium">{w.name}</p>
-                    <p className="truncate text-[13px] text-muted">
-                      {w.department}
+                    <p className="break-words text-[13px] text-muted">
+                      {departmentLabel(w.department)} · Worker {w.workerId}
                       {w.scheduledStart && w.scheduledEnd && `, ${formatWallTime(w.scheduledStart)}–${formatWallTime(w.scheduledEnd)}`}
                       {import.meta.env.FWG_FACE_MODELS === "ready" && !w.enrolled && ", face not enrolled"}
                     </p>
@@ -226,7 +227,7 @@ function Departments({ rows }: { rows: DepartmentRow[] }) {
             return (
               <li key={d.department + d.scheduleName} className="px-4 py-3">
                 <div className="flex items-baseline justify-between gap-2">
-                  <p className="min-w-0 truncate font-medium">{d.department}</p>
+                  <p className="min-w-0 truncate font-medium">{departmentLabel(d.department)}</p>
                   <Pill tone={COVERAGE[d.status].tone}>{COVERAGE[d.status].text}</Pill>
                 </div>
                 <p className="text-[13px] text-muted">

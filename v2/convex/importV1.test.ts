@@ -8,10 +8,10 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { compareHours, loadV2, readV1Csv } from "../scripts/compare-hours";
 import { C } from "../domain/constants";
 import { addDays, factoryDateOf } from "../domain/time";
-import { parseV1Timestamp } from "../domain/v1";
+import { IMPORT_PROTOCOL, parseV1Timestamp } from "../domain/v1";
 import { localDeployment, parseFlags, preflight, readTable, resolveTarget, runImport, summarize, type Call } from "../scripts/import-v1";
 import type { FunctionReference } from "convex/server";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { addMember, setup, type T } from "./test.helpers";
 
 const DIR = fileURLToPath(new URL("../spec/fixtures/v1-export/", import.meta.url));
@@ -141,7 +141,7 @@ describe("v1 importer", () => {
   test.each(["attendance", "corrections"] as const)("validates timestamps before saving imported %s", async (table) => {
     const { t } = await fresh();
     await t.mutation(internal.importV1.workers, {
-      actorEmail: ADMIN,
+      protocol: IMPORT_PROTOCOL, expectedSequence: 0, actorEmail: ADMIN,
       rows: [{ _id: "w", name: "Ana", active: true, _creationTime: Date.parse("2024-01-01T00:00:00Z") }],
     });
     const rows = [
@@ -158,7 +158,7 @@ describe("v1 importer", () => {
       _creationTime: Date.parse("2026-12-09T00:00:00Z"),
     }));
 
-    const report = await t.mutation(internal.importV1[table], { actorEmail: ADMIN, rows });
+    const report = await t.mutation(internal.importV1[table], { protocol: IMPORT_PROTOCOL, expectedSequence: 1, actorEmail: ADMIN, rows });
     expect(report.created).toBe(2);
     expect(report.skipped.map((row) => row.id)).toEqual([
       "bad-wall-date", "bad-offset-date", "bad-seconds", "bad-wall-hour", "bad-offset-minutes", "bad-offset-hours",
@@ -508,22 +508,22 @@ describe("v1 importer", () => {
     expect(await t.run(async (ctx) => (await ctx.db.query("settings").first())?.scheduleRecompute ?? null)).toBeNull();
   }, 300_000);
 
-  test("a release-only workers batch is audited in its own transaction", async () => {
+  test("legacy CLI, release-only requests and an old server fail before any write", async () => {
     const { t, call } = await fresh();
     await runImport({ dir: DIR, actorEmail: ADMIN, call });
-    const ben = await t.run(async (ctx) => (await ctx.db.query("workers").withIndex("by_legacy_id", (q) => q.eq("legacyId", "w_ben")).first())!);
-    expect(ben.employeeId).not.toBeNull();
-    await t.mutation(internal.importV1.workers, { rows: [], actorEmail: ADMIN, release: { w_ben: ben.employeeId! } });
-    const after = await t.run(async (ctx) => ({
-      ben: (await ctx.db.get(ben._id))!,
-      audit: await ctx.db.query("auditLog").filter((q) => q.eq(q.field("action"), "importV1.releaseEmployeeIds")).collect(),
-    }));
-    expect(after.ben.employeeId).toBeNull();
-    expect(after.audit).toHaveLength(1);
-    expect(JSON.parse(after.audit[0].details as string)).toMatchObject({ released: [{ legacyId: "w_ben", employeeId: ben.employeeId }] });
+    const before = await snapshot(t);
+    const args = { rows: [], actorEmail: ADMIN, release: { w_ben: "E101" } };
+    await expect(call("importV1:workers", args)).rejects.toThrow();
+    const { sequence } = await call("importV1:employeeIds", { protocol: IMPORT_PROTOCOL });
+    await expect(call("importV1:workers", { ...args, protocol: IMPORT_PROTOCOL, expectedSequence: sequence }))
+      .rejects.toThrow(/Incomplete/);
+    const old = vi.fn(async () => ({ timezone: "UTC", timezoneLocked: true }));
+    await expect(runImport({ dir: DIR, actorEmail: ADMIN, call: old })).rejects.toThrow(/protocol/);
+    expect(old).toHaveBeenCalledTimes(1);
+    expect(await snapshot(t)).toEqual(before);
   });
 
-  test("employee ID releases go in their own capped batches: 2,000 pairwise swaps stay bounded, dry run and real run alike", async () => {
+  test("2,000 pairwise swaps commit in bounded atomic groups, dry run and real run alike", async () => {
     const N = 2000;
     const exportOf = (swap: boolean) => editedExport((x) => {
       x.workers = Array.from({ length: N }, (_, i) => ({
@@ -700,4 +700,135 @@ describe("import targets", () => {
     expect(parseFlags(["--export", "d", "--admin-key", "secret"], valued, [])).toEqual({ error: expect.stringContaining("--admin-key") });
     expect(parseFlags(["--url"], valued, [])).toHaveProperty("error");
   });
+});
+
+test.each([undefined, null, "  "])("sparse V1 metadata (%s) cannot release an existing ID or change status", async value => {
+  const { t, call } = await fresh();
+  await runImport({ dir: DIR, actorEmail: ADMIN, call });
+  const read = () => t.run(ctx => ctx.db.query("workers").withIndex("by_legacy_id", q => q.eq("legacyId", "w_ben")).unique());
+  const before = await read();
+  const dir = editedExport(x => {
+    const ben = x.workers.find(w => w._id === "w_ben")!;
+    ben.department = ben.employeeId = value;
+    x.workers.push({ _id: "another", name: ben.name, employeeId: "e101", department: value, active: false, _creationTime: 1790000000000 });
+  });
+  for (const dryRun of [true, false, false]) {
+    const report = await runImport({ dir, actorEmail: ADMIN, call, dryRun });
+    expect(report.warnings.some(w => w.id === "another")).toBe(true);
+    expect(await read()).toEqual(before);
+  }
+  const other = await t.run(ctx => ctx.db.query("workers").withIndex("by_legacy_id", q => q.eq("legacyId", "another")).unique());
+  expect(other).toMatchObject({ active: false, department: "", employeeId: null });
+  expect(other?._id).not.toBe(before?._id);
+});
+
+test("invalid status and non-text metadata block V1 import before any write", async () => {
+  const { t, call } = await fresh();
+  const before = await snapshot(t);
+  for (const change of [{ active: null }, { employeeId: 7 }, { department: false }]) {
+    const dir = editedExport(x => Object.assign(x.workers[0], change));
+    await expect(runImport({ dir, actorEmail: ADMIN, call })).rejects.toThrow(/status|text/);
+    expect(await snapshot(t)).toEqual(before);
+  }
+});
+
+test("a sparse rerun reports retained fields and the effective unsupported schedule", async () => {
+  const { call, admin } = await fresh();
+  const partial = (omit: boolean) => editedExport(x => {
+    x.workers = x.workers.filter(w => w._id === "w_ben");
+    if (omit) delete x.workers[0].department;
+    x.schedules = x.schedules.filter(s => s._id === "s_night");
+    x.schedules[0].department = "Paint";
+    x.attendance = x.attendanceCorrections = x.attendanceCorrectionReversals = [];
+  });
+  await runImport({ dir: partial(false), actorEmail: ADMIN, call });
+  for (const dryRun of [true, false]) {
+    const report = await runImport({ dir: partial(true), actorEmail: ADMIN, call, dryRun });
+    expect(report.preflight.retainedMetadata).toEqual([{ id: "w_ben", fields: ["department"] }]);
+    expect(report.preflight.unsupportedSchedules[0].activeWorkers.map(w => w.id)).toEqual(["w_ben"]);
+    expect((await admin.as.query(api.schedules.list, {}))[0]).toMatchObject({ assignedWorkers: 1, supported: false });
+  }
+});
+
+test("an intervening edit invalidates the entire worker batch before a transfer", async () => {
+  const { t, call, admin } = await fresh();
+  await runImport({ dir: DIR, actorEmail: ADMIN, call });
+  const dir = editedExport(x => {
+    const ben = x.workers.find(w => w._id === "w_ben")!;
+    delete ben.employeeId;
+    delete ben.department;
+  });
+  const ben = (await t.run(ctx => ctx.db.query("workers").withIndex("by_legacy_id", q => q.eq("legacyId", "w_ben")).unique()))!;
+  await expect(runImport({ dir, actorEmail: ADMIN, call: async (fn, args) => {
+    if (fn === "importV1:workers") {
+      await admin.as.mutation(api.workers.update, {
+        workerId: ben._id, expectedSequence: ben.rosterSequence, employeeId: "0007", department: "Finishing",
+      });
+    }
+    return call(fn, args);
+  } })).rejects.toThrow(/Roster changed/);
+  expect(await t.run(ctx => ctx.db.get(ben._id))).toMatchObject({ employeeId: "0007", department: "Finishing" });
+  await runImport({ dir, actorEmail: ADMIN, call });
+  expect(await t.run(ctx => ctx.db.get(ben._id))).toMatchObject({ employeeId: "0007", department: "Finishing" });
+});
+
+test("clearing department recomputes all 101 future punched dates", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  const { t, call, admin } = await fresh();
+  const today = factoryDateOf(Date.now(), C.factory.defaultTimezone);
+  const dir = editedExport(x => {
+    x.workers = x.workers.filter(w => w._id === "w_ben");
+    x.schedules = [{ _id: "s_team", name: "Team", days: "[0,1,2,3,4,5,6]", startTime: "07:00", endTime: "15:00", active: true, department: "Paint" }];
+    x.attendance = Array.from({ length: 101 }, (_, i) => punch("future" + i, "w_ben", "clock_in", addDays(today, i + 1) + "T08:00:00"));
+    x.attendanceCorrections = x.attendanceCorrectionReversals = [];
+  });
+  await runImport({ dir, actorEmail: ADMIN, call });
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  const last = (await shiftOf(t, "w_ben", addDays(today, 101)))!;
+  expect(last.assignment).toBe("unique");
+  await admin.as.mutation(api.workers.update, { workerId: last.workerId, expectedSequence: 1, department: "" });
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  for (const day of [100, 101]) {
+    const date = addDays(today, day);
+    expect((await admin.as.query(api.workers.get, { workerId: last.workerId, date })).assignmentToday).toBe("none");
+    expect(await shiftOf(t, "w_ben", date)).toMatchObject({ assignment: "none", punchCount: 1 });
+  }
+}, 30_000);
+
+test("rollback holds unbound namesakes, keeps status and never maps by a reused employee ID", async () => {
+  const { t, admin, call } = await fresh();
+  const { workerId } = await admin.as.mutation(api.workers.create, { name: "Ben  Sample", department: "Other", employeeId: "E101" });
+  await admin.as.mutation(api.workers.setActive, { workerId, active: false });
+  const before = await snapshot(t);
+  const r = await runImport({ dir: DIR, dryRun: true, call, actorEmail: ADMIN });
+  expect(r.rollbackBlockers).toEqual([{ workerId, reasons: ["no verified V1 binding", "namesake", "V1 employee ID already held", "must remain inactive"] }]);
+  expect(r.v2Only.workers).toContainEqual(expect.objectContaining({ id: workerId, department: "Other", active: false }));
+  expect(await snapshot(t)).toEqual(before);
+});
+
+test("rollback checks existing bindings for missing identities and status drift without reactivating", async () => {
+  const { t, call, admin } = await fresh();
+  await runImport({ dir: DIR, call, actorEmail: ADMIN });
+  const ben = (await t.run(ctx => ctx.db.query("workers").withIndex("by_legacy_id", q => q.eq("legacyId", "w_ben")).unique()))!;
+  await admin.as.mutation(api.workers.setActive, { workerId: ben._id, active: false });
+  const before = await snapshot(t);
+  const check = (dir: string) => runImport({ dir, call, actorEmail: ADMIN, dryRun: true });
+  expect((await check(DIR)).rollbackBlockers).toContainEqual({ workerId: ben._id, reasons: ["V1 and V2 active status differ"] });
+  const dir = editedExport(x => { x.workers = x.workers.filter(w => w._id !== "w_ben"); });
+  expect((await check(dir)).rollbackBlockers).toContainEqual({ workerId: ben._id, reasons: ["bound worker missing from V1 export"] });
+  expect(await snapshot(t)).toEqual(before);
+});
+
+test("an oversized transfer cycle is refused before writing any row", async () => {
+  const { t, call } = await fresh();
+  const cycle = (offset: number) => editedExport(x => {
+    x.workers = Array.from({ length: 26 }, (_, i) => ({
+      _id: "worker" + i, name: "Sample", employeeId: "EMP" + ((i + offset) % 26), active: true, _creationTime: 1790000000000,
+    }));
+    x.attendance = x.attendanceCorrections = x.attendanceCorrectionReversals = x.schedules = [];
+  });
+  await runImport({ dir: cycle(0), actorEmail: ADMIN, call });
+  const before = await snapshot(t);
+  await expect(runImport({ dir: cycle(1), actorEmail: ADMIN, call })).rejects.toThrow(/atomic batch/);
+  expect(await snapshot(t)).toEqual(before);
 });

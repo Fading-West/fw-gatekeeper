@@ -383,7 +383,7 @@ const queries: Fx = {
       const w = worker(workerId) ?? WORKERS[0];
       const s = scheduleFor(w.department);
       return {
-        ...w, joinedAt: at("2026-03-02", "07:00"), deactivatedAt: w.active ? null : at("2026-11-20", "10:15"), consentAt: w.enrolled ? at("2026-11-03", "08:19") : null,
+        ...w, rosterSequence: 1, joinedAt: at("2026-03-02", "07:00"), deactivatedAt: w.active ? null : at("2026-11-20", "10:15"), consentAt: w.enrolled ? at("2026-11-03", "08:19") : null,
         enrolledVia: w.enrolled ? "dashboard" : null, scheduleToday: s ? { scheduleId: s.scheduleId, name: s.name, start: s.start, end: s.end } : null,
         assignmentToday: s ? "unique" : "none",
       };

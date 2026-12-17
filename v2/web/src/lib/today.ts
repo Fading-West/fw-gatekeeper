@@ -1,4 +1,5 @@
 // View logic for the Today worker list (pure, unit-tested).
+import { departmentLabel } from "../../../domain/workerFields";
 import type { TodayWorkerRow } from "../../../domain";
 import type { Tone } from "../ui";
 import { formatTime, formatWallTime } from "./time";
@@ -34,7 +35,7 @@ export function matchesFilter(w: TodayWorkerRow, f: WorkerFilter): boolean {
 export function filterWorkers(rows: TodayWorkerRow[], f: WorkerFilter, search: string): TodayWorkerRow[] {
   const q = search.trim().toLowerCase();
   return rows.filter(
-    (w) => matchesFilter(w, f) && (!q || w.name.toLowerCase().includes(q) || w.department.toLowerCase().includes(q)),
+    (w) => matchesFilter(w, f) && (!q || w.name.toLowerCase().includes(q) || departmentLabel(w.department).toLowerCase().includes(q)),
   );
 }
 

@@ -36,6 +36,7 @@ class Config:
     ui_port: int = 5555
     # "fwg_face" (real models) or "module:callable" returning a face kit (see face.py).
     face: str = "fwg_face"
+    face_authorized: bool = False  # explicit per-device approval for the deployed model pins
     # Without `timedatectl` (dev laptops) the kiosk cannot prove NTP sync; set true there.
     assume_ntp_synced: bool = False
     sync_interval_s: float | None = None  # default: kioskProtocol.syncIntervalSeconds

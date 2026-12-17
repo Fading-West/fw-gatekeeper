@@ -55,6 +55,8 @@ def ntp_synced() -> bool:
 class Kiosk:
     def __init__(self, cfg: Config, *, camera: Camera | None = None, api: Api | None = None,
                  clock=time.monotonic):
+        if cfg.face == "fwg_face" and cfg.face_authorized is not True:
+            raise ValueError("Recognition disabled. Confirm rights and site approval before enabling face_authorized.")
         self.cfg, self.clock = cfg, clock
         C = constants()
         Path(cfg.data_dir).mkdir(parents=True, exist_ok=True)
@@ -107,7 +109,7 @@ class Kiosk:
         if self.cfg.assume_ntp_synced:
             return True
         checked, value = self._ntp
-        if self.clock() - checked > 60:
+        if checked == 0 or self.clock() - checked > 60:
             self._ntp = (self.clock(), ntp_synced())
         return self._ntp[1]
 
@@ -199,6 +201,7 @@ class Kiosk:
                 self.dispatch(self._analyse(frame))
         self.dispatch(S.Tick(self.clock()))
         if frame is None:
+            self.latest = None
             time.sleep(0.2)
 
     def _analyse(self, frame):
@@ -302,14 +305,16 @@ class Kiosk:
                 "modelVersion": self.kit.pipeline.model_version,
                 "consentAgeMs": int(consent_age_ms + (self.clock() - t0) * 1000)}
         try:
-            r = self.api.post("/enroll", body)
+            r = self.api.post("/enroll/verified", body)
         except ApiError as e:
             return {"ok": False, "message": ENROLL_ERRORS.get(e.code if e.status else "NETWORK",
                                                               "Enrollment failed. Try again.")}
-        if r.get("status") == "pending":  # R-PIN-04: another supervisor or an admin approves it in the dashboard
-            return {"ok": True, "message": ENROLL_PENDING}
-        self.sync.wake()
-        return {"ok": True, "message": "Face saved. It works at this door after the next update (a few seconds)."}
+        if isinstance(r, dict) and r.get("status") == "pending":  # R-PIN-04: another supervisor or an admin approves it in the dashboard
+            reference = r.get("pendingId")
+            if not isinstance(reference, str) or not reference.strip():
+                return {"ok": False, "message": "Missing enrollment reference. Check the dashboard before retrying."}
+            return {"ok": True, "message": f"{ENROLL_PENDING} Reference {reference}"}
+        return {"ok": False, "message": "Enrollment was not confirmed. Check the dashboard before retrying."}
 
     # ------------------------------------------------------------------ display
     def display(self) -> dict:

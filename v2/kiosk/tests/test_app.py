@@ -121,15 +121,15 @@ def test_display_supervisor_manual_punch_and_enroll(tmp_path, fake, face_png):
         r = post(port, "/manual", {"workerId": "w2", "type": "in"}, tok)
         assert r["ok"] and r["message"].startswith("Clocked in Bo Chen at ")
         r = post(port, "/enroll/submit", {"worker": {"id": "w2"}, "consentAgeMs": 1000}, tok)
-        assert r == {"ok": True, "message": ENROLL_PENDING}
+        assert r == {"ok": True, "message": f"{ENROLL_PENDING} Reference pe1"}
         assert "approv" in ENROLL_PENDING and "dashboard" in ENROLL_PENDING
-        [(_, body, _)] = [x for x in fake.requests if x[0] == "/enroll"]
+        [(_, body, _)] = [x for x in fake.requests if x[0] == "/enroll/verified"]
         assert body["supervisorId"] == "m1" and body["supervisorPin"] == PIN and body["worker"] == {"id": "w2"}
         assert len(body["embeddings"]) == 3 and body["consentAgeMs"] >= 1000
-        fake.r_enroll = lambda b: (200, {"workerId": "w2", "templateUpdatedAt": 1, "rosterSequence": 1})  # older server
+        fake.r_enroll_verified = lambda b: (200, {"workerId": "w2", "templateUpdatedAt": 1, "rosterSequence": 1})  # older server
         r = post(port, "/enroll/submit", {"worker": {"id": "w2"}, "consentAgeMs": 1}, tok)
-        assert r["ok"] and r["message"].startswith("Face saved. It works at this door")
-        fake.fail["/enroll"] = [403]
+        assert not r["ok"] and "dashboard" in r["message"]
+        fake.fail["/enroll/verified"] = [403]
         assert post(port, "/enroll/submit", {"worker": {"id": "w2"}, "consentAgeMs": 1}, tok)["message"] == \
             "Your PIN was not accepted by the server."
         k.api.base = "http://127.0.0.1:9/kiosk/v1"  # offline: no offline enrollment
@@ -292,3 +292,32 @@ def test_pin_checked_while_a_sync_drops_the_supervisor_opens_no_session(tmp_path
     k.pinpad.check = slow_check
     r = k.pin(PIN)
     assert not r["ok"] and k.session is None and k.state.mode != S.SUPERVISOR
+
+
+def test_verified_enrollment_requires_a_pending_reference(monkeypatch):
+    from itertools import count
+    from types import SimpleNamespace
+
+    stamps = count(1)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+
+    class Capture:
+        clock = staticmethod(lambda: 0)
+        latest = property(lambda _: SimpleNamespace(ts_mono=next(stamps), bgr=None))
+        kit = SimpleNamespace(pipeline=SimpleNamespace(
+            model_version="synthetic", analyze=lambda _: SimpleNamespace(issue=None, embedding=unit(4))))
+
+    def submit(response):
+        def post(path, body):
+            assert path == "/enroll/verified"
+            assert body["worker"] == {"new": {"name": "Sample"}}
+            return response
+
+        capture = Capture()
+        capture.api = SimpleNamespace(post=post)
+        return Kiosk.enroll(capture, {"id": "s1", "pin": PIN}, {"new": {"name": "Sample"}}, 300)
+
+    assert submit({"status": "pending", "pendingId": "request-1"}) == {
+        "ok": True, "message": f"{ENROLL_PENDING} Reference request-1"}
+    for response in ({"status": "pending"}, {"status": "rejected"}, {"workerId": "old"}):
+        assert not submit(response)["ok"]

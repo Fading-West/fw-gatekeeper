@@ -28,6 +28,7 @@ import type * as members from "../members.js";
 import type * as records from "../records.js";
 import type * as schedules from "../schedules.js";
 import type * as settings from "../settings.js";
+import type * as shiftBoardImport from "../shiftBoardImport.js";
 import type * as today from "../today.js";
 import type * as workers from "../workers.js";
 
@@ -58,6 +59,7 @@ declare const fullApi: ApiFromModules<{
   records: typeof records;
   schedules: typeof schedules;
   settings: typeof settings;
+  shiftBoardImport: typeof shiftBoardImport;
   today: typeof today;
   workers: typeof workers;
 }>;

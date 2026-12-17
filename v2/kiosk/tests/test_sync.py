@@ -250,10 +250,64 @@ def test_non_200_on_punches_keeps_rows_pending(fake, store, api):
 
 
 def test_enroll_errors_surface_code(fake, api):
-    fake.fail["/enroll"] = [409]
+    fake.fail["/enroll/verified"] = [409]
     try:
-        api.post("/enroll", {})
+        api.post("/enroll/verified", {})
     except ApiError as e:
         assert e.status == 409 and e.code == "RECEIPT_UNKNOWN"
     else:
         raise AssertionError("expected ApiError")
+
+
+def test_roster_namesakes_without_employee_ids_keep_distinct_worker_ids(fake, store, api):
+    fake.workers = {wid: worker(wid, "Test Person", sequence=i)
+                    for i, wid in enumerate(("w1", "w2"), 1)}
+    # Also cover an older response omitting the optional field.
+    del fake.workers["w1"]["employeeId"]
+    sync = make_sync(store, api)
+    sync.cycle()
+
+    def ids():
+        return {w["worker_id"]: w["employee_id"] for w in store.workers()}
+
+    assert ids() == {"w1": None, "w2": None}
+    store.record_manual_punch(worker_id="w2", supervisor_id="m1", direction="in", type=None,
+                              occurred_at=T0, clock_synced=True)
+    fake.workers["w1"].update(employeeId="0007", sequence=3)
+    sync.cycle()
+    assert ids() == {"w1": "0007", "w2": None}
+    assert [p["workerId"] for p in fake.punches.values()] == ["w2"]
+    fake.workers["w1"].update(employeeId=None, sequence=4)
+    sync.cycle()
+    assert ids() == {"w1": None, "w2": None}
+    assert fake.applied == 4
+
+
+def test_optional_metadata_full_delta_and_bad_update_rollback(fake, store, api):
+    fake.workers = {key: worker(key, "Synthetic Same", sequence=i)
+                    for i, key in enumerate(("a", "b", "c"), 1)}
+    a, b, c = fake.workers.values()
+    del a["department"], a["employeeId"]
+    b.update(department=None, employeeId=None, active=False)
+    c.update(department="  ", employeeId="  ")
+    sync = make_sync(store, api)
+    assert sync.cycle()
+    assert all(w["department"] == "" and w["employee_id"] is None for w in store.workers())
+    assert {w["worker_id"]: w["active"] for w in store.workers()} == {"a": 1, "b": 0, "c": 1}
+    a.update(department=" Demo ", employeeId="0001", sequence=4)
+    assert sync.cycle()
+    del a["department"], a["employeeId"]
+    a.update(sequence=5, active=False)
+    assert sync.cycle()
+
+    def row():
+        return next(w for w in store.workers() if w["worker_id"] == "a")
+
+    assert (row()["department"], row()["employee_id"], row()["active"]) == ("Demo", "0001", 0)
+    a.update(department=None, employeeId=" ", sequence=6)
+    c.update(department=42, sequence=7)
+    assert not sync.cycle()
+    assert fake.applied == 5 and row()["department"] == "Demo"
+    c.update(department="")
+    assert sync.cycle()
+    assert fake.applied == 7 and row()["department"] == "" and row()["employee_id"] is None

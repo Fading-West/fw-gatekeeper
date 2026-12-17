@@ -1,4 +1,5 @@
 // /records: the day's scan log (incl. removed, manual, suspect) and the hours CSV export.
+import { departmentLabel } from "../../../domain/workerFields";
 import { useQuery } from "convex/react";
 import { useState } from "react";
 import type { FactoryDate, HoursRow, Id, PunchRow } from "../../../domain";
@@ -74,7 +75,7 @@ function Scans() {
             <option value="">Everyone</option>
             {workers?.map((w) => (
               <option key={w.workerId} value={w.workerId}>
-                {w.name}
+                {w.name} · {w.employeeId || w.workerId}
               </option>
             ))}
           </select>
@@ -135,7 +136,7 @@ function ScanTable({ rows }: { rows: PunchRow[] }) {
               <td className={cx("px-3 py-2 align-top font-semibold whitespace-nowrap", p.voided && "line-through")}>{formatTime(p.occurredAt, tz)}</td>
               <td className="px-3 py-2 align-top">
                 <span className="font-medium">{p.workerName}</span>
-                <span className="block text-xs text-muted">{p.department}</span>
+                <span className="block text-xs text-muted">{departmentLabel(p.department)} · {p.employeeId || p.workerId}</span>
                 <span className="block text-xs text-muted md:hidden">{howText(p)}</span>
                 <Markers p={p} className="mt-1 sm:hidden" />
               </td>
@@ -174,7 +175,7 @@ function Hours() {
     <>
       <p className="mb-3 max-w-prose text-sm text-muted">
         One row per worker per day with a scan, up to {MAX_EXPORT_DAYS} days. Days with a missing or doubled scan are left blank and marked "Needs review"
-        rather than guessed.
+        rather than guessed. For namesakes or missing employee IDs, use the 9-column file and match by Worker ID.
       </p>
       <div className="mb-3 flex flex-wrap items-end gap-3">
         <label className="flex flex-col gap-1 text-sm font-medium">
@@ -189,7 +190,12 @@ function Hours() {
           Show hours
         </Button>
         {rows && rows.length > 0 && shown && (
-          <Button onClick={() => downloadCsv(`hours-${shown.from}-to-${shown.to}`, hoursCsv(rows, tz))}>Download CSV</Button>
+          <>
+            <Button onClick={() => downloadCsv(`hours-${shown.from}-to-${shown.to}`, hoursCsv(rows, tz))}>Download CSV (8 columns)</Button>
+            <Button onClick={() => downloadCsv(`hours-with-worker-ids-${shown.from}-to-${shown.to}`, hoursCsv(rows, tz, "with-worker-ids"))}>
+              Download with worker IDs (9 columns)
+            </Button>
+          </>
         )}
       </div>
       {problem && <Notice tone="crit">{problem}</Notice>}
@@ -231,7 +237,7 @@ function HoursTable({ rows }: { rows: HoursRow[] }) {
               <td className="px-3 py-2 whitespace-nowrap">{formatDate(r.factoryDate)}</td>
               <td className="px-3 py-2">
                 {r.name}
-                {r.employeeId && <span className="text-xs text-muted"> {r.employeeId}</span>}
+                <span className="block text-xs text-muted">{departmentLabel(r.department)} · {r.employeeId || r.workerId}</span>
               </td>
               <td className="px-3 py-2 max-sm:hidden">{r.firstInAt != null ? formatTime(r.firstInAt, tz) : "–"}</td>
               <td className="px-3 py-2 max-sm:hidden">{r.lastOutAt != null ? formatTime(r.lastOutAt, tz) : "–"}</td>

@@ -83,6 +83,12 @@ export const signedEvidence = v.object({
   version: v.literal(2), digest: v.string(), punches: v.number(), corrections: v.number(), crossDay: v.number(),
 });
 
+// One bounded initial ShiftBoard batch. Bindings stay available after retirement.
+export const importState = v.union(v.literal("approved"), v.literal("applied"), v.literal("retired"), v.literal("cancelled"));
+export const sourceBinding = v.object({
+  sourceId: v.string(), workerId: v.id("workers"), approvedActive: v.boolean(),
+});
+
 export default defineSchema({
   ...authTables,
   // Builder A: index for the session-expiry cron (R-AUTH-03); shape unchanged.
@@ -148,6 +154,16 @@ export default defineSchema({
     .index("by_table_action", ["targetTable", "action", "at"]),
 
   // ------------------------------------------------------------ people
+  shiftBoardImports: defineTable({
+    digest: v.string(), inputHash: v.string(), reviewHash: v.string(), asOf: v.string(),
+    approvedBy: v.id("members"), approvedAt: v.number(),
+    state: importState,
+    // Cancellation releases the empty target. A committed batch owns it permanently.
+    current: v.boolean(),
+    appliedAt: nullable(v.number()), closedAt: nullable(v.number()),
+    bindings: v.array(sourceBinding), snapshotHash: nullable(v.string()),
+  }).index("by_current", ["current"]).index("by_review_hash", ["reviewHash"]),
+
   workers: defineTable({
     name: v.string(),
     employeeId: nullable(v.string()), // trimmed, uppercase; unique across all workers
@@ -185,6 +201,8 @@ export default defineSchema({
     supervisorId: v.id("members"),
     /** Re-enroll target; for a new worker, set on approval. */
     workerId: nullable(v.id("workers")),
+    // Existing worker revision, null for new. Absent on legacy rows that require recapture.
+    targetSequence: v.optional(nullable(v.number())),
     newWorker: nullable(v.object({ name: v.string(), employeeId: nullable(v.string()), department: v.string() })),
     /** Mean template; null once decided (approval moves it to the worker). */
     template: nullable(v.object({ embedding: v.array(v.float64()), modelVersion: v.string(), consentAt: v.number(), kept: v.array(v.number()) })),

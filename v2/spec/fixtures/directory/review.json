@@ -1,0 +1,11 @@
+{
+  "inputSha256": "9aba8f7b07a8c2245fbf6fc5f46f4965a663a44c3645f5fa344825f3e0a91ceb",
+  "reviewedBy": "Synthetic reviewer",
+  "asOf": "2026-12-15",
+  "decisions": [
+    { "employeeId": "0007", "action": "keep", "workerId": "worker-a" },
+    { "employeeId": "DEMO-08", "action": "create" },
+    { "employeeId": "0009", "action": "create" },
+    { "employeeId": "DEMO-10", "action": "exclude" }
+  ]
+}

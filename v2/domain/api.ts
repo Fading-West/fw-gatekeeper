@@ -303,6 +303,7 @@ export interface WorkerRow {
 }
 
 export interface WorkerDetail extends WorkerRow {
+  rosterSequence: number;
   joinedAt: EpochMs;
   deactivatedAt: EpochMs | null;
   consentAt: EpochMs | null;
@@ -346,6 +347,7 @@ export interface PendingEnrollmentView {
   expiresAt: EpochMs;
   /** false when the viewer is that member: someone else must approve */
   canApprove: boolean;
+  needsRecapture?: boolean;
 }
 
 /** data of ConvexError code QUALITY_REJECTED */

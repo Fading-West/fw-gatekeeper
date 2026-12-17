@@ -26,7 +26,7 @@ padding:14px 20px;border-radius:10px;border:0;margin:6px}button{background:#fff;
 .pad{position:fixed;inset:0;background:#000d;display:none;align-items:center;justify-content:center}
 .pad>div{background:#1d232b;padding:28px;border-radius:16px;max-width:760px;width:94vw;max-height:94vh;overflow:auto}
 .keys{display:grid;grid-template-columns:repeat(3,1fr)}.keys button{font-size:40px;padding:18px}
-#pin{font-size:40px;letter-spacing:12px;text-align:center;width:100%}.msg{min-height:1.4em;color:#ffd27a}
+#pin{font-size:40px;letter-spacing:12px;text-align:center;width:100%}.msg{overflow-wrap:anywhere;min-height:1.4em;color:#ffd27a}
 h2{margin:8px 0}.row{display:flex;flex-wrap:wrap;align-items:center}
 </style></head><body class="ready">
 <header><span id="kiosk"></span><span id="clock"></span></header>
@@ -39,7 +39,7 @@ h2{margin:8px 0}.row{display:flex;flex-wrap:wrap;align-items:center}
 <h2>Record a punch</h2><div class="row"><select id="w"></select>
 <button onclick="manual('in')">Clock in</button><button onclick="manual('out')">Clock out</button></div>
 <h2>Enroll a face</h2><div class="row"><select id="ew"></select><input id="nn" placeholder="or new name">
-<input id="nd" placeholder="department"><input id="ne" placeholder="employee ID (optional)"></div>
+<input id="nd" placeholder="department (optional)"><input id="ne" placeholder="employee ID (optional)"></div>
 <label class="row"><input type="checkbox" id="consent" onchange="consentAt=performance.now()">
 The worker agrees to have a face template saved for clocking in.</label>
 <button onclick="enroll()">Look at the camera and start</button>
@@ -57,14 +57,15 @@ function openPad(){$('pin').value='';$('pinmsg').textContent='';$('pad').style.d
 function closePad(){$('pad').style.display='none'}
 async function sendPin(){const r=await post('/pin',{pin:$('pin').value});$('pin').value='';
 if(!r.ok){$('pinmsg').textContent=r.message;return}tok=r.token;closePad();$('supname').textContent='Supervisor: '+r.name;
-const ws=(await post('/workers')).workers||[];for(const s of [$('w'),$('ew')]){s.innerHTML='<option value="">Choose a worker</option>'+
-ws.map(w=>`<option value="${w.worker_id}">${w.name.replace(/</g,'&lt;')}${w.active?'':' (inactive)'}</option>`).join('')}
+const ws=(await post('/workers')).workers||[];for(const s of [$('w'),$('ew')]){s.replaceChildren(new Option('Choose a worker',''),
+...ws.map(w=>new Option(`${w.name} · ${w.department||'Unknown department'} · ${w.employee_id?'ID '+w.employee_id+' · ':''}Worker ${w.worker_id}${w.active?'':' (inactive)'}`,w.worker_id)))}
 resetSup();$('supmsg').textContent='';$('sup').style.display='flex'}
 async function manual(t){if(!$('w').value){$('supmsg').textContent='Choose a worker first.';return}
 const r=await post('/manual',{workerId:$('w').value,type:t});$('supmsg').textContent=r.message}
 async function enroll(){if(!$('consent').checked){$('supmsg').textContent='Tick the consent box first.';return}
+if($('ew').value&&['nn','nd','ne'].some(id=>$(id).value.trim())){$('supmsg').textContent='Choose an existing worker or enter a new one. Clear the other fields.';return}
 const w=$('ew').value?{id:$('ew').value}:{new:{name:$('nn').value.trim(),department:$('nd').value.trim(),employeeId:$('ne').value.trim()||null}};
-if(!w.id&&(!w.new.name||!w.new.department)){$('supmsg').textContent='Choose a worker or type a name and department.';return}
+if(!w.id&&!w.new.name){$('supmsg').textContent='Choose a worker or type a name.';return}
 $('supmsg').textContent='Hold still and look at the camera…';
 const r=await post('/enroll/submit',{worker:w,consentAgeMs:Math.round(performance.now()-consentAt)});$('supmsg').textContent=r.message;
 if(r.ok)resetSup()}

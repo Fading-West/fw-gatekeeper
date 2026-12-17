@@ -1,5 +1,5 @@
 // v1 -> v2 import and re-import (CONTRACT 10, docs/CUTOVER.md). Owner: builder A.
-// Usage: npm run import:v1 -- --export DIR --actor-email E [--dry-run] [--report FILE] [--url URL --confirm-target HOST]
+// Usage: npm run import:v1 -- --export DIR --actor-email E [--dry-run] [--check-rollback] [--report FILE] [--url URL --confirm-target HOST]
 // DIR is an unzipped `npx convex export` (<table>/documents.jsonl). Without --url the target is the local backend
 // (`npx convex run`). With --url the admin key comes from env CONVEX_DEPLOY_KEY (never argv), and any host other
 // than localhost also needs --confirm-target <that host>. Rerunning updates what changed in v1 (v1 is authoritative)
@@ -12,7 +12,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { comparePunches, isSupportedSchedule, pairPunches, resolveSchedule } from "../domain/engine";
 import { addDays, factoryDateOf, wallTimeOf } from "../domain/time";
 import type { EffectivePunch, Id, PunchRef, ScheduleDef } from "../domain/types";
-import { parseV1Days, parseV1Timestamp, V1_KIOSK_DIRECTION } from "../domain/v1";
+import { IMPORT_PROTOCOL, type ImportRoster, parseV1Days, parseV1Timestamp, V1_KIOSK_DIRECTION } from "../domain/v1";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type Call = (fn: string, args: Record<string, unknown>) => Promise<any>;
@@ -23,7 +23,7 @@ type Row = Record<string, any>;
  * not its size: each row recomputes D-1..D+1 for its worker, and a dry run also replays its worker, kiosk and punch
  * first (a department change recomputes that worker's today, and schedules its later dates in pages). Measured worst
  * case is about 50 index ranges per row (a dry-run punch after a department change), so 25 rows use about 1,300 of
- * Convex's 4,096 per transaction. Employee ID releases go in their own batches of MAX_ROWS (see runImport).
+ * Convex's 4,096 per transaction. Connected employee ID transfers must fit in one batch.
  */
 const MAX_ROWS = 25;
 const MAX_BYTES = 90_000; // stays under the OS limit for one `npx convex run` argument
@@ -94,7 +94,7 @@ function dependencies(table: Table, data: Record<Table, Row[]>): (row: Row) => D
   return () => [];
 }
 
-const size = (x: unknown) => JSON.stringify(x).length;
+const size = (x: unknown) => Buffer.byteLength(JSON.stringify(x));
 
 /**
  * Batches of <= MAX_ROWS rows and <= MAX_BYTES (rows plus dry-run context). Employee ID collisions are planned
@@ -145,13 +145,21 @@ export interface EmployeeIdPlan {
  */
 export function planEmployeeIds(workers: Row[], holders: Array<{ legacyId: string | null; employeeId: string }>): EmployeeIdPlan {
   const inExport = new Set(workers.map((w) => w._id as string));
+  if (inExport.size !== workers.length || workers.some(w => typeof w._id !== "string" || !w._id.trim())) {
+    throw new Error("Missing or duplicate V1 worker identity. Check the export before importing.");
+  }
+  // Validate the whole export before releasing any employee ID.
+  if (workers.some(w => (w.employeeId != null && typeof w.employeeId !== "string")
+      || (w.department != null && typeof w.department !== "string"))) {
+    throw new Error("Worker department and employee ID must be text or null.");
+  }
   const old = new Map<string, string>();
   const outside = new Map<string, string>(); // ID -> who holds it outside the export
   for (const h of holders) {
     if (h.legacyId && inExport.has(h.legacyId)) old.set(h.legacyId, h.employeeId);
     else outside.set(h.employeeId, h.legacyId ? `worker ${h.legacyId}, which is not in this export` : "a v2-only worker");
   }
-  const final = new Map(workers.map((w) => [w._id as string, employeeKey(w.employeeId)]));
+  const final = new Map(workers.map((w) => [w._id as string, employeeKey(w.employeeId) ?? old.get(w._id) ?? null]));
   const reasons = new Map<string, string>();
   // ID -> the v1 workers whose planned ID it currently is.
   const claims = () => {
@@ -180,7 +188,48 @@ export function planEmployeeIds(workers: Row[], holders: Array<{ legacyId: strin
   return { final, release, warnings };
 }
 
+/** Pack connected transfers together. Refuse oversized chains before writing any table. */
+function workerBatches(workers: Row[], plan: EmployeeIdPlan) {
+  const byId = new Map(workers.map(w => [w._id, w]));
+  const claimant = new Map(workers.filter(w => w.employeeId).map(w => [w.employeeId, w._id]));
+  const neighbors = new Map<string, string[]>();
+  for (const [owner, id] of Object.entries(plan.release)) {
+    const next = claimant.get(id);
+    if (!next) throw new Error("Unresolved employee ID transfer.");
+    neighbors.set(owner, [...(neighbors.get(owner) ?? []), next]);
+    neighbors.set(next, [...(neighbors.get(next) ?? []), owner]);
+  }
+  const batches: { rows: Row[]; release: Record<string, string>; context?: never }[] = [];
+  let batch = { rows: [] as Row[], release: {} as Record<string, string> };
+  for (const worker of workers) {
+    if (!byId.has(worker._id)) continue;
+    const group: Row[] = [];
+    const pending = [worker._id];
+    while (pending.length) {
+      const id = pending.pop()!;
+      const row = byId.get(id);
+      if (!row) continue;
+      byId.delete(id);
+      group.push(row);
+      pending.push(...neighbors.get(id) ?? []);
+    }
+    const release = Object.fromEntries(group.filter(w => Object.prototype.hasOwnProperty.call(plan.release, w._id)).map(w => [w._id, plan.release[w._id]]));
+    if (group.length > MAX_ROWS || size({ rows: group, release }) > MAX_BYTES) {
+      throw new Error("Employee ID transfer exceeds one atomic batch. Reconcile before importing.");
+    }
+    if (batch.rows.length + group.length > MAX_ROWS || size(batch) + size({ rows: group, release }) > MAX_BYTES) {
+      batches.push(batch);
+      batch = { rows: [], release: {} };
+    }
+    batch.rows.push(...group);
+    Object.assign(batch.release, release);
+  }
+  if (batch.rows.length) batches.push(batch);
+  return batches;
+}
+
 export interface Preflight {
+  retainedMetadata: { id: string; fields: string[] }[];
   unsupportedSchedules: Array<{ id: string; name: string; days: string; start: string; end: string; department: string | null; active: boolean; activeWorkers: Array<{ id: string; name: string }> }>;
   overnightPairs: Array<{ workerId: string; name: string; inId: string; outId: string; inAt: string; outAt: string; inDate: string; outDate: string; hours: number }>;
   /**
@@ -196,8 +245,17 @@ export interface Preflight {
 }
 
 /** Export-wide checks that no single batch can see. `tz` is the target's factory time zone. */
-export function preflight(dir: string, tz: string): Preflight {
-  const workers = readTable(dir, "workers");
+export function preflight(dir: string, tz: string, roster: ImportRoster["workers"] = [], source = readTable(dir, "workers")): Preflight {
+  const prior = new Map(roster.map(w => [w.legacyId, w]));
+  const retainedMetadata: Preflight["retainedMetadata"] = [];
+  const workers = source.map((w): Row => {
+    const old = prior.get(w._id);
+    const fields = [];
+    if (!employeeKey(w.employeeId) && old?.employeeId) fields.push("employeeId");
+    if (!w.department?.trim() && old?.department) fields.push("department");
+    if (fields.length) retainedMetadata.push({ id: w._id, fields });
+    return { ...w, department: w.department?.trim() || old?.department || "" };
+  });
   const kiosks = readTable(dir, "kiosks");
   const attendance = readTable(dir, "attendance");
   const corrections = readTable(dir, "attendanceCorrections");
@@ -297,7 +355,7 @@ export function preflight(dir: string, tz: string): Preflight {
   }
 
   return {
-    unsupportedSchedules, overnightPairs, timestampTies, duplicateEmployeeIds,
+    retainedMetadata, unsupportedSchedules, overnightPairs, timestampTies, duplicateEmployeeIds,
     unknownKioskRefs: [...refs.values()],
     unknownKioskTypes: kiosks.filter((k) => !V1_KIOSK_DIRECTION[String(k.type)]).map((k) => ({ id: k._id, name: String(k.name ?? ""), type: k.type ?? null })),
     unknownEventTypes: [...events.values()],
@@ -325,46 +383,84 @@ export interface ImportReport {
   /** Worker-days recomputed, each in the same transaction as the evidence it depends on (dry run: that would be). */
   recomputed: number;
   preflight: Preflight;
+  rollbackBlockers: { workerId: string; reasons: string[] }[];
   /** Rows created in v2 (no v1 id). The importer never changes or deletes them. */
   v2Only: Record<Table, Array<Record<string, unknown>>>;
+}
+
+// V1 refuses active namesakes and can reactivate an inactive employee ID owner.
+// Only a verified legacy binding permits replay. Metadata can veto, never establish, a match.
+function rollbackBlockers(source: Row[], rows: ImportReport["v2Only"], roster: ImportRoster, dryRun: boolean) {
+  const nameKey = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+  const legacy = new Map(source.map(w => [w._id, w.active]));
+  const names = new Set(source.filter(w => w.active).map(w => nameKey(w.name)));
+  const ids = new Set(source.map(w => employeeKey(w.employeeId)));
+  const holds = new Map<string, string[]>();
+  for (const w of roster.workers) {
+    if (w.legacyId === null) continue;
+    if (!legacy.has(w.legacyId)) holds.set(w.workerId, ["bound worker missing from V1 export"]);
+    else if (dryRun && legacy.get(w.legacyId) !== w.active) holds.set(w.workerId, ["V1 and V2 active status differ"]);
+  }
+  const counts = new Map<string, number>();
+  for (const w of rows.workers) {
+    const name = nameKey(String(w.name));
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  for (const w of rows.workers) {
+    const name = nameKey(String(w.name));
+    const reasons = ["no verified V1 binding"];
+    if (names.has(name) || counts.get(name)! > 1) reasons.push("namesake");
+    if (w.employeeId && ids.has(employeeKey(w.employeeId))) reasons.push("V1 employee ID already held");
+    if (!w.active) reasons.push("must remain inactive");
+    holds.set(String(w.id), reasons);
+  }
+  for (const r of [...rows.attendance, ...rows.corrections]) {
+    const id = String(r.workerId);
+    if (!holds.has(id) && !legacy.has(r.workerLegacyId)) holds.set(id, ["missing V1 worker for evidence"]);
+  }
+  return [...holds].map(([workerId, reasons]) => ({ workerId, reasons }));
 }
 
 export async function runImport(opts: { dir: string; actorEmail: string; dryRun?: boolean; call: Call; target?: string }): Promise<ImportReport> {
   const dryRun = Boolean(opts.dryRun);
   const data = prepare(opts.dir);
-  const { timezone, timezoneLocked } = await opts.call("importV1:status", {});
+  if (data.workers.some(w => typeof w.name !== "string" || !w.name.trim())) throw new Error("Missing worker name in V1 export.");
+  if (data.workers.some(w => typeof w.active !== "boolean")) throw new Error("Missing worker status in V1 export.");
+  const { timezone, timezoneLocked, protocol } = await opts.call("importV1:status", {});
+  if (protocol !== IMPORT_PROTOCOL) throw new Error("Incompatible import protocol. Use a matching importer and backend.");
+  const roster: ImportRoster = await opts.call("importV1:employeeIds", { protocol });
+  let expectedSequence = roster.sequence;
+  const links = roster.workers.flatMap(w => w.legacyId === null ? [] : [w.legacyId]);
+  const held = roster.workers.flatMap(w => w.employeeId === null ? [] : [w.employeeId]);
+  if (roster.workers.some(w => !w.workerId?.trim() || typeof w.active !== "boolean") ||
+      new Set(roster.workers.map(w => w.workerId)).size !== roster.workers.length ||
+      !Number.isSafeInteger(expectedSequence) || expectedSequence < 0 || links.some(id => !id.trim()) ||
+      new Set(links).size !== links.length || new Set(held).size !== held.length || held.some(id => employeeKey(id) !== id)) {
+    throw new Error("Invalid or ambiguous target roster. Reconcile before importing.");
+  }
+  const plan = planEmployeeIds(data.workers, roster.workers.flatMap(w =>
+    w.employeeId ? [{ legacyId: w.legacyId, employeeId: w.employeeId }] : []));
   const report: ImportReport = {
     target: opts.target ?? "", dryRun, timezone, timezoneLocked, counts: {} as ImportReport["counts"], skipped: [], warnings: [], changes: [], recomputed: 0,
-    preflight: preflight(opts.dir, timezone), v2Only: {} as ImportReport["v2Only"],
+    rollbackBlockers: [], preflight: preflight(opts.dir, timezone, roster.workers, data.workers), v2Only: {} as ImportReport["v2Only"],
   };
   const touched = new Set<string>();
-  const plan = planEmployeeIds(data.workers, await opts.call("importV1:employeeIds", {}));
-  data.workers = data.workers.map((w) => ({ ...w, employeeId: plan.final.get(w._id) ?? null }));
-  const releases = Object.entries(plan.release);
-  const releasedBy = new Map(releases.map(([w, id]) => [id, w]));
-  // The releases a workers batch depends on: its rows' own (to report their old ID) and those of the IDs they take.
-  const releaseFor = (rows: Row[]) => {
-    const out = Object.fromEntries(rows.flatMap((w): Array<[string, string]> => {
-      const holder = w.employeeId ? releasedBy.get(w.employeeId) : undefined;
-      return [...(plan.release[w._id] ? [[w._id, plan.release[w._id]] as [string, string]] : []), ...(holder ? [[holder, w.employeeId] as [string, string]] : [])];
-    }));
-    return Object.keys(out).length ? { release: out } : {};
-  };
-  const send = (table: Table, batch: Record<string, unknown>) =>
-    dryRun ? opts.call("importV1:dryRun", { table, batch }) : opts.call(`importV1:${table}`, batch);
+  // Reserve retained IDs in the plan without converting omitted fields into edits.
+  const sourceWorkers = data.workers; // Rollback checks need the original V1 owners, including rejected claims.
+  data.workers = data.workers.map(w => employeeKey(w.employeeId) ? { ...w, employeeId: plan.final.get(w._id) } : w);
+  const groups = workerBatches(data.workers, plan);
   for (const table of TABLES) {
     const c = (report.counts[table] = { rows: data[table].length, created: 0, updated: 0, unchanged: 0, skipped: 0, warnings: 0 });
     if (table === "workers") {
       c.warnings += plan.warnings.length;
       report.warnings.push(...plan.warnings);
-      // Every release before any ID is assigned, in capped batches: one transaction for all of them can exceed limits.
-      for (let i = 0; i < releases.length; i += MAX_ROWS) {
-        await send(table, { rows: [], actorEmail: opts.actorEmail, release: Object.fromEntries(releases.slice(i, i + MAX_ROWS)) });
-      }
     }
-    for (const b of batches(table, data, dryRun)) {
-      const batch = { rows: b.rows, actorEmail: opts.actorEmail, ...(b.context ? { context: b.context } : {}), ...(table === "workers" ? releaseFor(b.rows) : {}) };
-      const r = await send(table, batch);
+    for (const b of table === "workers" ? groups : batches(table, data, dryRun)) {
+      const batch = { protocol, expectedSequence, rows: b.rows, actorEmail: opts.actorEmail,
+        ...(b.context ? { context: b.context } : {}), ...("release" in b ? { release: b.release } : {}) };
+      const r = dryRun ? await opts.call("importV1:dryRun", { table, batch }) : await opts.call(`importV1:${table}`, batch);
+      if (!Number.isSafeInteger(r.sequence) || r.sequence < expectedSequence) throw new Error("Missing or invalid roster revision.");
+      expectedSequence = r.sequence;
       c.created += r.created;
       c.updated += r.updated;
       c.unchanged += r.unchanged;
@@ -381,12 +477,13 @@ export async function runImport(opts: { dir: string; actorEmail: string; dryRun?
     const rows: Array<Record<string, unknown>> = [];
     let cursor: string | null = null;
     do {
-      const page: { rows: Array<Record<string, unknown>>; cursor: string | null } = await opts.call("importV1:v2Only", { table, cursor });
+      const page: { rows: Array<Record<string, unknown>>; cursor: string | null } = await opts.call("importV1:v2Only", { table, cursor, protocol, expectedSequence });
       rows.push(...page.rows);
       cursor = page.cursor;
     } while (cursor);
     report.v2Only[table] = rows;
   }
+  report.rollbackBlockers = rollbackBlockers(sourceWorkers, report.v2Only, roster, dryRun);
   return report;
 }
 
@@ -410,6 +507,7 @@ export function summarize(r: ImportReport, reportPath?: string): string {
   list("Skipped rows (not imported)", r.skipped, (s) => `${s.table} ${s.id}: ${s.reason}`);
   list("Warnings (rows imported or kept)", r.warnings, (s) => `${s.table} ${s.id}: ${s.reason}`);
   const p = r.preflight;
+  list("Retained worker metadata (review intentional clears)", p.retainedMetadata, w => `${w.id}: ${w.fields.join(", ")}`);
   list("Unsupported (overnight or 24-hour) schedules", p.unsupportedSchedules, (s) =>
     `${s.name} ${s.start}-${s.end} ${s.days || "no days"}${s.department ? ` [${s.department}]` : ""}${s.active ? "" : " (inactive)"}: ${s.activeWorkers.length} active workers${s.activeWorkers.length ? ` (${s.activeWorkers.slice(0, 5).map((w) => w.name).join(", ")}${s.activeWorkers.length > 5 ? ", ..." : ""})` : ""}`);
   list("Punch pairs that cross midnight", p.overnightPairs, (x) => `${x.name || x.workerId}: ${x.inAt} -> ${x.outAt} (${x.hours} h)`);
@@ -420,6 +518,7 @@ export function summarize(r: ImportReport, reportPath?: string): string {
   list("Kiosks with an unknown type (not imported)", p.unknownKioskTypes, (k) => `${k.name} (${k.id}): ${String(k.type)}`);
   list("Unknown event types (not imported)", p.unknownEventTypes, (e) => `${e.eventType}: ${e.rows} rows`);
   L.push("", `v2-only records (never changed by the importer): ${TABLES.map((t) => `${t} ${r.v2Only[t]?.length ?? 0}`).join(", ")}`);
+  list("Hold V1 rollback for identity review", r.rollbackBlockers, w => `${w.workerId}: ${w.reasons.join(", ")}`);
   if (reportPath) L.push(`Full report: ${reportPath}`);
   return L.join("\n");
 }
@@ -495,10 +594,10 @@ export function parseFlags(argv: string[], valued: string[], booleans: string[])
   return out;
 }
 
-const USAGE = "Usage: npm run import:v1 -- --export DIR --actor-email EMAIL [--dry-run] [--report FILE] [--url URL --confirm-target HOST]";
+const USAGE = "Usage: npm run import:v1 -- --export DIR --actor-email EMAIL [--dry-run] [--check-rollback] [--report FILE] [--url URL --confirm-target HOST]";
 
 async function main(argv: string[]) {
-  const flags = parseFlags(argv, ["--export", "--actor-email", "--report", "--url", "--confirm-target"], ["--dry-run"]);
+  const flags = parseFlags(argv, ["--export", "--actor-email", "--report", "--url", "--confirm-target"], ["--dry-run", "--check-rollback"]);
   if ("error" in flags || !flags.export || !flags["actor-email"]) {
     console.error("error" in flags ? `${flags.error}\n${USAGE}` : USAGE);
     process.exit(2);
@@ -508,12 +607,14 @@ async function main(argv: string[]) {
     console.error(target.error);
     process.exit(1);
   }
-  const dryRun = flags["dry-run"] === true;
+  const checkRollback = flags["check-rollback"] === true;
+  const dryRun = checkRollback || flags["dry-run"] === true;
   const reportPath = typeof flags.report === "string" ? flags.report : `import-v1-report${dryRun ? "-dry-run" : ""}.json`;
   console.error(`Target: ${target.label}${dryRun ? " (dry run: every batch is rolled back)" : " (writing)"}`);
   const report = await runImport({ dir: flags.export as string, actorEmail: flags["actor-email"] as string, dryRun, call: callFor(target), target: target.label });
   writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
   console.log(summarize(report, reportPath));
+  if (checkRollback && report.rollbackBlockers.length) process.exitCode = 1;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

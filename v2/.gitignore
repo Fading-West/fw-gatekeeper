@@ -19,3 +19,5 @@ eval/out/
 # import and hours-comparison reports (may name real workers)
 import-v1-report*.json
 hours-compare*.csv
+# local import rehearsal database and journal
+*.rehearsal.sqlite*

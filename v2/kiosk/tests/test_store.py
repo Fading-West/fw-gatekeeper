@@ -171,3 +171,31 @@ def test_no_image_columns(store):
     cols = {r["name"] for t in ("roster", "outbox_punches", "outbox_attempts")
             for r in store.q(f"PRAGMA table_info({t})")}
     assert not cols & {"photo", "image", "jpeg", "frame"}
+
+
+def test_sparse_full_refresh_retains_only_same_worker_metadata(store):
+    old = dict(roster_row("old", unit(1)), employeeId="0001")
+    store.apply_roster("full", [old, roster_row("removed", unit(2))])
+    rows = [roster_row("old", None, active=False), roster_row("other", None)]
+    for row in rows:
+        row["name"] = "Same"
+        del row["department"], row["employeeId"]
+    store.apply_roster("full", rows)
+    assert {w["worker_id"]: (w["employee_id"], w["department"], w["active"]) for w in store.workers()} == {
+        "old": ("0001", "Paint", 0), "other": (None, "", 1)}
+    assert store.templates(MODEL) == {}
+
+
+def test_sparse_transfer_hides_ambiguous_labels_without_losing_deactivation(store):
+    a = dict(roster_row("a", unit(1)), name="Same", employeeId="0007")
+    b = dict(roster_row("b", None, seq=2), name="Same")
+    store.apply_roster("full", [a, b])
+    del a["employeeId"]
+    a.update(sequence=3, active=False)
+    b.update(sequence=4, employeeId="0007")
+    store.apply_roster("delta", [a, b])
+    assert [(w["worker_id"], w["active"], w["employee_id"]) for w in store.workers()] == [
+        ("a", 0, None), ("b", 1, None)]
+    assert not store.templates(MODEL)
+    store.apply_roster("delta", [dict(a, employeeId=None, sequence=5)])
+    assert store.workers()[1]["employee_id"] == "0007"

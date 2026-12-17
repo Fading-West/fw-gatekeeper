@@ -30,11 +30,11 @@ describe("compare-hours", () => {
     ]);
     const by = Object.fromEntries(rows.map((r) => [r.name, r]));
     expect(by["Ana Testa"]).toMatchObject({ status: "match", diff: 0 });
-    expect(by["Ben, Sample"]).toMatchObject({ status: "match", v1: null, v2: null, note: "v1: repeated clock-in before clock-out; v2 withheld: repeated_in" });
+    expect(by["Ben, Sample"]).toMatchObject({ status: "match", v1: null, v2: null, note: "v1: repeated clock-in before clock-out; v2 withheld: repeated_in; review employee ID (V2: blank)" });
     expect(by["=Cy"]).toMatchObject({ status: "differs", diff: 0.25 });
     expect(by["Dee Duplicate"]).toMatchObject({ status: "only in v1", v1: 4 });
     expect(by["Vee Only"]).toMatchObject({ status: "only in v2", v2: 3 });
-    expect(toCsv(rows).split("\n")[0]).toBe("Date,Worker,Employee ID,v1 hours,v2 hours,v2 - v1,Status,Note");
+    expect(toCsv(rows, "with-worker-ids").split("\n")[0]).toBe("Date,Worker,Employee ID,v1 hours,v2 hours,v2 - v1,Status,Note,V1 Worker ID,V2 Worker ID");
   });
 
   test("compares elapsed milliseconds at the precision used by the exported hours", () => {
@@ -45,4 +45,31 @@ describe("compare-hours", () => {
     expect(compareHours(rows, [shift])).toEqual([expect.objectContaining({ status: "match", v1: 0.01, v2: 0.01, diff: 0 })]);
     expect(compareHours(rows, [{ ...shift, hoursMs: 54_001 }])).toEqual([expect.objectContaining({ status: "differs", diff: 0.01 })]);
   });
+});
+
+test("namesakes reconcile without either optional column and refuse ambiguous internal keys", () => {
+  const rows = readV1Csv("Worker,Hours,Note,Worker ID\nSample,8,,a\nSample,7,,b", "2026-12-09");
+  const compared = compareHours(rows, [v2("b", 7), v2("a", 8)]);
+  expect(compared.map(r => [r.status, r.employeeId, r.v1WorkerId, r.v2WorkerId])).toEqual([
+    ["match", "", "a", "id_a"], ["match", "", "b", "id_b"],
+  ]);
+  expect(toCsv(compared, "with-worker-ids")).toContain(",a,id_a");
+  expect(() => compareHours([rows[0], rows[0]], [])).toThrow(/duplicate/);
+  expect(() => compareHours([{ ...rows[0], workerId: "" }], [])).toThrow(/Missing/);
+  expect(() => compareHours(rows, [v2("a", 7), v2("a", 8)])).toThrow(/duplicate/);
+});
+
+test("an ID transfer cannot give two matching workers the same label or hide a discrepancy", () => {
+  const v1 = readV1Csv("Worker,Hours,Note,Worker ID,Employee ID\nSame,8,,a,E101\nSame,8,,b,", "2026-12-09");
+  const rows = compareHours(v1, [v2("a", 8), { ...v2("b", 8), employeeId: "E101" }]);
+  expect(rows.map(r => [r.status, r.employeeId, r.identityWarning])).toEqual([["match", "E101", true], ["match", "", true]]);
+  const legacy = parseCsv(toCsv(rows));
+  const extended = parseCsv(toCsv(rows, "with-worker-ids"));
+  expect(legacy[0].join(",")).toBe("Date,Worker,Employee ID,v1 hours,v2 hours,v2 - v1,Status,Note");
+  expect(legacy[2][7]).toContain("E101");
+  expect(legacy.every(row => row.length === 8)).toBe(true);
+  expect(extended.every(row => row.length === 10)).toBe(true);
+  expect(extended.map(row => row.slice(0, 8))).toEqual(legacy);
+  const noIds = readV1Csv("\uFEFFWorker,Hours,Note,Worker ID\nSame,8,,b", "2026-12-09");
+  expect(compareHours(noIds, [{ ...v2("b", 8), employeeId: "007" }])[0]).toMatchObject({ employeeId: "", identityWarning: false });
 });

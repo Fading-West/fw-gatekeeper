@@ -1,11 +1,12 @@
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vitest";
 import People from "./People";
-const mocks = vi.hoisted(() => ({ create: vi.fn(), navigate: vi.fn() }));
-vi.mock("convex/react", () => ({ useQuery: () => [], useMutation: () => mocks.create }));
-vi.mock("../lib/session", () => ({ useSession: () => ({ isAdmin: true, canEdit: true }), useNow: () => 0 }));
+const mocks = vi.hoisted(() => ({ create: vi.fn(), navigate: vi.fn(), pending: [] as unknown[] }));
+vi.mock("convex/react", () => ({ useQuery: (_ref: unknown, args: object) => "includeInactive" in args ? [] : mocks.pending, useMutation: () => mocks.create }));
+vi.mock("../lib/session", () => ({ useSession: () => ({ isAdmin: true, canEdit: true, tz: "UTC" }), useNow: () => 0 }));
 vi.mock("../lib/router", () => ({ useLocation: () => ({ query: new URLSearchParams() }), setQuery: vi.fn(), navigate: mocks.navigate, Link: ({ children }: { children: React.ReactNode }) => <span>{children}</span> }));
-vi.mock("../ui", async (original) => ({ ...await original<typeof import("../ui")>(), Dialog: ({ open, children }: { open: boolean; children: React.ReactNode }) => open ? <div>{children}</div> : null, Confirm: () => null }));
+vi.mock("../ui", async (original) => ({ ...await original<typeof import("../ui")>(), Dialog: ({ open, children }: { open: boolean; children: React.ReactNode }) => open ? <div>{children}</div> : null, Confirm: ({ open, onConfirm }: { open: boolean; onConfirm: () => void }) =>
+  open ? <button onClick={onConfirm}>Confirm identity</button> : null }));
 afterEach(() => vi.clearAllMocks());
 it.each(["cancel", "unmount"])("does not navigate after create completes following %s", async (exit) => {
   let resolve!: (value: { workerId: string }) => void;
@@ -41,9 +42,49 @@ it.each(["absent", "ready"])("routes new workers according to model availability
       form.findAllByType("input").find(i => i.props.list === "departments")!.props.onChange({ target: { value: "Assembly" } });
     });
     await act(async () => form.props.onSubmit({ preventDefault() {} }));
+    expect(mocks.create).toHaveBeenCalledWith({ name: "Worker A", department: "Assembly", employeeId: undefined });
     expect(mocks.navigate).toHaveBeenCalledWith(models === "ready" ? "/people/new-worker?enroll=1" : "/people/new-worker");
   } finally {
     vi.unstubAllEnvs();
+    await act(async () => tree.unmount());
+  }
+});
+
+it("creates a worker with only a name, leaving department and employee ID unset", async () => {
+  mocks.create.mockResolvedValue({ workerId: "synthetic" });
+  let tree!: ReactTestRenderer;
+  await act(async () => { tree = create(<People />); });
+  try {
+    await act(async () => tree.root.findAllByType("button").find(b => b.children.includes("Add worker"))!.props.onClick());
+    const form = tree.root.findByType("form");
+    const fields = form.findAllByType("input");
+    expect(fields.find(i => i.props.list === "departments")!.props.required).toBeFalsy();
+    await act(async () => fields.find(i => i.props.autoFocus)!.props.onChange({ target: { value: " Sample " } }));
+    await act(async () => form.props.onSubmit({ preventDefault() {} }));
+    expect(mocks.create).toHaveBeenCalledExactlyOnceWith({ name: "Sample", department: "", employeeId: undefined });
+  } finally {
+    await act(async () => tree.unmount());
+  }
+});
+
+it("shows distinct references for name-only approvals and confirms the selected request", async () => {
+  mocks.pending = [1, 2].map(i => ({
+    pendingId: "ref-" + i, workerId: null, isNew: true, name: "Same Name", department: "", employeeId: null,
+    kioskName: "Desk", supervisorName: "Reviewer", submittedAt: 1000 * i, expiresAt: 90000, canApprove: true,
+  }));
+  let tree!: ReactTestRenderer;
+  await act(async () => { tree = create(<People />); });
+  try {
+    const rows = tree.root.findAllByType("li");
+    expect(rows).toHaveLength(2);
+    rows.forEach((row, i) => expect(row.findAllByType("p").some(p => p.children.includes("ref-" + (i + 1)))).toBe(true));
+    const button = (label: string) => rows[1].findAllByType("button").find(b => b.children.includes(label))!;
+    await act(async () => button("Approve").props.onClick());
+    expect(mocks.create).not.toHaveBeenCalled();
+    await act(async () => button("Confirm identity").props.onClick());
+    expect(mocks.create).toHaveBeenCalledExactlyOnceWith({ pendingId: "ref-2", identityVerified: true });
+  } finally {
+    mocks.pending = [];
     await act(async () => tree.unmount());
   }
 });

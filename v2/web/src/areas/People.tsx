@@ -161,8 +161,7 @@ function PendingRow({ p }: { p: PendingEnrollmentView }) {
   const now = useNow();
   const approve = useMutation(api.kioskEnrollments.approve);
   const reject = useMutation(api.kioskEnrollments.reject);
-  const [confirming, setConfirming] = useState(false);
-  const { run, busy, error } = useRun();
+  const [decision, setDecision] = useState<"approve" | "reject" | null>(null);
   const expired = p.expiresAt <= now;
   return (
     <li className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center">
@@ -179,24 +178,38 @@ function PendingRow({ p }: { p: PendingEnrollmentView }) {
           {expired && <Pill tone="warn">Expired</Pill>}
         </p>
         <p className="text-[13px] text-muted">
-          {p.department}
+          {departmentLabel(p.department)}
           {p.employeeId && `, ID ${p.employeeId}`}. Saved at {p.kioskName} by {p.supervisorName}, {formatDateTime(p.submittedAt, tz)}.
-          {!p.canApprove && !expired && " Someone else must approve it, because your PIN was used."}
+          {!p.canApprove && !expired && (p.needsRecapture
+            ? " The original target cannot be verified. Reject and capture again."
+            : " Someone else must approve it, because your PIN was used.")}
         </p>
-        {error && <Notice tone="crit">{error}</Notice>}
+        <p className="break-all text-sm">
+          {p.workerId && <>Worker {p.workerId} · </>}Reference {p.pendingId}
+        </p>
       </div>
       <div className="flex gap-2">
         {p.canApprove && !expired && (
-          <Button variant="primary" busy={busy} onClick={() => run(() => approve({ pendingId: p.pendingId }))}>
-            Approve
-          </Button>
+          <Button variant="primary" onClick={() => setDecision("approve")}>Approve</Button>
         )}
-        <Button onClick={() => setConfirming(true)}>{expired ? "Remove" : "Reject"}</Button>
+        <Button onClick={() => setDecision("reject")}>{expired ? "Remove" : "Reject"}</Button>
       </div>
       <Confirm
-        open={confirming}
-        onClose={() => setConfirming(false)}
-        title={`Reject ${p.name}'s face?`}
+        open={decision === "approve" && p.canApprove && !expired}
+        onClose={() => setDecision(null)}
+        title={p.isNew ? `Create a new worker for ${p.name}?` : `Replace the face for ${p.name}?`}
+        body={<span className="break-words">
+          Verify the person with the submitting supervisor and match kiosk reference {p.pendingId}.
+          {p.workerId ? ` Confirm worker ${p.workerId}.` : " Check the existing roster for namesakes before creating another record."}
+          {" "}If you cannot verify both, cancel.
+        </span>}
+        confirmLabel="Identity and reference verified"
+        onConfirm={() => approve({ pendingId: p.pendingId, identityVerified: true })}
+      />
+      <Confirm
+        open={decision === "reject"}
+        onClose={() => setDecision(null)}
+        title={`Reject ${p.name}'s face (reference ${p.pendingId})?`}
         body={p.isNew ? "The face scans are deleted and the worker is not added." : "The face scans are deleted. Nothing about the worker changes."}
         confirmLabel="Reject"
         danger
@@ -209,9 +222,9 @@ function PendingRow({ p }: { p: PendingEnrollmentView }) {
 export function DepartmentInput({ value, onChange, departments }: { value: string; onChange: (v: string) => void; departments: string[] }) {
   return (
     <>
-      <TextInput label="Department" list="departments" value={value} onChange={(e) => onChange(e.target.value)} required hint="Schedules are matched by department." />
+      <TextInput label="Department (optional)" list="departments" value={value} onChange={(e) => onChange(e.target.value)} hint="If blank, only a default schedule can apply." />
       <datalist id="departments">
-        {departments.map((d) => (
+        {departments.filter(d => d?.trim()).map((d) => (
           <option key={d} value={d} />
         ))}
       </datalist>
@@ -237,7 +250,7 @@ function AddWorker({ onClose, departments }: { onClose: () => void; departments:
   };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !department.trim()) return setError("Enter a name and a department.");
+    if (!name.trim()) return setError("Enter a name.");
     const res = await run(() => create({ name: name.trim(), employeeId: employeeId.trim() || undefined, department: department.trim() }));
     if (res && !closed.current) {
       close();

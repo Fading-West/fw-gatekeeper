@@ -178,19 +178,30 @@ mutation once; `expectedRevision` guards concurrent editors (no request-id recei
 
 ### 5.4 People
 
+The one-time [ShiftBoard initial import](docs/SHIFTBOARD-IMPORT.md) adds four administrator-only functions.
+The new `shiftBoardImports` table stores approval metadata, lifecycle, a bounded array of 84 permanent
+source-to-worker bindings on commit, and a digest of the roster state. Existing worker and V1 shapes stay unchanged.
+
+| Function | Kind | Roles | Args | Returns |
+|---|---|---|---|---|
+| `shiftBoardImport.approve` | mutation | A | `{ batch, digest, ownerApproved: true }` | approval ID |
+| `shiftBoardImport.apply` | mutation | A (approver) | `{ approvalId, digest, batch }` | `{ created, active, inactive }` |
+| `shiftBoardImport.receipt` | query | A | `{ approvalId, digest }` | `{ state, bindings, intact }` |
+| `shiftBoardImport.retire` | mutation | A | `{ approvalId, digest, expectedState, reason }` | `{ deactivated }` |
+
 | Function | Kind | Roles | Args | Returns |
 |---|---|---|---|---|
 | `workers.list` | query | A S V (`includeInactive`: A) | `{ includeInactive? }` | `WorkerRow[]` (by name) |
 | `workers.get` | query | A S V | `{ workerId, date }` | `WorkerDetail` |
 | `workers.shifts` | query | A S V | `{ workerId, from, to }` (≤31 days) | `ShiftView[]` |
-| `workers.create` | mutation | A S | `{ name, employeeId?, department }` | `{ workerId }` (`EMPLOYEE_ID_TAKEN`) |
-| `workers.update` | mutation | A (S: unchanged values only, R-AUTH-01) | `{ workerId, name?, employeeId?: string \| null, department? }` | `null` (`FORBIDDEN`) |
+| `workers.create` | mutation | A S | `{ name, employeeId?: string \| null, department?: string \| null }` | `{ workerId }` (`EMPLOYEE_ID_TAKEN`) |
+| `workers.update` | mutation | A (S: unchanged values only, R-AUTH-01) | `{ workerId, expectedSequence, name?, employeeId?: string \| null, department?: string \| null }` | `null` (`FORBIDDEN`) |
 | `workers.setActive` | mutation | A | `{ workerId, active }` | `null` |
 | `workers.saveTemplate` | mutation | A S | `{ workerId, modelVersion, embeddings: number[][], consentAgeMs }` | `SaveTemplateResult` |
 | `workers.purgeBiometrics` | mutation | A | `{ workerId, reason }` | `{ purgedAt }` |
 | `workers.deactivateReviewed` | mutation | A | `{ workerId, expectedRosterSequence }` | `deactivated`, `inactive`, `changed` or `missing` |
 | `kioskEnrollments.list` | query | A S | `{}` | `PendingEnrollmentView[]` (pending only, oldest first) |
-| `kioskEnrollments.approve` | mutation | A S, not the PIN's owner | `{ pendingId }` | `{ workerId }` (`FORBIDDEN`; `INVALID_ARGUMENT` when decided or expired) |
+| `kioskEnrollments.approve` | mutation | A S, not the PIN's owner | `{ pendingId, identityVerified: true }` | `{ workerId }` (`FORBIDDEN`; `INVALID_ARGUMENT` when decided or expired) |
 | `kioskEnrollments.reject` | mutation | A S | `{ pendingId }` | `null` (`INVALID_ARGUMENT` when decided) |
 | `schedules.list` | query | A S V | `{}` | `ScheduleRow[]` |
 | `schedules.create` | mutation | A | `{ name, days, start, end, department?: string \| null }` | `{ scheduleId }` |
@@ -205,6 +216,25 @@ The worker change and today's recompute commit together. Existing future shift d
 the counted, paged worker recompute and closeout gate. A committed outcome is historical.
 Display current roster state independently and keep the original selection and earlier attempts
 throughout retries. A worker write invalidates any initial import snapshot even if later reversed.
+
+A worker needs a name. Department and employee ID are optional in the dashboard and
+kiosk enrollment. On creation, omission, null and whitespace store as `""` for department
+and `null` for employee ID. On edit, omitted fields retain their values and an explicit
+blank or null clears the field. The internal worker ID and active state are independent.
+Roster updates include both canonical values. Older senders may omit either field and the
+cache preserves it only for the same worker ID. Selectors show the stable worker ID
+and suppress duplicate employee ID labels. Pass the `rosterSequence` from `workers.get`
+as `expectedSequence`. A changed save requires the same worker revision. An unchanged
+save writes nothing. A department change recomputes today immediately and later
+stored shifts in pages. Past assignments keep their existing rules.
+
+“Unknown department” is a display label only. A worker without a department is never
+assigned a team schedule. Only a configured default can apply under R-SCHED-02/03.
+No applicable schedule leaves the worker unscheduled. Multiple defaults stay ambiguous.
+Hours CSV leaves unknown metadata cells empty. Both exports default to eight columns
+ending in Note. Choose “Download with worker IDs” for a ninth `Worker ID` column.
+The comparison command accepts `--with-worker-ids` to append `V1 Worker ID` and
+`V2 Worker ID`. Import by header with IDs as text. Hold unresolved rows for review.
 
 `saveTemplate`: `embeddings` are 2..5 L2-normalized 512-d vectors from `face/web`; the server re-runs
 `consistencyGate` (`face/web/math.ts`) and stores `meanTemplate` (R-ENROLL-02/03). Errors:
@@ -356,11 +386,20 @@ bad row never blocks the queue (this replaces v1's bisection, `pi-kiosk/sync.py:
 **encounter** (a face tracked until Recorded/Rejected/lost), not per frame. Server resolves
 `punchKey` → `punchId` when that punch exists and opens R-EXC-RECOG.
 
-### 6.6 `POST /enroll` (kiosk supervisor mode)
+### 6.6 `POST /enroll/verified` (kiosk supervisor mode)
+
+The old `/enroll` endpoint returns 409 without writing. Never fall back to it.
+Supply exactly one worker target. Retries must retain the supervisor and target.
+The kiosk displays the full pending ID. Before confirming, another authorized member
+must verify that reference and the person with the submitting supervisor, check the
+roster for namesakes and check the stable worker ID for re-enrollment.
+`pendingEnrollments.targetSequence` holds the worker revision at submission or null
+for creation. A missing field, conflicting target, changed revision or inactive
+worker requires rejection and recapture. Approval checks this again in the mutation.
 
 ```json
 { "requestKey": "c6a1…uuid", "supervisorId": "m12…", "supervisorPin": "482913",
-  "worker": { "id": "j97…" },                       // or { "new": { "name", "employeeId": null, "department" } }
+  "worker": { "id": "j97…" },                       // or { "new": { "name": "Sample Worker" } }
   "embeddings": ["<b64 2048B>", "<b64>", "<b64>"],
   "modelVersion": "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512", "consentAgeMs": 41000 }
 ```
@@ -371,9 +410,9 @@ Server verifies the PIN (PBKDF2 via `crypto.subtle`; if the Convex runtime lacks
 worker (known and active) or the new worker (employee ID free), consent and model version, runs
 `consistencyGate`, and stores `meanTemplate` in `pendingEnrollments` with `consentBy: supervisorId`.
 Nothing on the worker or the roster changes until `kioskEnrollments.approve` (§5.4); `workerId` is
-null for a new worker. The kiosk shows "Face saved. It waits for approval…" when `status` is
-`"pending"` (a body without `status` is the pre-approval server: "Face saved").
-Same `requestKey` from the same kiosk with a correct PIN → the same enrollment's current body (status
+null for a new worker. Only a pending response with a reference confirms submission.
+On an unexpected response check the dashboard before retrying.
+Same `requestKey` from the same kiosk, supervisor and target with a correct PIN → the same enrollment's current body (status
 may by then be `approved`, `rejected` or `expired`). Errors: 403 `PIN_INVALID`,
 409 `MODEL_VERSION_MISMATCH` / `EMPLOYEE_ID_TAKEN`, 422 `QUALITY_REJECTED` (`details` as
 `QualityRejection`) / `CONSENT_STALE`. Kiosk enrollment requires the network (no offline enroll).
@@ -620,7 +659,7 @@ wallTimeToInstant(date: FactoryDate, time: WallTime, tz: string): EpochMs       
 addDays(date: FactoryDate, n: number): FactoryDate
 weekday(date: FactoryDate): number                                               // 0=Sun, via Date.UTC
 effectivePunches(raw: Punch[], corrections: Correction[]): EffectivePunch[]
-resolveSchedule(department: string, schedules: ScheduleDef[], date: FactoryDate):
+resolveSchedule(department: string | null | undefined, schedules: ScheduleDef[], date: FactoryDate):
   { kind: ScheduleAssignmentKind; tier: "department" | "default" | null; schedule: ScheduleDef | null; candidates: ScheduleDef[] }
 computeWorkerDay(input: {
   worker: { id: Id<"workers">; department: string; active: boolean; joinedAt: EpochMs; deactivatedAt: EpochMs | null };
@@ -632,7 +671,7 @@ computeWorkerDay(input: {
       exceptions: Array<Pick<ExceptionRow, "key" | "type" | "severity" | "evidenceKey" | "facts" | "suggestion" | "firstSeenAt" | "lastSeenAt" | "kioskId">> }
 attemptException(attempt): same exception shape | null                          // R-EXC-RECOG
 canonicalJson(value): string; sha256Hex(text): Promise<string>                   // crypto.subtle
-hoursCsv(rows: HoursRow[], tz: string): string                                   // formula-injection safe
+hoursCsv(rows: HoursRow[], tz: string, format?: "legacy" | "with-worker-ids"): string                                   // formula-injection safe
 ```
 `convex/`: `http.ts` (kiosk routes), `engine.ts` (recompute + upsert exceptions per R-EXC-03/04),
 crons (`engine` 5 min, `kiosks.refreshStatus` 5 min, `alerts.check` 15 min, `access.expireSessions`
@@ -641,9 +680,15 @@ retries, R-ALERT-03; env `RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`,
 log only, no rows; the alerts cron also reschedules lost deliveries and deletes old rows),
 `activity.ts` (§6.8), `importV1.ts`, `devtools.ts`.
 
-**v1 importer** (`npm run import:v1 -- --export DIR --actor-email E [--dry-run] [--report FILE]
+**v1 importer** (`npm run import:v1 -- --export DIR --actor-email E [--dry-run] [--check-rollback] [--report FILE]
 [--url URL --confirm-target HOST]`): reads an unzipped `npx convex export` (`<table>/documents.jsonl`)
-and calls internal mutations in batches of ≤100.
+and calls internal mutations in batches of ≤25 rows.
+- **Compatibility and concurrency.** `status` advertises `sparse-workers-v1`. The importer requires
+  this protocol for the roster snapshot, every batch and every report page. Each batch checks the
+  planned roster sequence in its transaction and returns the next sequence. Stop on drift or
+  interruption and rerun preflight. Earlier committed batches remain in place.
+- **Rollback check.** `--check-rollback` implies a dry run and exits nonzero for `rollbackBlockers`.
+  See CUTOVER gate 8 for additional manual checks.
 - **Target.** The default is the local backend via `npx convex run`; this is refused unless
   `CONVEX_DEPLOYMENT` starts with `anonymous:` or `local:` and no cloud key is set. `--url` targets a
   deployment through the admin HTTP API. The key comes from env `CONVEX_DEPLOY_KEY` only. A host other
@@ -652,8 +697,12 @@ and calls internal mutations in batches of ≤100.
   The rows a batch depends on are sent as `context`.
 - **Rerun.** v1 is authoritative. Changed worker fields (name, employee ID, department, active) and
   schedule fields are updated, and new punches and corrections are added. A v1 reversal of an imported
-  correction is applied. Employee IDs are planned across the whole export (IDs moving between imported
-  workers are released first); an ID held outside the export or claimed by two v1 workers is a collision,
+  correction is applied. A sparse worker row (omitted, blank or null department or employee ID)
+  retains each missing value on the same legacy ID. A boolean active status is required.
+  Preflight uses retained departments for affected workers and lists retained fields by legacy ID.
+  Employee IDs are planned across the whole export. A connected set of transfers must fit one
+  transaction (≤25 workers and ≤90,000 bytes of rows and releases) or planning stops before writes.
+  An ID held outside the export or claimed by two v1 workers is a collision,
   so the worker keeps its current ID and is reported. Edited v1 punches are reported, not applied.
   Kiosks are created once. Rows without a `legacyId` are listed, never changed. An identical rerun
   changes nothing.

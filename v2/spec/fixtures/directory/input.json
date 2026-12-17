@@ -1,0 +1,13 @@
+{
+  "asOf": "2026-12-15",
+  "directory": [
+    { "employeeId": " 0007 ", "name": "Alex Example", "department": "Synthetic North" },
+    { "employeeId": "demo-08", "name": "Remy Sample", "department": "Synthetic South" },
+    { "employeeId": "0009", "name": "Robin Fixture", "department": "Synthetic North" },
+    { "employeeId": "DEMO-10", "name": "Pat Placeholder", "department": "Synthetic South" }
+  ],
+  "workers": [
+    { "workerId": "worker-a", "legacyId": "legacy-a", "employeeId": "0007", "name": "Alex Example", "department": "Synthetic North", "active": true },
+    { "workerId": "worker-b", "legacyId": "legacy-b", "employeeId": null, "name": "Old Example", "department": "", "active": false }
+  ]
+}

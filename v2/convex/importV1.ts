@@ -3,22 +3,24 @@
 // rerun updates changed workers and schedules, adds new punches and corrections, and never deletes v2-only data.
 // Each batch returns counts, every change, skipped rows (not imported) and warnings (rows imported or kept with a
 // note), each with a reason. Owner: builder A.
+import { normalizeDepartment } from "../domain/workerFields";
 import { ConvexError, v } from "convex/values";
 import { canonicalJson } from "../domain/digest";
 import { isSupportedSchedule } from "../domain/engine";
 import { addDays, factoryDateOf, isFactoryDate } from "../domain/time";
-import { parseV1Days, parseV1Timestamp, V1_KIOSK_DIRECTION } from "../domain/v1";
+import { IMPORT_PROTOCOL, type ImportRoster, parseV1Days, parseV1Timestamp, V1_KIOSK_DIRECTION } from "../domain/v1";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
 import { recomputeWorker, scheduleForwardRecompute, startWorkerLater } from "./engine";
 import { insertKiosk } from "./kiosks";
-import { audit, bumpRoster, fail, getSettings, normalizeEmployeeId } from "./lib";
+import { audit, bumpRoster, fail, getSettings, normalizeEmployeeId, rosterCounter } from "./lib";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Skipped = { table: string; id: string; reason: string };
 type Change = { table: string; id: string; action: "created" | "updated"; fields?: Record<string, { from: any; to: any }> };
 type Result = {
+  sequence: number;
   /** skipped: rows not imported. warnings: rows imported (or kept) but reported; they also count as created/updated/unchanged. */
   created: number; updated: number; unchanged: number; skipped: Skipped[]; warnings: Skipped[]; changes: Change[];
   touched: Array<{ workerId: Id<"workers">; date: string }>;
@@ -32,22 +34,19 @@ const DRY_RUN = "DRY_RUN";
 const table = v.union(v.literal("workers"), v.literal("schedules"), v.literal("kiosks"), v.literal("attendance"), v.literal("corrections"));
 
 const batchArgs = {
+  protocol: v.literal(IMPORT_PROTOCOL),
+  expectedSequence: v.number(),
   rows: v.array(v.any()),
   actorEmail: v.string(),
   /** Run every check and write, then roll the transaction back and return the result (see `dryRun`). */
   dryRun: v.optional(v.boolean()),
   /** Dry run only: rows this batch depends on (earlier tables are not stored in a dry run). Replayed silently first. */
   context: v.optional(v.object({ workers: v.optional(v.array(v.any())), kiosks: v.optional(v.array(v.any())), attendance: v.optional(v.array(v.any())) })),
-  /**
-   * Workers only: legacyId -> employee ID that worker gives up to another imported worker in the export-wide plan.
-   * Released (if still held) before any row of the batch is written. The script sends every release first in its own
-   * capped batches (rows empty), then with each workers batch the releases its rows depend on: their own, and those
-   * of the IDs they take (a dry run rolls the release batches back, so it replays these).
-   */
+  // Both ends of every transfer must commit in this batch.
   release: v.optional(v.record(v.string(), v.string())),
 };
 
-const emptyResult = (): Result => ({ created: 0, updated: 0, unchanged: 0, skipped: [], warnings: [], changes: [], touched: [] });
+const emptyResult = (): Result => ({ sequence: 0, created: 0, updated: 0, unchanged: 0, skipped: [], warnings: [], changes: [], touched: [] });
 
 async function actor(ctx: MutationCtx, email: string) {
   const m = await ctx.db.query("members").withIndex("by_email", (q) => q.eq("email", email.trim().toLowerCase())).first();
@@ -98,14 +97,17 @@ async function recomputeTouched(ctx: MutationCtx, touched: Result["touched"]): P
 }
 
 /** Frees employee IDs that the export-wide plan gives to other imported workers, before any is assigned. */
-async function releaseEmployeeIds(ctx: MutationCtx, released: Record<string, string>): Promise<Array<{ legacyId: string; employeeId: string }>> {
+async function releaseEmployeeIds(ctx: MutationCtx, rows: any[], released: Record<string, string>): Promise<Array<{ legacyId: string; employeeId: string }>> {
   const done: Array<{ legacyId: string; employeeId: string }> = [];
   for (const [legacyId, employeeId] of Object.entries(released)) {
     const w = await byLegacy(ctx, "workers", legacyId);
-    if (w?.employeeId === employeeId) {
-      await ctx.db.patch(w._id, { employeeId: null, rosterSequence: await bumpRoster(ctx) });
-      done.push({ legacyId, employeeId });
+    const replacement = normalizeEmployeeId(rows.find(r => r._id === legacyId)?.employeeId);
+    if (!w || w.employeeId !== employeeId || !replacement || replacement === employeeId ||
+        !rows.some(r => r._id !== legacyId && normalizeEmployeeId(r.employeeId) === employeeId)) {
+      fail("INVALID_ARGUMENT", "Incomplete employee ID transfer. Replan the import.");
     }
+    await ctx.db.patch(w._id, { employeeId: null, rosterSequence: await bumpRoster(ctx) });
+    done.push({ legacyId, employeeId });
   }
   return done;
 }
@@ -116,16 +118,17 @@ const importWorker: Each = async (ctx, w, r, { tz, released }) => {
   const stored = await byLegacy(ctx, "workers", w._id);
   // A worker whose ID was released for another worker is compared with the ID it had before the release.
   const existing = stored && stored.employeeId === null && released[w._id] ? { ...stored, employeeId: released[w._id] } : stored;
-  const name = String(w.name ?? "").trim() || "Unnamed worker";
-  const department = String(w.department ?? "").trim();
-  const active = w.active === true;
-  const wanted = normalizeEmployeeId(w.employeeId);
-  let employeeId = wanted;
-  if (wanted) {
-    const holder = await ctx.db.query("workers").withIndex("by_employee_id", (q) => q.eq("employeeId", wanted)).first();
+  if (typeof w.name !== "string" || !w.name.trim()) fail("INVALID_ARGUMENT", "Missing worker name.");
+  const name = w.name.trim();
+  // Sparse legacy snapshots are not instructions to clear reviewed metadata.
+  if (typeof w.active !== "boolean") fail("INVALID_ARGUMENT", "Missing worker status.");
+  const department = normalizeDepartment(w.department) || existing?.department || "";
+  const active = w.active;
+  const employeeId = normalizeEmployeeId(w.employeeId) ?? existing?.employeeId ?? null;
+  if (employeeId) {
+    const holder = await ctx.db.query("workers").withIndex("by_employee_id", (q) => q.eq("employeeId", employeeId)).first();
     if (holder && holder._id !== existing?._id) {
-      employeeId = stored ? stored.employeeId : null;
-      r.warnings.push({ table: "workers", id: w._id, reason: `employee ID ${wanted} already used; ${stored ? `kept ${stored.employeeId ?? "none"}` : "imported without it"}` });
+      fail("EMPLOYEE_ID_TAKEN", "Employee ID ownership changed. Replan the import.");
     }
   }
   const updatedAt = Date.parse(w.updatedAt ?? "");
@@ -297,12 +300,15 @@ const AUDIT_TABLE: Record<Table, string> = { workers: "workers", schedules: "sch
 function batch(of: Table) {
   return internalMutation({
     args: batchArgs,
-    handler: async (ctx, { rows, actorEmail, dryRun, context, release }): Promise<Result> => {
+    handler: async (ctx, { rows, actorEmail, dryRun, context, release, expectedSequence }): Promise<Result> => {
       const me = await actor(ctx, actorEmail);
+      if ((await rosterCounter(ctx)).value !== expectedSequence) {
+        fail("INVALID_ARGUMENT", "Roster changed since planning. Stop and replan the import.");
+      }
       if (release && of !== "workers") throw new Error("release is only for workers");
       const env = { tz: (await getSettings(ctx)).timezone, me, released: release ?? {} };
-      const releasedNow = await releaseEmployeeIds(ctx, env.released);
-      // Audited in the same transaction (CONTRACT 4): a release-only batch changes workers but counts no row.
+      const releasedNow = await releaseEmployeeIds(ctx, rows, env.released);
+      // Audited in the same transaction (CONTRACT 4): each release commits with the reassignment.
       if (releasedNow.length) {
         await audit(ctx, {
           actor: { kind: "member", id: me._id }, action: "importV1.releaseEmployeeIds", targetTable: "workers", targetId: "batch",
@@ -312,7 +318,10 @@ function batch(of: Table) {
       if (context) {
         if (!dryRun) throw new Error("context is only for dry runs");
         const scratch = emptyResult();
-        for (const t of ["workers", "kiosks", "attendance"] as const) for (const row of context[t] ?? []) await HANDLERS[t](ctx, row, scratch, env);
+        for (const t of ["workers", "kiosks", "attendance"] as const) for (const row of context[t] ?? []) {
+          // Context reproduces membership for evidence. ID transfers belong to worker batches only.
+          await HANDLERS[t](ctx, t === "workers" ? { ...row, employeeId: null } : row, scratch, env);
+        }
       }
       const r = emptyResult();
       for (const row of rows) await HANDLERS[of](ctx, row, r, env);
@@ -325,6 +334,7 @@ function batch(of: Table) {
           details: { created: r.created, updated: r.updated, unchanged: r.unchanged, skipped: r.skipped.length, warnings: r.warnings.length },
         });
       }
+      r.sequence = dryRun ? expectedSequence : (await rosterCounter(ctx)).value;
       if (dryRun) {
         // Rolled-back ids differ per batch, so a dry run names worker-days by the v1 worker id.
         for (const t of r.touched) t.workerId = ((await ctx.db.get(t.workerId))?.legacyId ?? t.workerId) as Id<"workers">;
@@ -363,17 +373,21 @@ export const dryRun = internalAction({
   },
 });
 
-/** Every worker's employee ID with its v1 id (null: v2-only), for the export-wide employee ID plan. */
+/** Read ownership, effective departments and their revision in the same snapshot. */
 export const employeeIds = internalQuery({
-  args: {},
-  handler: async (ctx): Promise<Array<{ legacyId: string | null; employeeId: string }>> =>
-    (await ctx.db.query("workers").collect()).flatMap((w) => (w.employeeId ? [{ legacyId: w.legacyId, employeeId: w.employeeId }] : [])),
+  args: { protocol: v.literal(IMPORT_PROTOCOL) },
+  handler: async (ctx): Promise<ImportRoster> => ({
+    sequence: (await rosterCounter(ctx)).value,
+    workers: (await ctx.db.query("workers").collect()).map(({ _id, active, legacyId, employeeId, department }) =>
+      ({ workerId: _id, active, legacyId, employeeId, department })),
+  }),
 });
 
 /** The target's factory time zone (used to read offset-free v1 times) and whether it is already locked (R-TZ-02). */
 export const status = internalQuery({
   args: {},
-  handler: async (ctx): Promise<{ timezone: string; timezoneLocked: boolean }> => ({
+  handler: async (ctx): Promise<{ protocol: string; timezone: string; timezoneLocked: boolean }> => ({
+    protocol: IMPORT_PROTOCOL,
     timezone: (await getSettings(ctx)).timezone,
     timezoneLocked: (await ctx.db.query("punches").first()) !== null,
   }),
@@ -385,8 +399,9 @@ export const status = internalQuery({
  * v1 id and employee ID, the correction kind and times, a void's target punch with its v1 id, and reversal status.
  */
 export const v2Only = internalQuery({
-  args: { table, cursor: v.union(v.string(), v.null()) },
-  handler: async (ctx, { table: of, cursor }) => {
+  args: { table, cursor: v.union(v.string(), v.null()), protocol: v.literal(IMPORT_PROTOCOL), expectedSequence: v.number() },
+  handler: async (ctx, { table: of, cursor, expectedSequence }) => {
+    if ((await rosterCounter(ctx)).value !== expectedSequence) fail("INVALID_ARGUMENT", "Roster changed while reporting. Rerun the import.");
     const name = AUDIT_TABLE[of] as "workers" | "schedules" | "kiosks" | "punches" | "corrections";
     const page = await ctx.db.query(name).withIndex("by_legacy_id", (q) => q.eq("legacyId", null)).paginate({ cursor, numItems: 200 });
     const workers = new Map<string, Record<string, unknown>>();
@@ -399,7 +414,7 @@ export const v2Only = internalQuery({
     };
     const rows: Array<Record<string, unknown>> = [];
     for (const d of page.page as any[]) {
-      if (name === "workers") rows.push({ id: d._id, name: d.name, employeeId: d.employeeId, active: d.active });
+      if (name === "workers") rows.push({ id: d._id, name: d.name, employeeId: d.employeeId, department: d.department, active: d.active });
       else if (name === "schedules") rows.push({ id: d._id, name: d.name, days: d.days, start: d.start, end: d.end, department: d.department, active: d.active });
       else if (name === "kiosks") rows.push({ id: d._id, name: d.name, direction: d.direction, active: d.active });
       else if (name === "punches") rows.push({ id: d._id, ...await workerOf(d.workerId), factoryDate: d.factoryDate, type: d.type, source: d.source, occurredAt: d.occurredAt });

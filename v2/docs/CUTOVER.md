@@ -73,12 +73,15 @@ Do steps 1–6 for staging first, then for production.
 4. **Dashboard.** The owner creates a new Render **static site** service. Do not edit the root
    `render.yaml`, which runs v1.
    - Root directory: `v2`.
-   - Build: `npm ci && npm run models:fetch && npm run build`. `models:fetch` downloads the pinned face
-     models (SHA-256 checked) that browser enrollment needs. Use it only once the gate 1 licence
-     decision allows these weights (or after the pins are switched to the replacement).
+   - After gate 1 approval, build with `npm ci --include=dev && FWG_ENABLE_FACE_MODELS=upstream npm run build && test ! -d dist/models`.
+     The enrollment browser needs access to the pinned model source and its download CDN. Verify
+     both downloads and the WASM runtime before camera access. No model files belong on the public site.
+     Without the build flag the dashboard runs in manual mode.
    - Publish directory: `dist`.
    - Env: `VITE_CONVEX_URL=https://<deployment>.convex.cloud`.
-   - Add a rewrite from `/*` to `/index.html` (the router uses real paths).
+   - Rewrite `/people/*` to `/index.html` for worker links. Serve the same HTML for `/login`, `/review`,
+     `/people`, `/kiosks`, `/records` and `/settings`. Verify full reloads with HTTP 200 and leave
+     missing static assets as HTTP 404.
    - Use one static site per deployment, or rebuild the site when you switch it between deployments.
 5. **Sign in and set the time zone.** Sign in as the first admin and change the temporary password.
    - Set the factory time zone in Settings **before the first import**. It locks once any punch exists
@@ -143,8 +146,13 @@ because that code depends on corrections applied in v1's API routes.
 
 Use test workers who are not in the payroll period reconciled in gate 3.
 
-- [ ] Install: `kiosk/deploy/install.sh`. The config `server_url` is staging's `.convex.site` URL, and
-  the credential comes from Kiosks → Issue credential.
+- [ ] On an isolated Pi, run `kiosk/deploy/install.sh ARCHIVE --prepare-only`. Provision the private
+  pinned model files in the configured model directory and issue a fresh staging credential via
+  Kiosks → Issue credential. Set `server_url` to staging's HTTPS `.convex.site` URL. After approval set
+  `face_authorized = true`, run `kiosk/deploy/install.sh ARCHIVE`, and launch Chromium from the desktop
+  session at `http://127.0.0.1:5555/`. From the source checkout, install `kiosk/deploy/launch-display.sh`
+  as `/usr/local/bin/fwg-kiosk-display` and place `kiosk/deploy/fwg-kiosk.desktop` in the desktop user's
+  `~/.config/autostart/` for startup at login. Confirm the device and roster in Kiosks separately from local health.
 - [ ] Camera: the image is in focus at the door distance, and works in day and night lighting.
 - [ ] Latency: from the face in view to the success screen; record the median and the worst of 20 scans.
 - [ ] Offline queue: pull the network, punch 5 times, and restore it. All 5 arrive once, with their
@@ -166,6 +174,35 @@ record them. The gallery and probes stay on the evaluation machine and never ent
 
 Check: the measured false-accept and false-reject rates are accepted by the owner.
 
+### Version and export checks before parallel use
+
+Pause imports, worker edits and enrollment during version changes. Require matched importer
+and backend protocol `sparse-workers-v1`. A changed roster or interrupted run needs a fresh
+dry run and review of earlier committed batches. Each connected ID transfer is atomic.
+An oversized group stops planning. Reconcile it with the owner before retrying.
+
+Use a dashboard that sends the worker revision and verifies the full kiosk reference.
+Kiosks must support `/enroll/verified`. Reject and recapture older pending requests or
+requests with changed targets. Check namesakes with the submitting supervisor. For existing
+workers confirm the stable worker ID. Attendance uploads and roster sync keep their routes.
+
+For a V2 software rollback retain the optional `pendingEnrollments.targetSequence` validator,
+the ShiftBoard ledger, indexes, audit and compatible receipt reader. Neither the worker
+table nor kiosk SQLite needs a data rewrite. Preserve the exact approved projection,
+including omitted versus null fields. An older writer can refuse sparse retries even if
+it reads the receipt. Retirement preserves bindings and may be blocked by activity or drift.
+Keep incompatible writers paused. An older dashboard can also require a department to save.
+
+Both default exports keep their existing filenames and eight fields with Note last.
+Use **Download with worker IDs** for the nine-column dashboard file
+(`hours-with-worker-ids-…`) or `--with-worker-ids` for the ten-column comparison
+(`hours-compare-with-worker-ids-…`). Keep any explicit `--out` separate from legacy feeds.
+Test BOM-aware CSV parsing by header, quoted names, leading zeros and withheld hours with each
+consumer before opting in. Read identifiers as text. Match by stable IDs only. The comparison
+reads the V1 daily export and queries V2 directly. It preserves V1 employee IDs, even blanks,
+and uses V2 labels only for V2-only rows. If the V1 column is present, a discrepancy appears
+in Note and causes exit 1 even when hours match. A missing column leaves that check unavailable.
+
 ## 6. Parallel run: one full payroll period, v1 authoritative
 
 1. **First production import**, before day one: dry run, then real import, then the rerun that reports
@@ -177,7 +214,7 @@ Check: the measured false-accept and false-reject rates are accepted by the owne
      kiosk, or a dashboard correction.
 3. Every day, take a fresh v1 export and re-import it into production with the same command. Each
    rerun does the following:
-   - Updates changed worker names, employee IDs, departments and active flags, and changed schedules.
+   - Updates changed worker names, supplied employee IDs and departments, explicit active flags and changed schedules. Omitted, null or blank worker metadata preserves the prior value for that legacy worker. Check `preflight.retainedMetadata` by legacy ID. Confirm intentional clears with the owner and make an explicit reviewed edit. Verify the effective schedule, including any default, once forward recomputation finishes.
    - Adds new punches and corrections, and applies v1 reversals.
    - Recomputes the affected days.
    - Lists every change, and lists v2-only rows separately; it never changes or deletes them.
@@ -254,10 +291,22 @@ v1 intact: its deployment, kiosks, env and accounts.
       why), so it is not in v2 and not in the importer report. Decide each one with the owner: replay
       a genuine punch in v1 as an add correction in step 3, or write down why it is dropped.
    5. Only then turn the kiosk off.
-2. Turn the v1 kiosks back on. Point users back to the v1 dashboard.
-3. **Recover what v2 recorded.** Run the importer **dry run** against production with the final v1
-   export from gate 7. Its report has, for each v2-only row, the worker's v1 id (`workerLegacyId`)
-   and employee ID. Workers in `v2Only.workers` have no v1 id: add them in v1 first.
+2. **Verify identities before switching back or replaying evidence.** Freeze edits and use the
+   final complete v1 export from gate 7 with the importer’s `--check-rollback` flag. This forces
+   a dry run. Review the full report, including warnings, skips, `rollbackBlockers` and quarantined
+   evidence. Every unbound worker, absent binding or active-status conflict requires review.
+   A clean report alone cannot certify a safe fallback.
+
+   Record a private, owner-verified one-to-one map from v2 worker ID to v1 worker ID.
+   Verify `workerLegacyId` on evidence, active status on both sides and each intended target.
+   Never infer a binding from a name, department or employee ID. V1 can reject active namesakes
+   or reactivate an inactive employee ID holder. Ordinary creation requires consent and face data.
+   Never invent a record, merge namesakes or reactivate a worker to force a replay.
+
+   Hold affected evidence and use an owner-approved manual attendance process until the owner
+   resolves each exception and verifies the mapping and status. Preserve all original evidence.
+   Only then resume v1 capture and direct users back to v1.
+3. **Recover what v2 recorded.** Use the verified ID map for every replay.
 
    Replay in v1 only the changes that are effective since cutover, each with the reason `v2 rollback`
    so they can be traced. Order matters: first reverse in v1 the imported corrections that v2 reversed
@@ -273,8 +322,8 @@ v1 intact: its deployment, kiosks, env and accounts.
    - **Reversed corrections** (`reversed: true`) are skipped.
    - **Imported corrections reversed in v2** appear in the report's warnings ("reversed in v2 but not
      in v1"). Reverse them in v1, before everything else above.
-4. Run v1's hours CSV for the v2 period, and check it against v2 Records → hours CSV for the same
-   dates.
+4. Compare v1 hours for the v2 period against Records → Download with worker IDs for the same
+   dates using the verified map. Reconcile withheld hours and status differences before sign-off.
 5. Leave v2 production as it is, as a record of the attempt.
 
 ## 9. Retirement (after one clean payroll period on v2)

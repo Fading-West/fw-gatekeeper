@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -82,13 +83,28 @@ class Store:
     def apply_roster(self, mode: str, workers: list[dict]) -> None:
         """One transaction: upsert all; full mode deletes absent workers; inactive rows lose templates."""
         with self.tx() as db:
+            # Older senders can omit metadata. Keep only that same worker's
+            # omitted fields, even on a full refresh. Never carry over a template.
+            previous = {}
+            for w in workers:
+                if not isinstance(w["id"], str) or not w["id"].strip() or type(w["active"]) is not bool:
+                    raise ValueError("invalid roster identity or status")
+                if "employeeId" not in w or "department" not in w:
+                    previous[w["id"]] = db.execute(
+                        "SELECT employee_id, department FROM roster WHERE worker_id=?", (w["id"],)).fetchone()
             if mode == "full":
                 db.execute("DELETE FROM roster")
             for w in workers:
+                prior = previous.get(w["id"])
+                employee = w.get("employeeId", prior["employee_id"] if prior else None)
+                department = w.get("department", prior["department"] if prior else None)
+                if any(x is not None and not isinstance(x, str) for x in (employee, department)):
+                    raise ValueError("invalid roster metadata")
                 t = w.get("template") if w["active"] else None
                 db.execute(
                     "INSERT OR REPLACE INTO roster VALUES (?,?,?,?,?,?,?,?)",
-                    (w["id"], w["name"], w.get("employeeId"), w["department"], int(bool(w["active"])),
+                    (w["id"], w["name"], (employee or "").strip() or None,
+                     (department or "").strip(), int(w["active"]),
                      w["sequence"], t and t["modelVersion"], t and base64.b64decode(t["embedding"])))
             db.execute("INSERT OR REPLACE INTO meta VALUES ('roster_applied', 'true')")
 
@@ -98,9 +114,16 @@ class Store:
         return {r["worker_id"]: bytes(r["embedding"]) for r in rows}
 
     def workers(self) -> list[dict]:
-        return [dict(r) for r in self.q(
+        rows = [dict(r) for r in self.q(
             "SELECT worker_id, name, employee_id, department, active, embedding IS NOT NULL AS enrolled"
-            " FROM roster ORDER BY name")]
+            " FROM roster ORDER BY name, worker_id")]
+        # A sparse sender may report a new holder without explicitly clearing the
+        # old one. Hide ambiguous labels until corrected. Still apply deactivations.
+        counts = Counter(r["employee_id"].upper() for r in rows if r["employee_id"])
+        for row in rows:
+            if row["employee_id"] and counts[row["employee_id"].upper()] > 1:
+                row["employee_id"] = None
+        return rows
 
     # ------------------------------------------------------------------ supervisors
     def replace_supervisors(self, supervisors: list[dict], digest: str) -> None:

@@ -1,9 +1,10 @@
 // Today-view helpers (R-ATT-04/05, CONTRACT 5.2). Pure. Owner: builder A.
+import { normalizeDepartment } from "./workerFields";
 import type { DepartmentCoverage, DepartmentRow } from "./api";
 import type { ArrivalStatus, Presence, WallTime } from "./types";
 
 export interface CoverageInput {
-  department: string;
+  department?: string | null;
   scheduleId: string;
   scheduleName: string;
   start: WallTime;
@@ -17,10 +18,11 @@ export function departmentCoverage(rows: CoverageInput[], shiftEnded: (end: Wall
   const groups = new Map<string, DepartmentRow>();
   for (const r of rows) {
     if (!["on_time", "late", "missing", "not_yet_due"].includes(r.arrival)) continue;
-    const key = `${r.department.trim().toLowerCase()}\u0000${r.scheduleId}`;
+    const department = normalizeDepartment(r.department);
+    const key = `${department.toLowerCase()}\u0000${r.scheduleId}`;
     let g = groups.get(key);
     if (!g) {
-      g = { department: r.department.trim(), scheduleName: r.scheduleName, scheduledStart: r.start, scheduledEnd: r.end,
+      g = { department, scheduleName: r.scheduleName, scheduledStart: r.start, scheduledEnd: r.end,
         expected: 0, present: 0, late: 0, missing: 0, notYetDue: 0, status: "covered" };
       groups.set(key, g);
     }

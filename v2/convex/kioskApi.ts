@@ -1,5 +1,6 @@
 // Kiosk HTTP API bodies (CONTRACT 6). Each route is one internal mutation that authenticates the device
 // credential, records the clock reading, and returns { status, body } for http.ts. Owner: builder A.
+import { normalizeDepartment } from "../domain/workerFields";
 import { v } from "convex/values";
 import { C } from "../domain/constants";
 import { canonicalJson, sha256HexSync } from "../domain/digest";
@@ -328,30 +329,43 @@ export const enrollFinish = internalMutation({
       return locked ? err(429, "PIN_LOCKED", "Too many wrong PINs. Try again in 5 minutes.") : err(403, "PIN_INVALID", "Supervisor PIN is not correct.");
     }
     if (sup.pinFailures) await ctx.db.patch(sup._id, { pinFailures: null });
-    // Idempotent replay, checked after the PIN and in the writing mutation, for this kiosk only.
+    const target = b.worker;
+    if (!target || typeof target !== "object" || Object.keys(target).length !== 1 ||
+        !("id" in target || "new" in target)) return INVALID("choose exactly one enrollment target");
+    let newWorker: Doc<"pendingEnrollments">["newWorker"] = null;
+    if ("new" in target) {
+      const n = target.new;
+      if (!n || !isStr(n.name) || !n.name.trim() || (n.department != null && typeof n.department !== "string")
+          || (n.employeeId != null && typeof n.employeeId !== "string")
+          || Object.keys(n).some(k => !["name", "department", "employeeId"].includes(k))) {
+        return INVALID("new worker needs a name and optional text fields");
+      }
+      newWorker = { name: requireText(n.name, "Name"), employeeId: normalizeEmployeeId(n.employeeId), department: normalizeDepartment(n.department) };
+    }
+    // A replay must identify the same target even after a new worker has been approved.
     const prior = await ctx.db.query("pendingEnrollments")
       .withIndex("by_kiosk_request_key", (q) => q.eq("kioskId", s.kiosk._id).eq("requestKey", b.requestKey)).unique();
-    if (prior) return ok(pendingBody(prior));
+    if (prior) {
+      if (prior.supervisorId !== sup._id || canonicalJson(prior.newWorker) !== canonicalJson(newWorker) ||
+          (!newWorker && prior.workerId !== target.id)) return INVALID("enrollment target changed on retry");
+      return ok(pendingBody(prior));
+    }
     if (!isNum(b.consentAgeMs) || typeof b.modelVersion !== "string") return INVALID("consentAgeMs and modelVersion are required");
     let workerId: Id<"workers"> | null = null;
-    let newWorker: Doc<"pendingEnrollments">["newWorker"] = null;
-    if (b.worker.new) {
-      const n = b.worker.new;
-      if (!isStr(n.name) || typeof n.department !== "string" || !(n.employeeId === null || n.employeeId === undefined || typeof n.employeeId === "string")) {
-        return INVALID("new worker needs a name and department");
-      }
-      newWorker = { name: requireText(n.name, "Name"), employeeId: normalizeEmployeeId(n.employeeId), department: n.department.trim() };
+    let targetSequence: number | null = null;
+    if (newWorker) {
       await assertEmployeeIdFree(ctx, newWorker.employeeId);
     } else {
-      const id = typeof b.worker.id === "string" ? ctx.db.normalizeId("workers", b.worker.id) : null;
+      const id = typeof target.id === "string" ? ctx.db.normalizeId("workers", target.id) : null;
       const worker = id ? await ctx.db.get(id) : null;
       if (!worker) return INVALID("worker is not known");
       requireActiveForEnroll(worker);
       workerId = worker._id;
+      targetSequence = worker.rosterSequence;
     }
     const t = buildTemplate({ modelVersion: b.modelVersion, embeddings: a.embeddings, consentAgeMs: b.consentAgeMs });
     const pendingId = await ctx.db.insert("pendingEnrollments", {
-      kioskId: s.kiosk._id, requestKey: b.requestKey, supervisorId: sup._id, workerId, newWorker,
+      kioskId: s.kiosk._id, requestKey: b.requestKey, supervisorId: sup._id, workerId, newWorker, targetSequence,
       template: { ...t, consentAt: s.now - b.consentAgeMs }, status: "pending", submittedAt: s.now,
       expiresAt: s.now + C.enrollment.kioskApprovalDays * 86_400_000, decidedAt: null, decidedBy: null,
     });

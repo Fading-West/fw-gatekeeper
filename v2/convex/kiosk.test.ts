@@ -178,7 +178,7 @@ describe("roster (CONTRACT 6.2, R-BIO-03/04/05)", () => {
     expect((await post("/roster/ack", { receiptId: page1.body.receipt.id })).status).toBe(409);
 
     const admin = await addMember(t, "admin");
-    await admin.as.mutation(api.workers.update, { workerId: enrolled, department: "Paint" });
+    await admin.as.mutation(api.workers.update, { expectedSequence: 1, workerId: enrolled, department: "Paint" });
     await t.run((ctx) => ctx.db.patch(enrolled, { template: { embedding: unit(3), modelVersion: "old-model", updatedAt: 0, via: "dashboard", consentAt: 0, consentBy: admin.memberId, kioskId: null } }));
     const delta = await post("/roster", { cursor: null });
     expect(delta.body).toMatchObject({ mode: "delta", done: true });
@@ -305,33 +305,74 @@ describe("enroll (CONTRACT 6.6, R-PIN-02/04)", () => {
     return { t, ...k, sup, admin, workerId, body, rosterTemplates, pendingRow };
   }
 
+  test.each([{}, { department: null, employeeId: null }, { department: " ", employeeId: " " }])(
+    "new kiosk worker accepts optional metadata %j through approval and roster", async fields => {
+      const { post, body, admin, pendingRow } = await enrollSetup();
+      const request = body({ worker: { new: { name: "Sample Worker", ...fields } } });
+      const first = await post("/enroll/verified", request);
+      expect(first.status).toBe(200);
+      expect((await post("/enroll/verified", request)).body).toEqual(first.body);
+      const { pendingId } = first.body;
+      expect(await pendingRow(pendingId)).toMatchObject({ newWorker: { department: "", employeeId: null } });
+      const { workerId } = await admin.as.mutation(api.kioskEnrollments.approve, { identityVerified: true, pendingId });
+      const roster = await post("/roster", { cursor: null, full: true });
+      expect(roster.body.workers).toContainEqual(expect.objectContaining({ id: workerId, active: true, department: "", employeeId: null }));
+    });
+
+  test("old kiosk submissions and legacy pending rows fail closed", async () => {
+    const { t, post, body, admin } = await enrollSetup();
+    expect((await post("/enroll", body())).status).toBe(409);
+    expect(await admin.as.query(api.kioskEnrollments.list, {})).toEqual([]);
+    const { pendingId } = (await post("/enroll/verified", body({ worker: { new: { name: "Namesake" } } }))).body;
+    await t.run(ctx => ctx.db.patch(pendingId as Id<"pendingEnrollments">, { targetSequence: undefined }));
+    expect(await admin.as.query(api.kioskEnrollments.list, {})).toMatchObject([{ canApprove: false, needsRecapture: true }]);
+    await expectCode(admin.as.mutation(api.kioskEnrollments.approve, { identityVerified: true, pendingId }), "INVALID_ARGUMENT");
+    expect(await t.run(ctx => ctx.db.query("workers").collect())).toHaveLength(1);
+  });
+
+  test("mixed targets, changed retry targets and stale approvals cannot create or rebind a worker", async () => {
+    const { t, post, workerId, body, admin } = await enrollSetup();
+    const request = body();
+    const mixed = { id: workerId, new: { name: "Worker 1" } };
+    expect((await post("/enroll/verified", { ...request, worker: mixed })).status).toBe(400);
+    const { pendingId } = (await post("/enroll/verified", request)).body;
+    expect((await post("/enroll/verified", { ...request, worker: { new: mixed.new } })).status).toBe(400);
+    await admin.as.mutation(api.workers.update, { workerId, expectedSequence: 1, department: "Mill" });
+    await expectCode(admin.as.mutation(api.kioskEnrollments.approve, { identityVerified: true, pendingId }), "INVALID_ARGUMENT");
+    await admin.as.mutation(api.workers.setActive, { workerId, active: false });
+    expect((await post("/enroll/verified", body({ worker: mixed }))).status).toBe(400);
+    expect(await t.run(ctx => ctx.db.query("workers").collect())).toEqual([
+      expect.objectContaining({ _id: workerId, department: "Mill", active: false, template: null }),
+    ]);
+  });
+
   test("a kiosk enrollment is pending: not in the roster, replay returns the same result; template errors as before", async () => {
     const { t, post, workerId, body, sup, admin, rosterTemplates, pendingRow } = await enrollSetup();
     const b = body();
-    const first = await post("/enroll", b);
+    const first = await post("/enroll/verified", b);
     expect(first.status).toBe(200);
     expect(first.body).toMatchObject({ status: "pending", workerId, pendingId: expect.any(String), message: expect.stringContaining("approval") });
     expect(first.body.expiresAt - Date.now()).toBeGreaterThan(C.enrollment.kioskApprovalDays * 86_400_000 - 60_000);
-    expect((await post("/enroll", b)).body).toEqual(first.body);
+    expect((await post("/enroll/verified", b)).body).toEqual(first.body);
     expect((await t.run((ctx) => ctx.db.query("pendingEnrollments").collect())).length).toBe(1);
     expect((await t.run((ctx) => ctx.db.get(workerId)))!.template).toBeNull();
     expect(await rosterTemplates()).toEqual({ [workerId]: null });
     expect(await pendingRow(first.body.pendingId)).toMatchObject({ supervisorId: sup.memberId, template: { modelVersion: C.face.modelVersion } });
 
     const workersBefore = (await t.run((ctx) => ctx.db.query("workers").collect())).length;
-    const created = await post("/enroll", body({ worker: { new: { name: " Nia New ", employeeId: "e9", department: "Paint" } } }));
+    const created = await post("/enroll/verified", body({ worker: { new: { name: " Nia New ", employeeId: "e9", department: "Paint" } } }));
     expect(created.body).toMatchObject({ status: "pending", workerId: null });
     expect(await pendingRow(created.body.pendingId)).toMatchObject({ newWorker: { name: "Nia New", employeeId: "E9", department: "Paint" } });
     expect((await t.run((ctx) => ctx.db.query("workers").collect())).length).toBe(workersBefore);
     await admin.as.mutation(api.workers.create, { name: "Holder", employeeId: "E8", department: "Paint" });
-    const taken = await post("/enroll", body({ worker: { new: { name: "Other", employeeId: "e8", department: "Paint" } } }));
+    const taken = await post("/enroll/verified", body({ worker: { new: { name: "Other", employeeId: "e8", department: "Paint" } } }));
     expect([taken.status, taken.body.error.code]).toEqual([409, "EMPLOYEE_ID_TAKEN"]);
-    expect((await post("/enroll", body({ modelVersion: "other" }))).body.error.code).toBe("MODEL_VERSION_MISMATCH");
-    expect((await post("/enroll", body({ consentAgeMs: C.enrollment.consentMaxAgeMs + 1 }))).status).toBe(422);
-    const bad = await post("/enroll", body({ embeddings: [unit(1), unit(2), unit(3)].map(embeddingToBase64) }));
+    expect((await post("/enroll/verified", body({ modelVersion: "other" }))).body.error.code).toBe("MODEL_VERSION_MISMATCH");
+    expect((await post("/enroll/verified", body({ consentAgeMs: C.enrollment.consentMaxAgeMs + 1 }))).status).toBe(422);
+    const bad = await post("/enroll/verified", body({ embeddings: [unit(1), unit(2), unit(3)].map(embeddingToBase64) }));
     expect(bad.status).toBe(422);
     expect(bad.body.error).toMatchObject({ code: "QUALITY_REJECTED", details: { keptIndexes: [], disagreeingPairs: expect.any(Array) } });
-    expect((await post("/enroll", body({ embeddings: ["AAAA"] }))).status).toBe(400);
+    expect((await post("/enroll/verified", body({ embeddings: ["AAAA"] }))).status).toBe(400);
     expect((await t.run((ctx) => ctx.db.query("pendingEnrollments").collect())).length).toBe(2);
     const audit = await t.run((ctx) => ctx.db.query("auditLog").collect());
     expect(audit.filter((a) => a.action === "kioskEnrollments.submit" && a.actorKind === "kiosk")).toHaveLength(2);
@@ -340,13 +381,13 @@ describe("enroll (CONTRACT 6.6, R-PIN-02/04)", () => {
 
   test("approval by another member creates the worker with the kiosk's template; the PIN's supervisor cannot approve", async () => {
     const { t, post, body, sup, admin, kioskId, rosterTemplates, pendingRow } = await enrollSetup();
-    const res = await post("/enroll", body({ worker: { new: { name: "Nia New", employeeId: "E9", department: "Paint" } } }));
+    const res = await post("/enroll/verified", body({ worker: { new: { name: "Nia New", employeeId: "E9", department: "Paint" } } }));
     const pendingId = res.body.pendingId as Id<"pendingEnrollments">;
     const viewer = await addMember(t, "viewer");
     await expectCode(viewer.as.query(api.kioskEnrollments.list, {}), "FORBIDDEN");
-    await expectCode(viewer.as.mutation(api.kioskEnrollments.approve, { pendingId }), "FORBIDDEN");
+    await expectCode(viewer.as.mutation(api.kioskEnrollments.approve, { identityVerified: true, pendingId }), "FORBIDDEN");
     expect(await sup.as.query(api.kioskEnrollments.list, {})).toEqual([expect.objectContaining({ pendingId, canApprove: false })]);
-    await expectCode(sup.as.mutation(api.kioskEnrollments.approve, { pendingId }), "FORBIDDEN");
+    await expectCode(sup.as.mutation(api.kioskEnrollments.approve, { identityVerified: true, pendingId }), "FORBIDDEN");
     expect(await admin.as.query(api.kioskEnrollments.list, {})).toEqual([{
       pendingId, workerId: null, isNew: true, name: "Nia New", employeeId: "E9", department: "Paint", kioskName: "Kiosk in",
       supervisorName: expect.any(String), submittedAt: expect.any(Number), expiresAt: res.body.expiresAt, canApprove: true,
@@ -354,7 +395,7 @@ describe("enroll (CONTRACT 6.6, R-PIN-02/04)", () => {
 
     const counter = async () => (await t.run((ctx) => ctx.db.query("rosterCounter").first()))!.value;
     const before = await counter();
-    const { workerId } = await admin.as.mutation(api.kioskEnrollments.approve, { pendingId });
+    const { workerId } = await admin.as.mutation(api.kioskEnrollments.approve, { identityVerified: true, pendingId });
     const w = (await t.run((ctx) => ctx.db.get(workerId)))!;
     expect(w).toMatchObject({ name: "Nia New", employeeId: "E9", department: "Paint", active: true });
     expect(w.template).toMatchObject({ via: "kiosk", consentBy: sup.memberId, kioskId, modelVersion: C.face.modelVersion });
@@ -363,7 +404,7 @@ describe("enroll (CONTRACT 6.6, R-PIN-02/04)", () => {
     expect((await rosterTemplates())[workerId]![7]).toBeGreaterThan(0.9);
     expect(await pendingRow(pendingId)).toMatchObject({ status: "approved", template: null, workerId, decidedBy: admin.memberId });
     expect(await admin.as.query(api.kioskEnrollments.list, {})).toEqual([]);
-    await expectCode(admin.as.mutation(api.kioskEnrollments.approve, { pendingId }), "INVALID_ARGUMENT");
+    await expectCode(admin.as.mutation(api.kioskEnrollments.approve, { identityVerified: true, pendingId }), "INVALID_ARGUMENT");
     const audit = await t.run((ctx) => ctx.db.query("auditLog").collect());
     expect(audit.find((a) => a.action === "kioskEnrollments.approve")).toMatchObject({ actorMemberId: admin.memberId, targetId: pendingId });
   });
@@ -372,17 +413,17 @@ describe("enroll (CONTRACT 6.6, R-PIN-02/04)", () => {
     const { t, post, workerId, body, sup, admin, rosterTemplates, pendingRow } = await enrollSetup(unit(3));
     const other = await addMember(t, "supervisor");
     const seq = (await t.run((ctx) => ctx.db.get(workerId)))!.rosterSequence;
-    const first = (await post("/enroll", body())).body.pendingId as Id<"pendingEnrollments">;
+    const first = (await post("/enroll/verified", body())).body.pendingId as Id<"pendingEnrollments">;
     expect((await t.run((ctx) => ctx.db.get(workerId)))!).toMatchObject({ rosterSequence: seq, template: { embedding: unit(3) } });
     expect((await rosterTemplates())[workerId]![3]).toBeGreaterThan(0.99);
 
     await other.as.mutation(api.kioskEnrollments.reject, { pendingId: first });
     expect(await pendingRow(first)).toMatchObject({ status: "rejected", template: null, decidedBy: other.memberId });
-    await expectCode(admin.as.mutation(api.kioskEnrollments.approve, { pendingId: first }), "INVALID_ARGUMENT");
+    await expectCode(admin.as.mutation(api.kioskEnrollments.approve, { identityVerified: true, pendingId: first }), "INVALID_ARGUMENT");
     expect((await t.run((ctx) => ctx.db.get(workerId)))!.template!.embedding).toEqual(unit(3));
 
-    const second = (await post("/enroll", body())).body.pendingId as Id<"pendingEnrollments">;
-    await other.as.mutation(api.kioskEnrollments.approve, { pendingId: second });
+    const second = (await post("/enroll/verified", body())).body.pendingId as Id<"pendingEnrollments">;
+    await other.as.mutation(api.kioskEnrollments.approve, { identityVerified: true, pendingId: second });
     const w = (await t.run((ctx) => ctx.db.get(workerId)))!;
     expect(w.template).toMatchObject({ via: "kiosk", consentBy: sup.memberId });
     expect(w.template!.embedding[7]).toBeGreaterThan(0.9);
@@ -395,7 +436,7 @@ describe("enroll (CONTRACT 6.6, R-PIN-02/04)", () => {
 
   test("a biometric purge cancels pending kiosk enrollments; after reactivation the old one still cannot be approved", async () => {
     const { t, post, workerId, body, admin, pendingRow } = await enrollSetup(unit(3));
-    const pendingId = (await post("/enroll", body())).body.pendingId as Id<"pendingEnrollments">;
+    const pendingId = (await post("/enroll/verified", body())).body.pendingId as Id<"pendingEnrollments">;
     await admin.as.mutation(api.workers.purgeBiometrics, { workerId, reason: "Asked for deletion" });
     expect(await pendingRow(pendingId)).toMatchObject({ status: "rejected", template: null, decidedBy: admin.memberId });
     expect(await admin.as.query(api.kioskEnrollments.list, {})).toEqual([]);
@@ -404,16 +445,16 @@ describe("enroll (CONTRACT 6.6, R-PIN-02/04)", () => {
 
     await admin.as.mutation(api.workers.setActive, { workerId, active: true });
     const other = await addMember(t, "admin");
-    await expectCode(other.as.mutation(api.kioskEnrollments.approve, { pendingId }), "INVALID_ARGUMENT");
+    await expectCode(other.as.mutation(api.kioskEnrollments.approve, { identityVerified: true, pendingId }), "INVALID_ARGUMENT");
     expect((await t.run((ctx) => ctx.db.get(workerId)))!.template).toBeNull();
   });
 
   test("expired enrollments cannot be approved and the cron discards them", async () => {
     const { t, post, body, admin, pendingRow } = await enrollSetup();
-    const pendingId = (await post("/enroll", body())).body.pendingId as Id<"pendingEnrollments">;
-    const fresh = (await post("/enroll", body())).body.pendingId as Id<"pendingEnrollments">;
+    const pendingId = (await post("/enroll/verified", body())).body.pendingId as Id<"pendingEnrollments">;
+    const fresh = (await post("/enroll/verified", body())).body.pendingId as Id<"pendingEnrollments">;
     await t.run((ctx) => ctx.db.patch(pendingId, { expiresAt: Date.now() - 1 }));
-    await expectCode(admin.as.mutation(api.kioskEnrollments.approve, { pendingId }), "INVALID_ARGUMENT");
+    await expectCode(admin.as.mutation(api.kioskEnrollments.approve, { identityVerified: true, pendingId }), "INVALID_ARGUMENT");
     await t.mutation(internal.kioskEnrollments.expire, {});
     expect(await pendingRow(pendingId)).toMatchObject({ status: "expired", template: null });
     expect(await pendingRow(fresh)).toMatchObject({ status: "pending" });
@@ -433,16 +474,16 @@ describe("enroll (CONTRACT 6.6, R-PIN-02/04)", () => {
   test("replays need the PIN and the same kiosk; bad consent stores nothing; a vanished supervisor is 403 (S11)", async () => {
     const { t, post, body, sup } = await enrollSetup();
     const b = body();
-    const first = await post("/enroll", b);
+    const first = await post("/enroll/verified", b);
     expect(first.status).toBe(200);
-    expect((await post("/enroll", { ...b, supervisorPin: "000000" })).body.error.code).toBe("PIN_INVALID");
+    expect((await post("/enroll/verified", { ...b, supervisorPin: "000000" })).body.error.code).toBe("PIN_INVALID");
     const other = kioskFetch(t, (await addKiosk(t)).token);
-    const elsewhere = await other("/enroll", { ...b, worker: { new: { name: "Copy", employeeId: null, department: "" } } });
+    const elsewhere = await other("/enroll/verified", { ...b, worker: { new: { name: "Copy", employeeId: null, department: "" } } });
     expect(elsewhere.body).toMatchObject({ status: "pending", workerId: null });
     expect(elsewhere.body.pendingId).not.toBe(first.body.pendingId);
     const pending = async () => (await t.run((ctx) => ctx.db.query("pendingEnrollments").collect())).length;
     const before = await pending();
-    const noConsent = await post("/enroll", body({ worker: { new: { name: "Nobody", department: "" } }, consentAgeMs: undefined }));
+    const noConsent = await post("/enroll/verified", body({ worker: { new: { name: "Nobody", department: "" } }, consentAgeMs: undefined }));
     expect(noConsent.status).toBe(400);
     expect(await pending()).toBe(before);
     await t.run((ctx) => ctx.db.patch(sup.memberId, { active: false }));
@@ -455,15 +496,15 @@ describe("enroll (CONTRACT 6.6, R-PIN-02/04)", () => {
   test("wrong PINs: 403, then 429 lockout after 5 that blocks even the right PIN until it expires", async () => {
     const { t, post, sup, body } = await enrollSetup();
     const statuses: number[] = [];
-    for (let i = 0; i < C.pin.maxFailedAttempts; i++) statuses.push((await post("/enroll", body({ supervisorPin: "000000" }))).status);
+    for (let i = 0; i < C.pin.maxFailedAttempts; i++) statuses.push((await post("/enroll/verified", body({ supervisorPin: "000000" }))).status);
     expect(statuses).toEqual([403, 403, 403, 403, 429]);
-    expect((await post("/enroll", body())).body.error.code).toBe("PIN_LOCKED");
+    expect((await post("/enroll/verified", body())).body.error.code).toBe("PIN_LOCKED");
     const locked = (await t.run((ctx) => ctx.db.get(sup.memberId)))!.pinFailures!;
     expect(locked.lockedUntil! - Date.now()).toBeGreaterThan(C.pin.lockoutSeconds * 1000 - 5000);
     await t.run((ctx) => ctx.db.patch(sup.memberId, { pinFailures: { count: 0, lockedUntil: Date.now() - 1 } }));
-    expect((await post("/enroll", body())).status).toBe(200);
+    expect((await post("/enroll/verified", body())).status).toBe(200);
     expect((await t.run((ctx) => ctx.db.get(sup.memberId)))!.pinFailures).toBeNull();
-    expect((await post("/enroll", body({ supervisorId: "jd7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }))).status).toBe(403);
+    expect((await post("/enroll/verified", body({ supervisorId: "jd7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }))).status).toBe(403);
   });
 });
 

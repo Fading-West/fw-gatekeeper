@@ -1,4 +1,5 @@
 // Hours CSV (R-HOURS-04). Formula-injection safe. Owner: builder A.
+import { normalizeDepartment, type WorkerFields } from "./workerFields";
 import type { HoursRow } from "./api";
 import { C } from "./constants";
 import type { WithheldReason } from "./types";
@@ -22,17 +23,19 @@ export function hoursNote(row: Pick<HoursRow, "hoursMs" | "withheld" | "overnigh
   return row.overnightFrom ? `overnight shift hours counted on ${row.overnightFrom}` : "";
 }
 
-export function hoursCsv(rows: HoursRow[], tz: string): string {
+export function hoursCsv(rows: (Omit<HoursRow, keyof WorkerFields> & WorkerFields)[], tz: string, format: "legacy" | "with-worker-ids" = "legacy"): string {
   const header = ["Date", "Employee ID", "Name", "Department", "First in", "Last out", "Hours", "Note"];
+  if (format === "with-worker-ids") header.push("Worker ID");
   const lines = rows.map((r) => [
     r.factoryDate,
-    r.employeeId ?? "",
+    r.employeeId?.trim() ?? "",
     r.name,
-    r.department,
+    normalizeDepartment(r.department),
     r.firstInAt === null ? "" : wallTimeOf(r.firstInAt, tz),
     r.lastOutAt === null ? "" : wallTimeOf(r.lastOutAt, tz),
     r.hoursMs === null ? "" : (r.hoursMs / 3_600_000).toFixed(2),
     hoursNote(r),
+    ...(format === "with-worker-ids" ? [r.workerId] : []),
   ].map(csvCell).join(","));
   return [header.join(","), ...lines].join("\r\n") + "\r\n";
 }

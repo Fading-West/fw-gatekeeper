@@ -1,5 +1,6 @@
 // /review?date=&exception=&panel=closeout&show=all&type=
 // One flow: pick a day, work the queue (each item: what happened, why, the fix), then sign the day off.
+import { departmentLabel } from "../../../domain/workerFields";
 import { useQuery } from "convex/react";
 import type { CloseoutListRow, ExceptionType, ExceptionView, FactoryDate, Id } from "../../../domain";
 import { api } from "../convex";
@@ -164,9 +165,9 @@ function QueueRow({ ex, tz, active }: { ex: ExceptionView; tz: string; active: b
         <span className="sr-only">{ex.severity === "critical" ? "Critical." : "Warning."}</span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[15px] font-semibold">{exceptionHeadline(ex)}</span>
-          <span className="block truncate text-[13px] text-muted">
+          <span className="block break-words text-[13px] text-muted">
             {who}
-            {ex.department && `, ${ex.department}`}
+            {ex.workerId && `, ${departmentLabel(ex.department)} · Worker ${ex.workerId}`}
           </span>
         </span>
         <span className="flex shrink-0 flex-col items-end justify-center gap-0.5">

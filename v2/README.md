@@ -43,10 +43,17 @@ Then, each in its own terminal (all from `v2/`):
 
 ```sh
 npm run convex:local    # backend on 127.0.0.1:3210 / 3211; pushes convex/ on change; writes .env.local
-npm run dev             # dashboard at http://localhost:5173; sign in as admin@example.com / Change-me-1
+FWG_ENABLE_FACE_MODELS=1 npm run dev  # authorized local model cache only, dashboard at http://localhost:5173; sign in as admin@example.com / Change-me-1
 ```
 
-A simulated kiosk (its camera is a still photo) for a worker enrolled from three other photos:
+Dashboard builds default to manual mode. Use `FWG_ENABLE_FACE_MODELS=upstream npm run build`
+for an approved hosted deployment. The enrollment browser downloads the two pinned models directly
+from their source and verifies SHA-256 before requesting camera access. It sends no frames or credentials
+to the model host. The `1` setting includes local model files in the output and serves them to anyone
+with access to that site. Use it only on a private machine with appropriate rights.
+
+For a simulated kiosk, first set `face_authorized = true` in your local copy of `kiosk/dev-config.toml`
+after confirming authorization. The camera uses a still photo for a worker enrolled from three other photos.
 
 ```sh
 (cd face/python && uv run fwg-face enroll ../../eval/samples/gallery/pence/{0,1,2}.png --json) > /tmp/enroll.json
@@ -72,6 +79,11 @@ npm run e2e -- --backend-only                                    # no face/kiosk
 `npm run e2e` starts its own backend on the same `.convex/` state, so stop `npm run convex:local` first.
 `E2E_CLOUD_PORT`/`E2E_SITE_PORT` move it off 3210/3211 (`.env.local` then points there until the next
 `npm run convex:local`).
+
+For local, reviewed directory additions, see the [offline directory candidate](docs/DIRECTORY-IMPORT.md).
+It runs separately from the V1 history import and has no hosted write path.
+Use the [restartable rehearsal](docs/RESTARTABLE-IMPORT.md) to test interrupted imports against local synthetic data.
+The [ShiftBoard backend candidate](docs/SHIFTBOARD-IMPORT.md) adds an atomic, admin-only initial import and recovery checks.
 
 Importing v1 data (here: synthetic exports and the local backend):
 `npm run import:v1 -- --export spec/fixtures/v1-export --actor-email admin@example.com [--dry-run]`.

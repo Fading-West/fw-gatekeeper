@@ -1,4 +1,5 @@
 // One exception: what happened (timeline D-1..D+1), why it's flagged, and the fix.
+import { departmentLabel } from "../../../../domain/workerFields";
 import { useMutation, useQuery } from "convex/react";
 import { type FormEvent, useState } from "react";
 import type { CorrectionAction, EvidencePunch, ExceptionDetail, ExceptionView, Id } from "../../../../domain";
@@ -48,7 +49,7 @@ function Detail({ detail }: { detail: ExceptionDetail }) {
           ) : (
             <span className="font-semibold">{ex.kioskName ?? "Unknown kiosk"}</span>
           )}
-          {ex.department && <span className="text-muted">, {ex.department}</span>}
+          {ex.workerId && <span className="text-muted">, {departmentLabel(ex.department)} · Worker {ex.workerId}</span>}
         </p>
         <p className="mt-3 max-w-prose text-[15px] text-ink">{exceptionWhy(ex, tz)}</p>
         {related && (
