@@ -60,7 +60,7 @@ class Sync:
             self.status.update(clockStatus=hb.get("clockStatus"), clockOffsetMs=hb.get("clockOffsetMs"))
             if hb.get("supervisorsDigest") != self.store.meta("supervisors_digest"):
                 res = self.api.post("/supervisors", {})
-                self.store.replace_supervisors(res["supervisors"], res["digest"])
+                self.store.replace_supervisors(res["supervisors"], res["digest"], res.get("sealingKey"))
                 self.on_supervisors()
             applied = hb.get("rosterAppliedSequence")
             if not self.store.meta("roster_applied") or applied is None or hb["rosterSequence"] > applied:

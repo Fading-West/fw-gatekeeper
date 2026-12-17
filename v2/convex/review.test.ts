@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { C } from "../domain/constants";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { addKiosk, addMember, addSchedule, addWorker, expectCode, kioskFetch, punchRow, setup, type T } from "./test.helpers";
+import { addKiosk, addMember, addSchedule, addWorker, expectCode, kioskFetch, manualRow, punchRow, setPin, setup, useSealingKey, type T } from "./test.helpers";
 
 const D = "2026-12-09";
 const at = (iso: string) => Date.parse(iso);
@@ -94,9 +94,10 @@ describe("stable exception ids (R-EXC-01/04)", () => {
     const w = await world(t, "2026-12-09T15:00:00Z");
     await addSchedule(t, { start: "07:00", end: "15:30" });
     const workerId = await addWorker(t);
-    await kioskFetch(t, (await addKiosk(t)).token)("/punches", {
-      punches: [punchRow(workerId, "in", at("2026-12-09T13:10:00Z"), { source: "manual", score: null, margin: null, supervisorId: w.sup.memberId })],
-    });
+    useSealingKey();
+    await setPin(w.sup);
+    const k = await addKiosk(t);
+    await kioskFetch(t, k.token)("/punches", { punches: [await manualRow(k.kioskId, workerId, "in", at("2026-12-09T13:10:00Z"), w.sup.memberId)] });
     await w.sup.as.mutation(api.corrections.create, { workerId, date: D, action: "add_out", occurredAt: at("2026-12-09T14:00:00Z"), reason: "left early" });
     const [late] = await listFor(t, w.sup.as);
     await w.sup.as.mutation(api.exceptions.setStatus, { exceptionId: late.exceptionId, evidenceKey: late.evidenceKey, status: "reviewed" });

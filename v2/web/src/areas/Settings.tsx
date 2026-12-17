@@ -62,8 +62,14 @@ function KioskPin() {
     <Section title="Your kiosk PIN">
       <form onSubmit={submit} className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-4">
         <p className="text-sm text-muted">
-          Used at a kiosk to enter a scan by hand, enroll a face, or open the kiosk's admin screen. {me.hasKioskPin ? "You have a PIN set." : "You don't have one yet."}
+          Used at a kiosk to enter a scan by hand, enroll a face, or open the kiosk's admin screen.{" "}
+          {me.kioskPinMustBeReset ? "" : me.hasKioskPin ? "You have a PIN set." : "You don't have one yet."}
         </p>
+        {me.kioskPinMustBeReset && (
+          <Notice tone="crit">
+            Your PIN must be set again. It was set before kiosks switched to a safer PIN check, so no kiosk accepts it. Set a PIN below (it can be the same one).
+          </Notice>
+        )}
         <TextInput
           label={me.hasKioskPin ? "New PIN" : "PIN"}
           inputMode="numeric"
@@ -181,7 +187,8 @@ function Accounts() {
                 </p>
                 <p className="truncate text-[13px] text-muted">
                   {m.email}, since {formatDate(factoryDateOf(m.createdAt, tz))}
-                  {m.hasKioskPin && ", has kiosk PIN"}
+                  {m.hasKioskPin && !m.kioskPinMustBeReset && ", has kiosk PIN"}
+                  {m.kioskPinMustBeReset && <span className="text-crit">, PIN must be set again</span>}
                 </p>
               </div>
               {m.active ? <Pill tone={m.role === "admin" ? "action" : "info"}>{ROLE_TEXT[m.role]}</Pill> : <Pill tone="crit">Disabled</Pill>}

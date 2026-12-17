@@ -3,7 +3,7 @@ import { useQuery } from "convex/react";
 import { useState } from "react";
 import type { AttentionItem, DepartmentCoverage, DepartmentRow, KioskSummary, TodayView } from "../../../domain";
 import { api } from "../convex";
-import { KIOSK_WARNING_TEXT } from "../lib/labels";
+import { KIOSK_WARNING_TEXT, rejectedText } from "../lib/labels";
 import { Link, setQuery, useLocation } from "../lib/router";
 import { useNow, useSession, useToday } from "../lib/session";
 import { formatAgo, formatDate, formatTime, formatWallTime } from "../lib/time";
@@ -254,6 +254,10 @@ function Departments({ rows }: { rows: DepartmentRow[] }) {
 
 // ---------------------------------------------------------------- kiosks
 
+/** Refused punches from the last week (they stay on the Kiosks page for as long as the kiosk keeps them). */
+const recentRejections = (k: KioskSummary, now: number) =>
+  k.rejectedPunches.filter((g) => g.lastAt === null || now - g.lastAt <= 7 * 86_400_000);
+
 function Kiosks({ rows }: { rows: KioskSummary[] }) {
   const { tz } = useSession();
   const now = useNow();
@@ -264,15 +268,23 @@ function Kiosks({ rows }: { rows: KioskSummary[] }) {
       ) : (
         <List>
           {rows.map((k) => {
-            const ok = k.warnings.length === 0;
+            const rejected = recentRejections(k, now);
+            const ok = k.warnings.length === 0 && rejected.length === 0;
             return (
               <li key={k.kioskId} className="flex items-start gap-3 px-4 py-2.5">
                 <span aria-hidden className={cx("mt-1.5 size-2.5 shrink-0 rounded-full", ok ? "bg-ok" : k.status === "online" ? "bg-warn" : "bg-crit")} />
                 <div className="min-w-0 flex-1">
                   <p className="font-medium">{k.name}</p>
-                  <p className={cx("text-[13px]", ok ? "text-muted" : "text-crit")}>
-                    {ok ? "Working" : k.warnings.map((w) => KIOSK_WARNING_TEXT[w]).join(". ")}
-                  </p>
+                  {(ok || k.warnings.length > 0) && (
+                    <p className={cx("text-[13px]", ok ? "text-muted" : "text-crit")}>
+                      {ok ? "Working" : k.warnings.map((w) => KIOSK_WARNING_TEXT[w]).join(". ")}
+                    </p>
+                  )}
+                  {rejected.map((g) => (
+                    <p key={`${g.code}:${g.source}`} className="text-[13px] text-crit">
+                      {rejectedText(g)}
+                    </p>
+                  ))}
                 </div>
                 <p className="shrink-0 text-xs text-muted">{k.lastSeenAt ? formatAgo(k.lastSeenAt, now, tz) : "Never"}</p>
               </li>

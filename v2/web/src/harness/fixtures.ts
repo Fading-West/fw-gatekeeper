@@ -148,7 +148,10 @@ const KIOSKS: KioskRow[] = [
   {
     kioskId: id("k3"), name: "Side Door", location: "Loading dock", direction: "out", active: true, status: "offline", warnings: ["offline", "device_fault"],
     lastSeenAt: NOW - 3 * 3_600_000, credential: "active", credentialIssuedAt: at("2026-11-04", "09:00"),
-    health: health({ cameraOk: false, degraded: ["camera_error"], lastScanAt: NOW - 5 * 3_600_000, quarantinedPunches: 1 }),
+    health: health({
+      cameraOk: false, degraded: ["camera_error", "upload_quarantine"], lastScanAt: NOW - 5 * 3_600_000, quarantinedPunches: 4,
+      rejectedPunches: [{ code: "PIN_INVALID", source: "manual", count: 3, lastAt: NOW - 3 * 3_600_000 }, { code: "IMPLAUSIBLE_TIME", source: "face", count: 1, lastAt: NOW - 30 * 3_600_000 }],
+    }),
     clock: { offsetMs: 900, ntpSynced: true, observedAt: NOW - 3 * 3_600_000 }, rosterAppliedSequence: 4519, purgePending: true,
     settings: { livenessRequired: false, matchThreshold: null, minMargin: null },
   },
@@ -325,13 +328,14 @@ const role = (harnessParam("as") ?? "admin") as "admin" | "supervisor" | "viewer
 
 const queries: Fx = {
   members: {
-    me: () => ({ memberId: id("m1"), email: "dana@example.com", name: "Dana Lee", role, mustChangePassword: harnessParam("mustchange") === "1", hasKioskPin: true }),
+    me: () => ({ memberId: id("m1"), email: "dana@example.com", name: "Dana Lee", role, mustChangePassword: harnessParam("mustchange") === "1", hasKioskPin: true,
+      kioskPinMustBeReset: harnessParam("pinreset") === "1" }),
     list: () => [
-      { memberId: id("m1"), email: "dana@example.com", name: "Dana Lee", role: "admin", active: true, hasKioskPin: true, createdAt: at("2026-10-01", "09:00") },
-      { memberId: id("m2"), email: "chris@example.com", name: "Chris Moreno", role: "supervisor", active: true, hasKioskPin: true, createdAt: at("2026-10-03", "09:00") },
-      { memberId: id("m3"), email: "pat@example.com", name: "Pat Singh", role: "supervisor", active: true, hasKioskPin: false, createdAt: at("2026-10-20", "09:00") },
-      { memberId: id("m4"), email: "payroll@example.com", name: "Payroll Office", role: "viewer", active: true, hasKioskPin: false, createdAt: at("2026-11-01", "09:00") },
-      { memberId: id("m5"), email: "lee@example.com", name: "Lee Grant", role: "supervisor", active: false, hasKioskPin: false, createdAt: at("2026-10-05", "09:00") },
+      { memberId: id("m1"), email: "dana@example.com", name: "Dana Lee", role: "admin", active: true, hasKioskPin: true, kioskPinMustBeReset: false, createdAt: at("2026-10-01", "09:00") },
+      { memberId: id("m2"), email: "chris@example.com", name: "Chris Moreno", role: "supervisor", active: true, hasKioskPin: true, kioskPinMustBeReset: true, createdAt: at("2026-10-03", "09:00") },
+      { memberId: id("m3"), email: "pat@example.com", name: "Pat Singh", role: "supervisor", active: true, hasKioskPin: false, kioskPinMustBeReset: false, createdAt: at("2026-10-20", "09:00") },
+      { memberId: id("m4"), email: "payroll@example.com", name: "Payroll Office", role: "viewer", active: true, hasKioskPin: false, kioskPinMustBeReset: false, createdAt: at("2026-11-01", "09:00") },
+      { memberId: id("m5"), email: "lee@example.com", name: "Lee Grant", role: "supervisor", active: false, hasKioskPin: false, kioskPinMustBeReset: false, createdAt: at("2026-10-05", "09:00") },
     ],
   },
   settings: { get: () => ({ factoryName: "Main plant", timezone: TZ, timezoneEditable: false, modelVersion: C.face.modelVersion }) },
@@ -355,7 +359,9 @@ const queries: Fx = {
         { kind: "exception", severity: "warning", label: "More items to review today", href: "/review", count: 4 },
         { kind: "enrollment", severity: "info", label: "Workers who need a face enrolled", href: "/people?show=needs_face", count: 2 },
       ],
-      kiosks: KIOSKS.filter((k) => k.active).map(({ kioskId, name, status, warnings, lastSeenAt }) => ({ kioskId, name, status, warnings, lastSeenAt })),
+      kiosks: KIOSKS.filter((k) => k.active).map(({ kioskId, name, status, warnings, lastSeenAt, health: h }) => ({
+        kioskId, name, status, warnings, lastSeenAt, rejectedPunches: h?.rejectedPunches ?? [],
+      })),
     }),
   },
   exceptions: {
@@ -412,6 +418,7 @@ const queries: Fx = {
     ],
   },
   schedules: { list: () => SCHEDULES },
+  pinSealing: { status: () => (harnessParam("nosealing") === "1" ? { configured: false, problem: "missing" } : { configured: true, problem: null }) },
   kiosks: {
     list: () => KIOSKS,
     attempts: ({ date }) => ({

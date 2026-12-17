@@ -6,7 +6,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from fake_server import TOKEN, FakeConvex  # noqa: E402
+from fake_server import PIN_FIXTURE, SEALING_PUBLIC, TOKEN, FakeConvex  # noqa: E402
+from fwg_kiosk import sealing  # noqa: E402
 from fwg_kiosk.api import Api  # noqa: E402
 from fwg_kiosk.store import Store  # noqa: E402
 
@@ -28,6 +29,15 @@ class WallMs:
 
     def __call__(self) -> int:
         return self.ms
+
+
+def sealer(pin: str = PIN_FIXTURE["pin"], kiosk_id: str = "k1"):
+    """What app.manual_punch passes to the store: seal `pin` for exactly this row on this kiosk."""
+    def seal(row: dict) -> dict:
+        bind = sealing.binding(kiosk_id=kiosk_id, key=row["key"], worker_id=row["workerId"], type=row["type"],
+                               occurred_at=row["occurredAt"], supervisor_id=row["supervisorId"])
+        return sealing.seal(SEALING_PUBLIC, pin, bind)
+    return seal
 
 
 def unit(seed: int, dim: int = 512) -> np.ndarray:

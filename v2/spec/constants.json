@@ -159,7 +159,8 @@
     "syncIntervalSeconds": 30,
     "httpTimeoutSeconds": 15,
     "localHistoryRetentionDays": 30,
-    "quarantineRetentionDays": 90
+    "quarantineRetentionDays": 90,
+    "healthRejectedGroups": 8
   },
   "clock": {
     "maxSkewMs": 120000,
@@ -190,7 +191,16 @@
     "saltBytes": 16,
     "hashBytes": 32,
     "maxFailedAttempts": 5,
-    "lockoutSeconds": 300
+    "lockoutSeconds": 300,
+    "maxLockoutSeconds": 86400,
+    "verifierAlgorithm": "pbkdf2-sha256-trunc",
+    "verifierBits": 12,
+    "previousPinGraceDays": 30,
+    "sealing": {
+      "algorithm": "RSA-OAEP-256",
+      "minModulusBits": 3072,
+      "envVar": "KIOSK_PIN_SEALING_KEY"
+    }
   },
   "accounts": {
     "minPasswordLength": 8,

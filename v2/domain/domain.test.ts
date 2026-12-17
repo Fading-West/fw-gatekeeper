@@ -3,7 +3,8 @@ import { describe, expect, test } from "vitest";
 import { readFileSync } from "node:fs";
 import { validateCorrection } from "./corrections";
 import { csvCell } from "./csv";
-import { canonicalJson, hashPin, isValidPin, pbkdf2Pin, sha256HexSync, verifyPin } from "./digest";
+import { canonicalJson, hashPin, isValidPin, makeKioskPin, pbkdf2Pin, pinVerifierValue, sha256HexSync, verifyPin } from "./digest";
+import { openSeal, parseSealingKey, sealBinding, sealingKeyId, sealPin, sealPlaintext } from "./sealing";
 import { judgePunchTime, kioskState } from "./kiosk";
 import { addDays, factoryDateOf, wallTimeToInstant, weekday } from "./time";
 import { C } from "./constants";
@@ -77,6 +78,35 @@ describe("PIN hashing (CONTRACT 6.7)", () => {
     expect(Buffer.from(h.hash, "base64").toString("hex")).toBe(v.hashHex);
     expect(await verifyPin(v.pin, h)).toBe(true);
     for (const wrong of v.wrongPins) expect(await verifyPin(wrong, h)).toBe(false);
+  });
+  test("kiosk verifier vector (Python hashlib): top 12 bits of PBKDF2 with its own salt", async () => {
+    const v = JSON.parse(readFileSync(new URL("../spec/fixtures/pin.json", import.meta.url), "utf8")).verifier;
+    expect([v.algorithm, v.iterations, v.bits]).toEqual([C.pin.verifierAlgorithm, C.pin.iterations, C.pin.verifierBits]);
+    const salt = Uint8Array.from(Buffer.from(v.salt, "base64"));
+    expect(await pinVerifierValue(v.pin, salt, v.iterations, v.bits)).toBe(v.value);
+    for (const [pin, value] of Object.entries(v.wrongPins)) expect(await pinVerifierValue(pin, salt, v.iterations, v.bits)).toBe(value);
+    const made = await makeKioskPin("482913");
+    expect(made.verifier.salt).not.toBe(made.salt); // independent salts: the verifier says nothing about the hash
+    expect(made.verifier.value).toBe(await pinVerifierValue("482913", Uint8Array.from(Buffer.from(made.verifier.salt, "base64"))));
+    expect(made.verifier.value).toBeLessThan(2 ** C.pin.verifierBits);
+  });
+  test("sealing vector (Python cryptography): key id, binding, plaintext, and the kiosk's ciphertext opens here", async () => {
+    const s = JSON.parse(readFileSync(new URL("../spec/fixtures/pin.json", import.meta.url), "utf8")).sealing;
+    const key = parseSealingKey(JSON.stringify(s.privateJwk));
+    if (!key.ok) throw new Error(key.problem);
+    expect(key.publicKey).toEqual(s.publicKey);
+    expect(sealingKeyId(s.privateJwk.n, s.privateJwk.e)).toBe(s.publicKey.keyId);
+    expect(sealBinding(s.row)).toBe(s.bind);
+    expect(sealPlaintext("482913", s.bind)).toBe(s.plaintext);
+    expect(await openSeal(key, s.seal)).toEqual({ pin: "482913", bind: s.bind });
+    expect(await openSeal(key, await sealPin(key.publicKey, "12345678", s.bind))).toEqual({ pin: "12345678", bind: s.bind });
+    expect(await openSeal(key, { ...s.seal, keyId: "other" })).toBeNull();
+    expect(await openSeal(key, { ...s.seal, ciphertext: s.seal.ciphertext.replace(/^../, "AA") })).toBeNull();
+    expect(parseSealingKey(undefined)).toEqual({ ok: false, problem: "missing" });
+    expect(parseSealingKey("not json")).toEqual({ ok: false, problem: "invalid" });
+    const small = (await crypto.subtle.exportKey("jwk", ((await crypto.subtle.generateKey(
+      { name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["encrypt", "decrypt"])) as CryptoKeyPair).privateKey));
+    expect(parseSealingKey(JSON.stringify(small))).toEqual({ ok: false, problem: "too_small" });
   });
   test("PIN format", () => {
     expect(isValidPin("123456")).toBe(true);

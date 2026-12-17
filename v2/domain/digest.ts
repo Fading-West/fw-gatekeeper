@@ -97,6 +97,35 @@ export async function hashPin(pin: string, salt?: Uint8Array): Promise<PinHash> 
   return { algorithm: "pbkdf2-sha256", iterations: C.pin.iterations, salt: bytesToBase64(s), hash: await pbkdf2Pin(pin, s) };
 }
 
+/**
+ * The lossy local verifier kiosks get instead of the hash (CONTRACT 6.7, R-PIN-01): the top `bits` bits
+ * of PBKDF2-HMAC-SHA256(pin, its own 16-byte salt). It rejects almost every typo offline, but an offline
+ * search of a stolen kiosk ends with ~1 in 2^bits of all PINs still possible, not the PIN.
+ */
+export interface PinVerifier {
+  algorithm: "pbkdf2-sha256-trunc";
+  iterations: number;
+  salt: string;
+  bits: number;
+  value: number;
+}
+
+export async function pinVerifierValue(pin: string, salt: Uint8Array, iterations: number = C.pin.iterations, bits: number = C.pin.verifierBits): Promise<number> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
+  const b = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: salt as BufferSource, iterations }, key, 32));
+  return (((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0) >>> (32 - bits);
+}
+
+/** A new kiosk PIN: the server-only hash plus the kiosk verifier, with independent salts. */
+export async function makeKioskPin(pin: string): Promise<PinHash & { verifier: PinVerifier }> {
+  const salt = crypto.getRandomValues(new Uint8Array(C.pin.saltBytes));
+  const value = await pinVerifierValue(pin, salt);
+  return {
+    ...(await hashPin(pin)),
+    verifier: { algorithm: "pbkdf2-sha256-trunc", iterations: C.pin.iterations, salt: bytesToBase64(salt), bits: C.pin.verifierBits, value },
+  };
+}
+
 export async function verifyPin(pin: string, stored: PinHash): Promise<boolean> {
   const actual = base64ToBytes(await pbkdf2Pin(pin, base64ToBytes(stored.salt), stored.iterations));
   const expected = base64ToBytes(stored.hash);

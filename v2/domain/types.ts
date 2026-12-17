@@ -323,6 +323,15 @@ export type DegradedReason =
   | "clock_unsynced"
   | "upload_quarantine";
 
+/** Punches the server refused that a kiosk still holds, grouped by reason (CONTRACT 6.1). */
+export interface RejectedPunchGroup {
+  /** The server's row code, e.g. PIN_INVALID. */
+  code: string;
+  source: "face" | "manual";
+  count: number;
+  lastAt: EpochMs | null;
+}
+
 export interface KioskHealth {
   cameraOk: boolean;
   modelOk: boolean;
@@ -331,6 +340,7 @@ export interface KioskHealth {
   queuedPunches: number;
   queuedAttempts: number;
   quarantinedPunches: number;
+  rejectedPunches?: RejectedPunchGroup[];
   lastScanAt: EpochMs | null;
   degraded: DegradedReason[];
   softwareVersion: string;

@@ -33,10 +33,10 @@ h2{margin:8px 0}.row{display:flex;flex-wrap:wrap;align-items:center}
 <main><h1 id="title">Starting…</h1><div id="detail"></div><img id="prev" src="/stream.mjpg" alt=""></main>
 <footer><span id="status"></span><ul id="recent"></ul><button onclick="openPad()">Supervisor</button></footer>
 <div class="pad" id="pad"><div><h2>Supervisor PIN</h2><input id="pin" type="password" inputmode="numeric" readonly>
-<div class="keys" id="keys"></div><div class="msg" id="pinmsg"></div>
+<div class="keys" id="keys"></div><div class="msg" id="pinmsg"></div><div class="row" id="who"></div>
 <button onclick="sendPin()">Enter</button><button onclick="closePad()">Cancel</button></div></div>
 <div class="pad" id="sup"><div><h2 id="supname"></h2>
-<h2>Record a punch</h2><div class="row"><select id="w"></select>
+<h2>Record a punch</h2><div class="msg" id="manualoff"></div><div class="row"><select id="w"></select>
 <button onclick="manual('in')">Clock in</button><button onclick="manual('out')">Clock out</button></div>
 <h2>Enroll a face</h2><div class="row"><select id="ew"></select><input id="nn" placeholder="or new name">
 <input id="nd" placeholder="department"><input id="ne" placeholder="employee ID (optional)"></div>
@@ -45,7 +45,7 @@ The worker agrees to have a face template saved for clocking in.</label>
 <button onclick="enroll()">Look at the camera and start</button>
 <div class="msg" id="supmsg"></div><div id="adm"></div><button onclick="leave()">Done</button></div></div>
 <script>
-let tok=null,consentAt=0;const $=id=>document.getElementById(id);
+let tok=null,consentAt=0,heldPin='';const $=id=>document.getElementById(id);
 const keys=$('keys');[1,2,3,4,5,6,7,8,9,'⌫',0,'C'].forEach(k=>{const b=document.createElement('button');
 b.textContent=k;b.onclick=()=>{const p=$('pin');p.value=k==='C'?'':k==='⌫'?p.value.slice(0,-1):(p.value+k).slice(0,8)};keys.append(b)});
 function tick(){$('clock').textContent=new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}
@@ -53,9 +53,12 @@ setInterval(tick,1000);tick();
 async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json',
 'X-Session':tok||''},body:JSON.stringify(b||{})});return r.json()}
 function resetSup(){$('consent').checked=false;consentAt=0;for(const id of ['w','ew','nn','nd','ne'])$(id).value=''}
-function openPad(){$('pin').value='';$('pinmsg').textContent='';$('pad').style.display='flex'}
-function closePad(){$('pad').style.display='none'}
-async function sendPin(){const r=await post('/pin',{pin:$('pin').value});$('pin').value='';
+function openPad(){$('pin').value='';heldPin='';$('who').replaceChildren();$('pinmsg').textContent='';$('pad').style.display='flex'}
+function closePad(){heldPin='';$('who').replaceChildren();$('pad').style.display='none'}
+async function sendPin(memberId){const pin=memberId?heldPin:$('pin').value;$('pin').value='';heldPin='';$('who').replaceChildren();
+const r=await post('/pin',memberId?{pin,memberId}:{pin});
+if(r.choose){heldPin=pin;$('pinmsg').textContent=r.message;for(const c of r.choose){const b=document.createElement('button');
+b.textContent=c.name;b.onclick=()=>sendPin(c.id);$('who').append(b)}return}
 if(!r.ok){$('pinmsg').textContent=r.message;return}tok=r.token;closePad();$('supname').textContent='Supervisor: '+r.name;
 const ws=(await post('/workers')).workers||[];for(const s of [$('w'),$('ew')]){s.innerHTML='<option value="">Choose a worker</option>'+
 ws.map(w=>`<option value="${w.worker_id}">${w.name.replace(/</g,'&lt;')}${w.active?'':' (inactive)'}</option>`).join('')}
@@ -72,7 +75,8 @@ async function leave(){await post('/exit');tok=null;resetSup();$('sup').style.di
 new EventSource('/events').onmessage=ev=>{const d=JSON.parse(ev.data);document.body.className=d.kind;
 $('title').textContent=d.title;$('detail').textContent=d.detail;$('kiosk').textContent=d.kiosk;$('status').textContent=d.status;
 $('recent').innerHTML=d.recent.map(p=>`<li>${p.time} ${p.type==='in'?'in':'out'} · ${p.name.replace(/</g,'&lt;')}</li>`).join('');
-$('adm').textContent=`Waiting to upload: ${d.queued}. Refused by server: ${d.quarantined}.`+(d.clockStatus==='skewed'?' Clock is off; check the network time.':'');
+$('adm').textContent=`Waiting to upload: ${d.queued}. Refused by server: ${d.quarantined}${d.rejected?` (${d.rejected})`:''}.`+(d.clockStatus==='skewed'?' Clock is off; check the network time.':'');
+$('manualoff').textContent=d.manualOff?'Manual punches are off: the server has not given this kiosk a PIN sealing key. Tell an admin.':'';
 if(d.kind!=='supervisor'&&tok){tok=null;resetSup();$('sup').style.display='none'}};
 </script></body></html>"""
 
@@ -138,7 +142,8 @@ def serve(kiosk, port: int, host: str = "127.0.0.1") -> ThreadingHTTPServer:
             except ValueError:
                 return self._json({"ok": False, "message": "Bad request."}, 400)
             if self.path == "/pin":
-                return self._json(kiosk.pin(str(body.get("pin", ""))))
+                member = body.get("memberId")
+                return self._json(kiosk.pin(str(body.get("pin", "")), member if isinstance(member, str) else None))
             sup = kiosk.supervisor(self.headers.get("X-Session"))
             if not sup:
                 return self._json({"ok": False, "message": "Enter your PIN again."}, 403)

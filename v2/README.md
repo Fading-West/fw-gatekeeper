@@ -31,8 +31,9 @@ npm ci
 npm run models:fetch                                            # pinned face models -> web/public/models (SHA-256 checked)
 uv run --project face/python python scripts/fetch-samples.py    # public-domain sample faces -> eval/samples (gitignored)
 
-# One-time backend setup plus the full end-to-end check (CONTRACT 11): dev tools on, sign-in keys,
-# admin@example.com / Change-me-1, then fwg-face enroll -> seed -> real kiosk -> Today shows the punch.
+# One-time backend setup plus the full end-to-end check (CONTRACT 11): dev tools on, sign-in keys, the
+# manual-punch PIN sealing key, admin@example.com / Change-me-1, then fwg-face enroll -> seed -> real
+# kiosk -> Today shows the punch -> a manual punch whose sealed PIN the server checks.
 # It stops everything it starts; the setup stays in the local backend.
 S=$PWD/eval/samples
 E2E_ENROLL_IMAGES="$S/gallery/harris/0.png $S/gallery/harris/1.png $S/gallery/harris/2.png" \
@@ -55,7 +56,10 @@ mkdir -p kiosk/data && node -p 'require("/tmp/seed.json").token' > kiosk/data/cr
 (cd kiosk && uv run fwg-kiosk --config dev-config.toml)   # display at http://127.0.0.1:5555
 ```
 
-Today shows the worker as in within a second or two, without a reload. `seedE2E` also creates the
+Today shows the worker as in within a second or two, without a reload. For manual punches at that
+kiosk, set your kiosk PIN in Settings; the kiosk seals it to the backend's `KIOSK_PIN_SEALING_KEY`
+(the e2e run creates one; by hand: `npx convex env set KIOSK_PIN_SEALING_KEY -- "$(npm run --silent pin-sealing-key)"`).
+Kiosks hold only a lossy PIN verifier, never the PIN or its hash (CONTRACT 6.7). `seedE2E` also creates the
 kiosk and its credential (dashboard equivalent: Kiosks > Add kiosk > Issue credential). Enroll more
 people from People > Add worker (the browser needs a camera; Chromium's
 `--use-file-for-fake-video-capture=<file.y4m>` works for testing).

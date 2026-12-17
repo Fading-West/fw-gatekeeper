@@ -3,12 +3,21 @@ import { createAccount, modifyAccountCredentials, retrieveAccount } from "@conve
 import { v } from "convex/values";
 import type { MemberRow, MeView } from "../domain/api";
 import { C } from "../domain/constants";
-import { hashPin, isValidPin } from "../domain/digest";
+import { isValidPin, makeKioskPin } from "../domain/digest";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { A, AS, audit, currentMember, fail, memberActor, requireMember, requireText, type Role } from "./lib";
-import { role } from "./schema";
+import { pinVerifier, role } from "./schema";
+
+/** A PIN set before kiosks got verifiers: still checked by the server, but no kiosk accepts it until it is set again. */
+const pinMustBeReset = (m: Doc<"members">) => m.kioskPin !== null && !m.kioskPin.verifier;
+const hasKioskRights = (m: { active: boolean; role: Role }) => m.active && (m.role === "admin" || m.role === "supervisor");
+
+/** Ends every per-kiosk PIN lockout of a member (a new PIN starts clean). */
+async function clearKioskPinFailures(ctx: MutationCtx, memberId: Id<"members">) {
+  for (const r of await ctx.db.query("kioskPinFailures").withIndex("by_member", (q) => q.eq("memberId", memberId)).collect()) await ctx.db.delete(r._id);
+}
 
 export function checkPassword(password: string) {
   const ok = password.length >= C.accounts.minPasswordLength && /[A-Z]/.test(password) && /[a-z]/.test(password) && /[^A-Za-z]/.test(password);
@@ -39,7 +48,8 @@ export const me = query({
   handler: async (ctx): Promise<MeView | null> => {
     const m = await currentMember(ctx);
     if (!m) return null;
-    return { memberId: m._id, email: m.email, name: m.name, role: m.role, mustChangePassword: m.mustChangePassword, hasKioskPin: m.kioskPin !== null };
+    return { memberId: m._id, email: m.email, name: m.name, role: m.role, mustChangePassword: m.mustChangePassword, hasKioskPin: m.kioskPin !== null,
+      kioskPinMustBeReset: pinMustBeReset(m) };
   },
 });
 
@@ -49,7 +59,8 @@ export const list = query({
     await requireMember(ctx, A);
     const rows = await ctx.db.query("members").collect();
     return rows
-      .map((m) => ({ memberId: m._id, email: m.email, name: m.name, role: m.role, active: m.active, hasKioskPin: m.kioskPin !== null, createdAt: m.createdAt }))
+      .map((m) => ({ memberId: m._id, email: m.email, name: m.name, role: m.role, active: m.active, hasKioskPin: m.kioskPin !== null,
+        kioskPinMustBeReset: pinMustBeReset(m), createdAt: m.createdAt }))
       .sort((a, b) => a.name.localeCompare(b.name));
   },
 });
@@ -149,7 +160,9 @@ export const update = mutation({
       const admins = await ctx.db.query("members").withIndex("by_active_and_role", (q) => q.eq("active", true).eq("role", "admin")).take(2);
       if (admins.length < 2) fail("LAST_ADMIN", "At least one active administrator is required.");
     }
-    await ctx.db.patch(target._id, next);
+    // R-PUNCH-04: manual punches made before this moment stay provable after the member loses kiosk rights.
+    const rights = hasKioskRights(target) === hasKioskRights(next) ? {} : { kioskRightsEndedAt: hasKioskRights(next) ? null : Date.now() };
+    await ctx.db.patch(target._id, { ...next, ...rights });
     if (target.active && !next.active) await revokeSessions(ctx, target._id);
     await audit(ctx, {
       actor: memberActor(actor), action: "members.update", targetTable: "members", targetId: target._id,
@@ -214,12 +227,17 @@ export const changePassword = action({
 });
 
 export const storeKioskPin = internalMutation({
-  args: { memberId: v.id("members"), salt: v.string(), hash: v.string(), iterations: v.number() },
+  args: { memberId: v.id("members"), salt: v.string(), hash: v.string(), iterations: v.number(), verifier: pinVerifier },
   handler: async (ctx, a) => {
+    const now = Date.now();
+    // The replaced PIN keeps proving offline manual punches made before now (R-PUNCH-04, pin.previousPinGraceDays).
+    const old = (await ctx.db.get(a.memberId))?.kioskPin;
     await ctx.db.patch(a.memberId, {
-      kioskPin: { algorithm: "pbkdf2-sha256", iterations: a.iterations, salt: a.salt, hash: a.hash, setAt: Date.now() },
+      kioskPin: { algorithm: "pbkdf2-sha256", iterations: a.iterations, salt: a.salt, hash: a.hash, setAt: now, verifier: a.verifier },
+      kioskPinPrevious: old ? { algorithm: old.algorithm, iterations: old.iterations, salt: old.salt, hash: old.hash, setAt: old.setAt, replacedAt: now } : null,
       pinFailures: null,
     });
+    await clearKioskPinFailures(ctx, a.memberId);
     await audit(ctx, { actor: { kind: "member", id: a.memberId }, action: "members.setKioskPin", targetTable: "members", targetId: a.memberId });
     return null;
   },
@@ -230,8 +248,10 @@ export const setKioskPin = action({
   handler: async (ctx, { pin }): Promise<null> => {
     const self = await authorizeAction(ctx, AS);
     if (!isValidPin(pin)) fail("INVALID_ARGUMENT", `Use ${C.pin.minLength} to ${C.pin.maxLength} digits.`);
-    const h = await hashPin(pin);
-    await ctx.runMutation(internal.members.storeKioskPin, { memberId: self.memberId, salt: h.salt, hash: h.hash, iterations: h.iterations });
+    const h = await makeKioskPin(pin);
+    await ctx.runMutation(internal.members.storeKioskPin, {
+      memberId: self.memberId, salt: h.salt, hash: h.hash, iterations: h.iterations, verifier: h.verifier,
+    });
     return null;
   },
 });
@@ -242,7 +262,9 @@ export const clearKioskPin = mutation({
     const actor = await requireMember(ctx, ["admin", "supervisor", "viewer"]);
     if (actor.role !== "admin" && actor._id !== memberId) fail("FORBIDDEN", "Your account cannot do this.");
     if (!(await ctx.db.get(memberId))) fail("NOT_FOUND", "Account not found.");
-    await ctx.db.patch(memberId, { kioskPin: null, pinFailures: null });
+    // Removing a PIN also revokes the one it replaced.
+    await ctx.db.patch(memberId, { kioskPin: null, kioskPinPrevious: null, pinFailures: null });
+    await clearKioskPinFailures(ctx, memberId);
     await audit(ctx, { actor: memberActor(actor), action: "members.clearKioskPin", targetTable: "members", targetId: memberId });
     return null;
   },

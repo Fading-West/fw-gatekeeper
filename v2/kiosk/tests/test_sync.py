@@ -2,7 +2,7 @@
 
 import pytest
 
-from conftest import unit
+from conftest import sealer, unit
 from fake_server import TOKEN, supervisor, worker
 from fwg_kiosk.api import Api, ApiError
 from fwg_kiosk.config import constants
@@ -166,13 +166,14 @@ def test_roster_not_acked_when_apply_fails(fake, store, api):
 
 def test_punch_upload_per_row_results(fake, store, api):
     fake.workers = {"w1": worker("w1", "A", unit(1)), "w2": worker("w2", "B", unit(2))}
+    fake.supervisors = [supervisor()]
     s = make_sync(store, api)
     s.cycle()
     k1 = face(store, "w1", T0).key
     k2 = face(store, "w2", T0).key
     fake.reject[k2] = "IMPLAUSIBLE_TIME"
     k3 = store.record_manual_punch(worker_id="w1", supervisor_id="m1", direction="in", type="out",
-                                   occurred_at=T0 + 3_600_000, clock_synced=True).key
+                                   occurred_at=T0 + 3_600_000, clock_synced=True, seal=sealer()).key
     fake.drop_results.add(k3)
     s.cycle()
     assert set(fake.punches) == {k1}

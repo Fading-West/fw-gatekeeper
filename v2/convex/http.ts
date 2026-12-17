@@ -1,21 +1,19 @@
 // HTTP routes: Convex Auth + kiosk API under /kiosk/v1/* (CONTRACT 6). Owner: builder A.
 import { httpRouter, type FunctionReference } from "convex/server";
-import { ConvexError } from "convex/values";
 import { C } from "../domain/constants";
-import { pbkdf2Pin, sha256HexSync } from "../domain/digest";
+import { isValidPin, pbkdf2Pin, sha256HexSync, verifyPin } from "../domain/digest";
+import { openSeal } from "../domain/sealing";
 import { embeddingFromBase64 } from "../face/web/math";
 import { internal } from "./_generated/api";
-import { httpAction } from "./_generated/server";
+import { httpAction, type ActionCtx } from "./_generated/server";
 import { auth } from "./auth";
-import type { HttpResult } from "./kioskApi";
+import { convexErrorResult, isSeal, type HttpResult, type PinCheck } from "./kioskApi";
+import { sealingKey } from "./pinSealing";
 
 const http = httpRouter();
 auth.addHttpRoutes(http);
 
 const MAX_BYTES = 1_000_000;
-const STATUS: Record<string, number> = {
-  MODEL_VERSION_MISMATCH: 409, EMPLOYEE_ID_TAKEN: 409, QUALITY_REJECTED: 422, CONSENT_STALE: 422, INVALID_ARGUMENT: 400, NOT_FOUND: 400,
-};
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
@@ -59,7 +57,59 @@ route("/heartbeat", internal.kioskApi.heartbeat);
 route("/roster", internal.kioskApi.roster);
 route("/roster/ack", internal.kioskApi.rosterAck);
 route("/supervisors", internal.kioskApi.supervisors);
-route("/punches", internal.kioskApi.punches);
+
+/**
+ * Manual-punch PINs (CONTRACT 6.4, R-PUNCH-04): open each sealed PIN, reserve checks per (kiosk, supervisor)
+ * in a mutation, run PBKDF2 here (too slow for a mutation), and hand the results to the writing mutation,
+ * which decides every row. Rows without a result there are rejected, never trusted.
+ */
+async function manualPinChecks(ctx: ActionCtx, env: Envelope): Promise<PinCheck[]> {
+  const rows = env.body.punches;
+  if (!Array.isArray(rows) || rows.length > C.kioskProtocol.maxBatch) return [];
+  const key = sealingKey();
+  const checks: PinCheck[] = [];
+  const seals: { index: number; guess: number; bind: string }[] = [];
+  const guesses = new Map<string, number>();
+  const pins: string[] = [];
+  for (const [index, r] of rows.entries()) {
+    if (r?.source !== "manual" || typeof r.supervisorId !== "string" || !isSeal(r.pinSeal)) continue;
+    if (!key.ok) { checks.push({ index, result: "unavailable" }); continue; }
+    const opened = await openSeal(key, r.pinSeal);
+    if (!opened) { checks.push({ index, result: "unreadable" }); continue; }
+    if (!isValidPin(opened.pin)) { checks.push({ index, result: "wrong" }); continue; } // never a PIN: nothing to count
+    const id = `${r.supervisorId}\u0000${opened.pin}`;
+    let guess = guesses.get(id);
+    if (guess === undefined) guesses.set(id, (guess = pins.push(opened.pin) - 1));
+    seals.push({ index, guess, bind: opened.bind });
+  }
+  if (!seals.length) return checks;
+  const plan = await ctx.runMutation(internal.kioskApi.punchPinBegin, { tokenHash: env.tokenHash, body: env.body, seals });
+  if (!plan) return checks; // unauthorized: the writing mutation answers 401
+  const matched = new Map<number, string | null>();
+  for (const { guess, pins: stored } of plan.verify) {
+    let salt: string | null = null;
+    for (const p of stored) {
+      if (await verifyPin(pins[guess], { algorithm: "pbkdf2-sha256", ...p })) { salt = p.salt; break; }
+    }
+    matched.set(guess, salt);
+  }
+  for (const { index, status, guess } of plan.rows) {
+    const salt = matched.get(guess);
+    checks.push(status !== "verify" ? { index, result: status } : salt ? { index, result: "ok", salt } : { index, result: "wrong" });
+  }
+  return checks;
+}
+
+http.route({
+  path: `${C.kioskProtocol.apiPrefix}/punches`, method: "POST",
+  handler: httpAction(async (ctx, req) => {
+    const env = await envelope(req);
+    if (env instanceof Response) return env;
+    const pinChecks = await manualPinChecks(ctx, env);
+    const r = await ctx.runMutation(internal.kioskApi.punches, { ...env, pinChecks });
+    return json(r.status, r.body);
+  }),
+});
 route("/attempts", internal.kioskApi.attempts);
 
 // Enroll: the PBKDF2 PIN check runs here, between two mutations (R-PIN-04).
@@ -68,9 +118,7 @@ http.route({
   handler: httpAction(async (ctx, req) => {
     const env = await envelope(req);
     if (env instanceof Response) return env;
-    const begin = await ctx.runMutation(internal.kioskApi.enrollBegin, env);
-    if (!("pin" in begin)) return json(begin.status, begin.body);
-    const { pin } = begin;
+    // Parsed before enrollBegin reserves a PIN check, so a malformed body never costs the supervisor a try.
     let embeddings: number[][];
     try {
       const list = env.body.embeddings;
@@ -79,17 +127,17 @@ http.route({
     } catch {
       return error(400, "INVALID_REQUEST", "embeddings must be 2 to 5 base64 vectors of 2048 bytes.");
     }
+    const begin = await ctx.runMutation(internal.kioskApi.enrollBegin, env);
+    if (!("pin" in begin)) return json(begin.status, begin.body);
+    const { pin } = begin;
     const actual = await pbkdf2Pin(String(env.body.supervisorPin), Uint8Array.from(atob(pin.salt), (c) => c.charCodeAt(0)), pin.iterations);
     const pinOk = actual.length === pin.hash.length && [...actual].reduce((d, c, i) => d | (c.charCodeAt(0) ^ pin.hash.charCodeAt(i)), 0) === 0;
     try {
       const r = await ctx.runMutation(internal.kioskApi.enrollFinish, { ...env, pinOk, embeddings });
       return json(r.status, r.body);
     } catch (e) {
-      if (e instanceof ConvexError && typeof e.data?.code === "string" && STATUS[e.data.code]) {
-        const { code, message, details } = e.data;
-        const status = STATUS[code];
-        return json(status, { error: status === 400 ? { code: "INVALID_REQUEST", message } : details ? { code, message, details } : { code, message } });
-      }
+      const r = convexErrorResult(e);
+      if (r) return json(r.status, r.body);
       throw e;
     }
   }),

@@ -7,6 +7,13 @@ import { v, type Validator } from "convex/values";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const nullable = <T extends Validator<any, "required", any>>(x: T) => v.union(x, v.null());
 
+export const pinVerifier = v.object({
+  algorithm: v.literal("pbkdf2-sha256-trunc"),
+  iterations: v.number(),
+  salt: v.string(), // base64, independent of the hash salt
+  bits: v.number(),
+  value: v.number(),
+});
 export const role = v.union(v.literal("admin"), v.literal("supervisor"), v.literal("viewer"));
 export const punchType = v.union(v.literal("in"), v.literal("out"));
 export const punchSource = v.union(v.literal("face"), v.literal("manual"), v.literal("import"));
@@ -104,8 +111,21 @@ export default defineSchema({
       salt: v.string(), // base64
       hash: v.string(), // base64
       setAt: v.number(),
+      /** Lossy kiosk verifier (CONTRACT 6.7). Absent on PINs set before it existed: they must be set again. */
+      verifier: v.optional(pinVerifier),
     })),
-    /** Server-side failures for PINs typed at a kiosk enrollment (R-PIN-04). */
+    /** The PIN this one replaced: still proves manual punches made before `replacedAt` (R-PUNCH-04). */
+    kioskPinPrevious: v.optional(nullable(v.object({
+      algorithm: v.literal("pbkdf2-sha256"),
+      iterations: v.number(),
+      salt: v.string(),
+      hash: v.string(),
+      setAt: v.number(),
+      replacedAt: v.number(),
+    }))),
+    /** When this member last stopped being an active admin/supervisor (deactivated or made a viewer); null while they are one. */
+    kioskRightsEndedAt: v.optional(nullable(v.number())),
+    /** Unused since kiosk PIN lockouts became per kiosk (`kioskPinFailures`); kept for existing rows. */
     pinFailures: nullable(v.object({ count: v.number(), lockedUntil: nullable(v.number()) })),
     createdAt: v.number(),
   })
@@ -237,6 +257,10 @@ export default defineSchema({
       queuedPunches: v.number(),
       queuedAttempts: v.number(),
       quarantinedPunches: v.number(),
+      /** Refused punches still on the kiosk, by reason (newest first). Absent from older kiosks. */
+      rejectedPunches: v.optional(v.array(v.object({
+        code: v.string(), source: v.union(v.literal("face"), v.literal("manual")), count: v.number(), lastAt: nullable(v.number()),
+      }))),
       lastScanAt: nullable(v.number()),
       degraded: v.array(degradedReason),
       softwareVersion: v.string(),
@@ -256,6 +280,20 @@ export default defineSchema({
     .index("by_active", ["active"])
     .index("by_credential_hash", ["credentialHash"])
     .index("by_legacy_id", ["legacyId"]),
+
+  /** Wrong supervisor PINs checked by the server, per kiosk (R-PIN-02): a stolen kiosk can't lock a supervisor out elsewhere. */
+  kioskPinFailures: defineTable({
+    kioskId: v.id("kiosks"),
+    memberId: v.id("members"),
+    /** Checks counted since the last success or lockout (reserved before the check runs). */
+    count: v.number(),
+    lockedUntil: nullable(v.number()),
+    /** Lockouts in a row without a success; each one doubles the next (up to pin.maxLockoutSeconds). */
+    lockouts: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_kiosk_member", ["kioskId", "memberId"])
+    .index("by_member", ["memberId"]),
 
   alertEpisodes: defineTable({
     kioskId: v.id("kiosks"),
