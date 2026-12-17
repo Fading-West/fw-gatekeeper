@@ -23,12 +23,13 @@ const label: Record<Outcome, string> = {
 };
 const count = (n: number) => n === 1 ? "1 worker" : `${n} workers`;
 
-function Identity({ worker: w }: { worker: WorkerRow }) {
+function Identity({ worker: w, selected }: { worker: Candidate; selected: boolean }) {
   return (
     <span className="block min-w-0 text-sm wrap-anywhere">
       <span className="block font-semibold">{w.name}</span>
-      <span className="block text-muted">{departmentLabel(w.department)} · {w.employeeId ? `ID ${w.employeeId}` : "No employee ID"}</span>
-      {!w.employeeId && <span className="block text-xs text-muted">Worker ref {w.workerId}</span>}
+      <span className="block text-muted">{departmentLabel(w.department)} · {w.employeeId ? `Employee ID ${w.employeeId}` : "No employee ID"}</span>
+      <span className="block">Internal worker ID <code className="select-all">{w.workerId}</code></span>
+      <span className="block">{selected ? "Selected" : "Current"} roster version <code>{w.rosterSequence}</code></span>
     </span>
   );
 }
@@ -178,7 +179,7 @@ function Selection({ search, needsFace, close }: Options & { close: () => void }
                       <label className="flex cursor-pointer items-center gap-3 p-3 hover:bg-paper has-checked:bg-action/5">
                         <input type="checkbox" className="size-5 shrink-0 accent-action" checked={selectedIds.has(w.workerId)}
                           onChange={e => setSelected(e.target.checked ? [...selected, w] : selected.filter(s => s.workerId !== w.workerId))} />
-                        <Identity worker={w} />
+                        <Identity worker={w} selected={false} />
                       </label>
                     </li>
                   ))}
@@ -210,6 +211,7 @@ function Selection({ search, needsFace, close }: Options & { close: () => void }
             ) : (
               <>
                 {subset && <p className="text-sm font-semibold">Retry only · {targets.length} of {selected.length} originally selected. Back returns to all results.</p>}
+                <p className="text-sm font-medium">Compare each internal worker ID and selected roster version with the approved list before confirming.</p>
                 <p className="text-sm">Kiosks stop recognizing these workers after their next update. History and face data stay on file. You can reactivate workers individually.</p>
                 <p className="text-sm text-muted">Each worker is processed separately. If a request fails, earlier changes stay in place.</p>
                 <p className="text-sm text-warn">If an initial import is under review, stop here. Changing a worker blocks automatic import rollback, even after reactivation.</p>
@@ -224,7 +226,12 @@ function Selection({ search, needsFace, close }: Options & { close: () => void }
                 const pending = waiting.has(w.workerId);
                 return (
                   <li key={w.workerId} className="px-3 py-2">
-                    <Identity worker={w} />
+                    <Identity worker={w} selected />
+                    {(changed || done || busy) && (
+                      <p className="text-sm text-muted">
+                        Current roster version <code>{Number.isSafeInteger(now?.rosterSequence) ? now?.rosterSequence : "unavailable"}</code>
+                      </p>
+                    )}
                     {done || busy ? (
                       <>
                         {attempts.map(({ outcome, message }, index) => (

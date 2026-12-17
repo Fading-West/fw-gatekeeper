@@ -83,27 +83,37 @@ it("does not offer deactivation in the inactive filter or for an all-inactive ro
 });
 
 it("previews exactly 41 active fictional IDs, excludes 11 inactive and blocks same-count replacements", async () => {
-  mock.rows = Array.from({ length: 52 }, (_, i) =>
-    row(`fixture-${i}`, i + 1, "Fictional worker", "", i >= 11));
+  mock.rows = Array.from({ length: 52 }, (_, i) => ({
+    ...row(`fixture-${i}`, 1000 + i * 7, "Fictional worker", "", i >= 11),
+    employeeId: i === 11 ? "E-001" : null,
+  }));
   await mount();
   await click("Deactivate workers");
   await click("Select shown (41)");
   await click("Review selection");
-  const reviewed = () => dialog().findAllByType("li").map(item => content(item).split("Worker ref ")[1]);
-  const expected = mock.rows.slice(11).map(w => w.workerId);
+  const reviewed = () => dialog().findAllByType("li").map(item => {
+    const [id, version] = item.findAllByType("code").map(content);
+    expect(content(item)).toContain(`Internal worker ID ${id}`);
+    expect(content(item)).toContain(`Selected roster version ${version}`);
+    return [id, Number(version)];
+  });
+  const expected = mock.rows.slice(11).map(w => [w.workerId, w.rosterSequence]);
   expect(reviewed()).toEqual(expected);
+  expect(content(dialog())).toContain("Employee ID E-001");
   expect(find("Deactivate 41 workers")).toBeDefined();
   mock.rows[0] = { ...mock.rows[0], active: true, rosterSequence: 53 };
   mock.rows[11] = { ...mock.rows[11], active: false, rosterSequence: 54 };
   await refresh();
   expect(find("Deactivate 41 workers")).toBeUndefined();
   expect(content(dialog())).toContain("Already inactive");
+  expect(reviewed()).toEqual(expected);
+  expect(content(dialog().findAllByType("li")[0])).toContain("Current roster version 54");
   await click("Cancel");
   await click("Deactivate workers");
   expect(content(dialog())).toContain("0 selected");
   await click("Select shown (41)");
   await click("Review selection");
-  expect(reviewed()).toEqual([mock.rows[0].workerId, ...expected.slice(1)]);
+  expect(reviewed()).toEqual([[mock.rows[0].workerId, 53], ...expected.slice(1)]);
   await click("Cancel");
   expect(mock.send).not.toHaveBeenCalled();
 });
@@ -121,9 +131,11 @@ it("selects exact IDs across filters, distinguishes namesakes, and sends only af
   await check(0);
   await click("Review selection");
   expect(content(dialog())).toContain("Review 2 workers");
-  expect(content(dialog())).toContain("Worker ref beta");
-  expect(content(dialog())).not.toContain("Worker ref alpha");
-  expect(content(dialog())).toContain("ID E003");
+  expect(content(dialog())).toContain("Internal worker ID beta");
+  expect(content(dialog())).not.toContain("Internal worker ID alpha");
+  expect(content(dialog())).toContain("Employee ID E003");
+  expect(content(dialog())).toContain("Internal worker ID gamma");
+  expect(content(dialog())).toContain("Selected roster version 12");
   expect(mock.send).not.toHaveBeenCalled();
   await click("Deactivate 2 workers");
   expect(mock.send.mock.calls).toEqual([
@@ -155,6 +167,60 @@ it("blocks missing versions on the old backend", async () => {
   expect(content(dialog())).toContain("versions are unavailable");
   expect(find("Review selection")!.props.disabled).toBe(true);
   expect(mock.send).not.toHaveBeenCalled();
+});
+
+it("shows the captured pair beside a newer or unavailable version without refreshing the request", async () => {
+  const workerId = ("internal-" + "x".repeat(40)) as WorkerRow["workerId"];
+  const version = 823741;
+  mock.rows[2] = { ...mock.rows[2], workerId, rosterSequence: version };
+  await mount();
+  await click("Deactivate workers");
+  await filter("E003");
+  expect(content(dialog())).toContain(`Internal worker ID ${workerId}`);
+  expect(content(dialog())).toContain(`Current roster version ${version}`);
+  await check(0);
+  await click("Review selection");
+  mock.rows[2] = { ...mock.rows[2], employeeId: "CHANGED", rosterSequence: version + 1 };
+  await refresh();
+  expect(content(dialog())).toContain("Employee ID E003");
+  expect(content(dialog())).not.toContain("CHANGED");
+  expect(content(dialog())).toContain(`Selected roster version ${version}`);
+  expect(content(dialog())).toContain(`Current roster version ${version + 1}`);
+  expect(find("Deactivate 1 worker")).toBeUndefined();
+  delete mock.rows[2].rosterSequence;
+  await refresh();
+  expect(content(dialog())).toContain("Current roster version unavailable");
+  expect(content(dialog())).toContain(`Internal worker ID ${workerId}`);
+  expect(content(dialog())).toContain(`Selected roster version ${version}`);
+  expect(find("Deactivate 1 worker")).toBeUndefined();
+  await click("Cancel");
+  expect(mock.send).not.toHaveBeenCalled();
+});
+
+it("keeps the displayed ID and version through a lost response, retry and roster update", async () => {
+  await mount();
+  await click("Deactivate workers");
+  await filter("gamma");
+  await check(0);
+  await click("Review selection");
+  const verify = () => {
+    expect(content(dialog())).toContain("Internal worker ID gamma");
+    expect(content(dialog())).toContain("Selected roster version 12");
+  };
+  verify();
+  mock.send.mockRejectedValueOnce(new Error("connection lost"));
+  await click("Deactivate 1 worker");
+  verify();
+  await click("Review retry (1)");
+  verify();
+  await click("Deactivate 1 worker");
+  mock.rows[2] = { ...mock.rows[2], rosterSequence: 97, active: false };
+  await refresh();
+  verify();
+  expect(content(dialog())).toContain("Current roster version 97");
+  expect(content(dialog())).toContain("Attempt 1 · Outcome unknown");
+  const request = { workerId: "gamma", expectedRosterSequence: 12 };
+  expect(mock.send.mock.calls).toEqual([[request], [request]]);
 });
 
 it("keeps the exact reviewed snapshot when rows change and requires a new review", async () => {
@@ -196,7 +262,7 @@ it("stops at a failed request, reviews only unfinished workers, and never repeat
   expect(content(dialog())).toContain("Not sent");
   await click("Review retry (2)");
   expect(content(dialog())).toContain("Review 2 workers");
-  expect(content(dialog())).not.toContain("Worker ref alpha");
+  expect(content(dialog())).not.toContain("Internal worker ID alpha");
   expect(mock.send).toHaveBeenCalledTimes(2);
   await click("Deactivate 2 workers");
   expect(mock.send.mock.calls.map(([a]) => a.workerId)).toEqual(["alpha", "beta", "beta", "gamma"]);
@@ -261,7 +327,7 @@ it("keeps a lost result and all original identities after retrying only the othe
   expect(result).toContain("Original selection · 3 workers");
   expect(result).toContain("Actions · 2 committed · 0 already inactive · 1 unresolved");
   expect(result).toContain("Outcome unknown");
-  expect(result).toContain("Worker ref alpha");
+  expect(result).toContain("Internal worker ID alpha");
   expect(result).toContain("Attempt 1 · Not sent");
   expect(result).toContain("Attempt 2 · Deactivation committed");
   expect(mock.send.mock.calls.map(([a]) => a.workerId)).toEqual(["alpha", "beta", "gamma"]);
@@ -281,12 +347,15 @@ it("distinguishes committed actions from reactivation during a later request", a
   expect(content(dialog())).toContain("Actions · 3 committed");
   expect(content(dialog())).toContain("Current roster · 1 active · 2 inactive");
   expect(content(dialog())).toContain("Current roster · Active · version changed");
+  const first = content(dialog().findAllByType("li")[0]);
+  expect(first).toContain("Selected roster version 10");
+  expect(first).toContain("Current roster version 19");
   expect(content(dialog())).toContain("Check the latest roster and audit");
   expect(content(dialog())).not.toContain("Review retry");
   mock.rows = mock.rows.slice(1);
   await refresh();
   expect(content(dialog())).toContain("Current roster · Unavailable");
-  expect(content(dialog())).toContain("Worker ref alpha");
+  expect(content(dialog())).toContain("Internal worker ID alpha");
 });
 
 it("keeps per-worker results through multiple retries, stops and stale retry selections", async () => {
@@ -325,7 +394,7 @@ it.each([" Unknown department ", "ALPHA", "example one"])("uses the directory fi
   expect(content(tree.root)).toContain("worker alpha");
   await click("Deactivate workers");
   expect(content(dialog())).toContain("Unknown department");
-  expect(content(dialog())).toContain("Worker ref alpha");
+  expect(content(dialog())).toContain("Internal worker ID alpha");
   expect(dialog().findAllByProps({ type: "checkbox" })).toHaveLength(1);
   expect(mock.send).not.toHaveBeenCalled();
 });
