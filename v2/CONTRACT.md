@@ -201,7 +201,8 @@ The one-time [ShiftBoard initial import](docs/SHIFTBOARD-IMPORT.md) adds six adm
 All check session expiry on execution. Packet v3 (`domain/shiftBoardImport.ts`) carries `version: 3`, the input and
 review hashes, reviewer, `asOf`, workbook provenance `source: { workbookSha256, sheet }`, the owner-authorized `count`
 (1..250, a transaction bound, not a cohort choice) and exactly `count` rows. Each row has a `sourceRow` (original
-1-based sheet row, strictly ascending) and a `sourceId` unique under the employee-ID alias fold. The digest is
+1-based sheet row, strictly ascending) and a `sourceId` unique under the employee-ID alias fold: either opaque with no `!` or exactly
+`<sheet>!<sourceRow>`. The digest is
 `headerDigest(header, rowsDigest(rows), { deployment, timezone })`. The server never pads, truncates or splits.
 Every row requires an explicit active decision and a source status (boolean or verified absence as null).
 

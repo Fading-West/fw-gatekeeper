@@ -89,9 +89,9 @@ export function structuralProblem(b: ReviewedDirectory): string | null {
     if (!Number.isSafeInteger(r.sourceRow) || r.sourceRow <= last || r.sourceRow > SHIFTBOARD_MAX_SOURCE_ROW) return "source-row";
     last = r.sourceRow;
     if (!cleanText(r.sourceId) || r.sourceId !== r.sourceId.trim()) return "source-id";
-    // An ID written as a sheet reference must be the exact canonical reference of its own row ("Sheet 1!02" is not row 2).
-    const ref = /^(.*)!([0-9]+)$/s.exec(r.sourceId);
-    if (ref && (ref[1] !== b.source.sheet || ref[2] !== String(r.sourceRow))) return "source-reference";
+    // Locator grammar: a source ID is either an opaque ID without "!" or exactly "<sheet>!<sourceRow>".
+    // Quoted, absolute, A1-style, padded or case-variant references are refused rather than interpreted.
+    if (r.sourceId.includes("!") && r.sourceId !== `${b.source.sheet}!${r.sourceRow}`) return "source-reference";
     const k = aliasKey(r.sourceId);
     if (!k || ids.has(k)) return "source-id";
     ids.add(k);

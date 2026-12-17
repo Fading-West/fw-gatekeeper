@@ -263,6 +263,13 @@ it("distinguishes a missing department from a literal dash and shows the source 
   expect(cells(0)[3].findAllByType("em")).toHaveLength(1);
 });
 
+it("shows employee IDs and departments exactly as the server will store them", async () => {
+  await open(canonicalJson(packet(84, rows => { rows[1].employeeId = " test-007 "; rows[1].department = " Line A "; })));
+  const cells = tree.root.findAllByType("tr")[2].findAllByType("td");
+  expect(textOf(cells[3])).toBe("TEST-007");
+  expect(textOf(cells[4])).toBe("Line A");
+});
+
 it.each([
   ["blocked", "consumed", "already used or cancelled. A new owner review is required"],
   ["blocked", "occupied", "already occupy this deployment"],

@@ -55,8 +55,8 @@ function sourceRow(value: unknown): number {
 // A source ID written as a sheet reference must be the canonical reference for its own row.
 // This catches "Sheet 1!02" style renumbering that the fold below treats as distinct.
 function sheetReference(sourceId: string, row: number, source: WorkbookSource) {
-  const ref = /^(.*)!([0-9]+)$/s.exec(sourceId);
-  requireThat(!ref || (ref[1] === source.sheet && ref[2] === String(row)), "source-reference-mismatch");
+  // Same grammar as structuralProblem: opaque without "!", or exactly "<sheet>!<row>".
+  requireThat(!sourceId.includes("!") || sourceId === `${source.sheet}!${row}`, "source-reference-mismatch");
 }
 
 export function reviewedBatch(input: string, review: string, asOf: string) {

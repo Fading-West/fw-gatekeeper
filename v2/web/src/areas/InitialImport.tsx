@@ -65,8 +65,10 @@ function FileReview({ deployment, timezone }: { deployment: string; timezone: st
 }
 
 // Missing optional text renders distinctly from any literal value, including "—".
-function Optional({ value }: { value: string | null | undefined }) {
-  return value == null || !value.trim() ? <em className="text-muted">none</em> : <>{value}</>;
+// Show the value exactly as the server will store it (trimmed; employee IDs upper-cased), so the preview matches the roster.
+function Optional({ value, upper }: { value: string | null | undefined; upper?: boolean }) {
+  const stored = (value ?? "").trim();
+  return stored ? <>{upper ? stored.toUpperCase() : stored}</> : <em className="text-muted">none</em>;
 }
 
 function Decision({ packet, deployment, timezone }: { packet: Packet; deployment: string; timezone: string }) {
@@ -138,7 +140,7 @@ function Decision({ packet, deployment, timezone }: { packet: Packet; deployment
       <table className="w-full text-left"><thead className="sticky top-0 bg-surface"><tr>
         {["Source row", "Source ID", "Name", "Employee ID", "Department", "Source status", "Approved status"].map(h => <th className="p-2" key={h}>{h}</th>)}
       </tr></thead><tbody>{batch.rows.map(r => <tr key={r.sourceRow} className="border-t border-line">
-        {[r.sourceRow, r.sourceId, r.name, <Optional value={r.employeeId} />, <Optional value={r.department} />,
+        {[r.sourceRow, r.sourceId, r.name, <Optional value={r.employeeId} upper />, <Optional value={r.department} />,
           r.sourceActive === null ? "Unavailable" : r.sourceActive ? "Active" : "Inactive", r.active ? "Active" : "Inactive"]
           .map((field, i) => <td className="p-2" key={i}>{field}</td>)}
       </tr>)}</tbody></table>

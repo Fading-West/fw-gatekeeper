@@ -76,6 +76,14 @@ test.each([
   ["descending sourceRow", (b: ReviewedDirectory) => { [b.rows[0].sourceRow, b.rows[1].sourceRow] = [b.rows[1].sourceRow, b.rows[0].sourceRow]; }],
   ["case alias", (b: ReviewedDirectory) => { b.rows[0].sourceId = "Sheet 1!2"; b.rows[1].sourceId = "sheet 1!2"; }],
   ["spacing alias", (b: ReviewedDirectory) => { b.rows[0].sourceId = "Sheet 1!2"; b.rows[1].sourceId = "Sheet  1!2"; }],
+  // Reviewer locator probes: a reference with "!" must be exactly "<sheet>!<sourceRow>"; folded aliases collide.
+  ["quoted absolute A1 reference", (b: ReviewedDirectory) => { b.rows[1].sourceId = "'Synthetic'!$A$3"; }],
+  ["A1-style reference", (b: ReviewedDirectory) => { b.rows[1].sourceId = "Synthetic!A3"; }],
+  ["zero-padded row reference", (b: ReviewedDirectory) => { b.rows[1].sourceId = "Synthetic!03"; }],
+  ["full-width row reference", (b: ReviewedDirectory) => { b.rows[1].sourceId = "Synthetic!\uff13"; }],
+  ["sheet case variant", (b: ReviewedDirectory) => { b.rows[1].sourceId = "synthetic!3"; }],
+  ["reference to another row", (b: ReviewedDirectory) => { b.rows[1].sourceId = "Synthetic!2"; }],
+  ["composed vs decomposed opaque IDs", (b: ReviewedDirectory) => { b.rows[0].sourceId = "Jos\u00e9"; b.rows[1].sourceId = "Jose\u0301"; }],
   ["count above rows", (b: ReviewedDirectory) => { b.count = b.rows.length + 1; }],
   ["count above capacity", (b: ReviewedDirectory) => { b.count = SHIFTBOARD_MAX_ROWS + 1; }],
 ])("%s is rejected with no writes", async (_name, change) => {
@@ -305,6 +313,33 @@ test.each([159, 160, SHIFTBOARD_MAX_ROWS])("%i active rows with 200 active sched
   expect(s.workers).toHaveLength(n);
   expect(s.shifts).toHaveLength(n);
   expect(s.shifts.every(x => x.assignment === "unique" && x.scheduleId !== null)).toBe(true);
+  expect((await d.receipt(id)).intact).toBe(true);
+}, 120_000);
+
+test("opaque IDs without a sheet reference remain valid alongside canonical references", async () => {
+  const batch = synthetic(4, i => (i % 2 ? { sourceId: "SB-" + i } : {}));
+  const d = await scenario(batch);
+  const id = await d.approve();
+  expect((await d.apply(id)).created).toBe(4);
+  expect((await d.receipt(id)).bindings.map(b => [b.sourceId, b.sourceRow])).toEqual(batch.rows.map(r => [r.sourceId, r.sourceRow]));
+});
+
+// Reviewer probe: maximal multibyte labels previously exceeded the emulator's byte budget even at 84 rows.
+test.each([84, SHIFTBOARD_MAX_ROWS])("%i active rows with 200 maximal multibyte schedules and departments fit one transaction", async n => {
+  const label = (i: number) => "\u754c".repeat(197) + String(i).padStart(3, "0");
+  const batch = synthetic(n, i => ({ name: label(i), department: label(i % 200) }));
+  const d = await scenario(batch);
+  await d.t.run(async ctx => {
+    for (let i = 0; i < 200; i++) {
+      await ctx.db.insert("schedules", {
+        active: true, supported: true, name: label(i), legacyId: null, department: label(i), days: [3], start: "07:00", end: "15:00",
+      });
+    }
+  });
+  const id = await d.approve();
+  expect(await d.apply(id)).toEqual({ created: n, active: n, inactive: 0 });
+  const s = await everything(d.t);
+  expect(s.shifts).toHaveLength(n);
   expect((await d.receipt(id)).intact).toBe(true);
 }, 120_000);
 

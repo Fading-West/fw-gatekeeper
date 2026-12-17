@@ -56,8 +56,10 @@ These are not decided here. Record each with the owner before any live use.
    capacity bound, not a cohort choice. Each row carries `sourceRow`, its original 1-based row number
    in that sheet. Rows appear in strictly ascending `sourceRow` order with no repeats. `sourceId` is
    required and unique under the shared alias fold (case, width, accent, spacing and punctuation), so
-   `Sheet 1!2`, `sheet 1!2` and `Sheet  1!2` are one source. The offline compiler also requires a source
-   ID written as a sheet reference to be exactly `<sheet>!<sourceRow>`, which blocks `Sheet 1!02`.
+   `Sheet 1!2`, `sheet 1!2` and `Sheet  1!2` are one source. Locator grammar, enforced by the compiler,
+   the dashboard reader and the server: a `sourceId` is either an opaque ID with no `!`, or exactly
+   `<sheet>!<sourceRow>` for its own row. Quoted, absolute, A1-style, padded, full-width or case-variant
+   references such as `'Sheet 1'!$A$2`, `Sheet 1!A2` or `Sheet 1!02` are refused, not interpreted.
    Require name and boolean `active`. Department and employee ID are optional. Omitted, null or blank
    fields store as an empty department and null employee ID. Preserve the exact representation on retry.
    Verify default schedule coverage when department is absent. Require `sourceActive` on every row. Use
