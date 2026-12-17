@@ -23,6 +23,7 @@ import type {
   PunchRef,
   PunchSource,
   PunchType,
+  RejectedPunchGroup,
   Role,
   ScheduleAssignmentKind,
   Severity,
@@ -69,6 +70,8 @@ export interface MeView {
   role: Role;
   mustChangePassword: boolean;
   hasKioskPin: boolean;
+  /** Set before kiosks got a lossy verifier: kiosks ignore it until it is set again. */
+  kioskPinMustBeReset: boolean;
 }
 
 export interface MemberRow {
@@ -78,6 +81,8 @@ export interface MemberRow {
   role: Role;
   active: boolean;
   hasKioskPin: boolean;
+  /** Set before kiosks got a lossy verifier: kiosks ignore it until it is set again. */
+  kioskPinMustBeReset: boolean;
   createdAt: EpochMs;
 }
 
@@ -159,6 +164,8 @@ export interface KioskSummary {
   status: KioskStatus;
   warnings: KioskWarning[];
   lastSeenAt: EpochMs | null;
+  /** Refused punches the kiosk still holds (not a KioskWarning: it never blocks a closeout). */
+  rejectedPunches: RejectedPunchGroup[];
 }
 
 // ---------------------------------------------------------------- review: exceptions
@@ -398,6 +405,7 @@ export interface KioskRow {
     queuedPunches: number;
     queuedAttempts: number;
     quarantinedPunches: number;
+    rejectedPunches?: RejectedPunchGroup[];
     lastScanAt: EpochMs | null;
     degraded: DegradedReason[];
     softwareVersion: string;
@@ -413,6 +421,13 @@ export interface KioskRow {
     matchThreshold: number | null;
     minMargin: number | null;
   };
+}
+
+/** pinSealing.status: can the server check manual-punch PINs (CONTRACT 6.4)? */
+export interface PinSealingStatus {
+  configured: boolean;
+  /** why not: env var unset, not a private RSA JWK, or a modulus under pin.sealing.minModulusBits */
+  problem: "missing" | "invalid" | "too_small" | null;
 }
 
 export interface IssuedCredential {

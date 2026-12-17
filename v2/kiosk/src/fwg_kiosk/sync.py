@@ -60,7 +60,7 @@ class Sync:
             self.status.update(clockStatus=hb.get("clockStatus"), clockOffsetMs=hb.get("clockOffsetMs"))
             if hb.get("supervisorsDigest") != self.store.meta("supervisors_digest"):
                 res = self.api.post("/supervisors", {})
-                self.store.replace_supervisors(res["supervisors"], res["digest"])
+                self.store.replace_supervisors(res["supervisors"], res["digest"], res.get("sealingKey"))
                 self.on_supervisors()
             applied = hb.get("rosterAppliedSequence")
             if not self.store.meta("roster_applied") or applied is None or hb["rosterSequence"] > applied:
@@ -77,7 +77,9 @@ class Sync:
                 # The heartbeat above counted punches that are now uploaded; without a fresh one the
                 # dashboard shows "punches waiting to upload" until the next cycle after every scan.
                 self.api.post("/heartbeat", {"ntpSynced": self.ntp_synced(), "health": self.health()})
-            if not queued:  # the server links an attempt's punchKey only if that punch is already there
+            # The server links an attempt's punchKey only if that punch is already there. A manual punch
+            # waiting for a retry has no attempt, so it never holds attempts back.
+            if not self.store.due_punches():
                 self.upload("outbox_attempts", "/attempts", "attempts")
             self.store.prune()
         except ApiError as e:

@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { validateCorrection } from "./corrections";
 import type { HoursRow } from "./api";
 import { csvCell, hoursCsv, hoursNote, IN_PROGRESS_NOTE, needsReview } from "./csv";
-import { canonicalJson, hashPin, isValidPin, pbkdf2Pin, sha256HexSync, verifyPin } from "./digest";
+import { canonicalJson, hashPin, isValidPin, makeKioskPin, pbkdf2Pin, pinVerifierValue, sha256HexSync, verifyPin } from "./digest";
+import { checkSealingKey, openSeal, parseSealingKey, sealBinding, sealingKeyId, sealPin, sealPlaintext } from "./sealing";
 import { contactNeedsWrite, judgePunchTime, kioskState, type KioskContact } from "./kiosk";
 import { addDays, factoryDateOf, wallTimeToInstant, weekday } from "./time";
 import { C } from "./constants";
@@ -85,6 +86,14 @@ describe("kiosk contact writes (R-KIOSK-04)", () => {
     expect(contactNeedsWrite(stored, ...at(1, { clock: { offsetMs: 100 + C.kioskHealth.clockWriteDeltaMs - 1, ntpSynced: true, observedAt: t0 + 1 } }))).toBe(false);
     expect(contactNeedsWrite({ ...stored, clock: null, health: null, lastSeenAt: null }, ...at(1))).toBe(true);
   });
+  test("refused-punch reasons (R-KIOSK-05) are a visible change: written at once, not throttled", () => {
+    const groups = [{ code: "PIN_INVALID", source: "manual" as const, count: 1, lastAt: t0 }];
+    expect(contactNeedsWrite(stored, ...at(1, { health: { ...health, rejectedPunches: groups } }))).toBe(true);
+    const withGroups = { ...stored, health: { ...health, rejectedPunches: groups } };
+    expect(contactNeedsWrite(withGroups, ...at(1, { health: { ...health, rejectedPunches: [{ ...groups[0], count: 2 }] } }))).toBe(true);
+    expect(contactNeedsWrite(withGroups, ...at(1, { health: { ...health, rejectedPunches: groups } }))).toBe(false);
+    expect(contactNeedsWrite(withGroups, ...at(1, { health: { ...health, rejectedPunches: [] } }))).toBe(true);
+  });
 });
 
 describe("digests", () => {
@@ -124,6 +133,55 @@ describe("PIN hashing (CONTRACT 6.7)", () => {
     expect(Buffer.from(h.hash, "base64").toString("hex")).toBe(v.hashHex);
     expect(await verifyPin(v.pin, h)).toBe(true);
     for (const wrong of v.wrongPins) expect(await verifyPin(wrong, h)).toBe(false);
+  });
+  test("kiosk verifier vector (Python hashlib): top 12 bits of PBKDF2 with its own salt", async () => {
+    const v = JSON.parse(readFileSync(new URL("../spec/fixtures/pin.json", import.meta.url), "utf8")).verifier;
+    expect([v.algorithm, v.iterations, v.bits]).toEqual([C.pin.verifierAlgorithm, C.pin.iterations, C.pin.verifierBits]);
+    const salt = Uint8Array.from(Buffer.from(v.salt, "base64"));
+    expect(await pinVerifierValue(v.pin, salt, v.iterations, v.bits)).toBe(v.value);
+    for (const [pin, value] of Object.entries(v.wrongPins)) expect(await pinVerifierValue(pin, salt, v.iterations, v.bits)).toBe(value);
+    const made = await makeKioskPin("482913");
+    expect(made.verifier.salt).not.toBe(made.salt); // independent salts: the verifier says nothing about the hash
+    expect(made.verifier.value).toBe(await pinVerifierValue("482913", Uint8Array.from(Buffer.from(made.verifier.salt, "base64"))));
+    expect(made.verifier.value).toBeLessThan(2 ** C.pin.verifierBits);
+  });
+  test("sealing vector (Python cryptography): key id, binding, plaintext, and the kiosk's ciphertext opens here", async () => {
+    const s = JSON.parse(readFileSync(new URL("../spec/fixtures/pin.json", import.meta.url), "utf8")).sealing;
+    const key = parseSealingKey(JSON.stringify(s.privateJwk));
+    if (!key.ok) throw new Error(key.problem);
+    expect(key.publicKey).toEqual(s.publicKey);
+    expect(sealingKeyId(s.privateJwk.n, s.privateJwk.e)).toBe(s.publicKey.keyId);
+    expect(sealBinding(s.row)).toBe(s.bind);
+    expect(sealPlaintext("482913", s.bind)).toBe(s.plaintext);
+    expect(await openSeal(key, s.seal)).toEqual({ pin: "482913", bind: s.bind });
+    expect(await openSeal(key, await sealPin(key.publicKey, "12345678", s.bind))).toEqual({ pin: "12345678", bind: s.bind });
+    expect(await openSeal(key, { ...s.seal, keyId: "other" })).toBeNull();
+    expect(await openSeal(key, { ...s.seal, ciphertext: s.seal.ciphertext.replace(/^../, "AA") })).toBeNull();
+    expect(parseSealingKey(undefined)).toEqual({ ok: false, problem: "missing" });
+    expect(parseSealingKey("not json")).toEqual({ ok: false, problem: "invalid" });
+    const small = (await crypto.subtle.exportKey("jwk", ((await crypto.subtle.generateKey(
+      { name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["encrypt", "decrypt"])) as CryptoKeyPair).privateKey));
+    expect(parseSealingKey(JSON.stringify(small))).toEqual({ ok: false, problem: "too_small" });
+    // clockSynced is part of the binding
+    expect(sealBinding({ ...s.row, clockSynced: !s.row.clockSynced })).not.toBe(s.bind);
+  });
+  test("a corrupted sealing key is invalid, never a crash (review P2-3)", async () => {
+    const jwk = JSON.parse(readFileSync(new URL("../spec/fixtures/pin.json", import.meta.url), "utf8")).sealing.privateJwk;
+    expect((await checkSealingKey(JSON.stringify(jwk))).ok).toBe(true);
+    // base64url of length % 4 === 1 is not base64 at all: atob would throw
+    for (const f of ["n", "d", "qi"]) {
+      const v = jwk[f] as string;
+      const bad = JSON.stringify({ ...jwk, [f]: v.slice(0, v.length - ((v.length - 1) % 4)) });
+      expect(() => parseSealingKey(bad)).not.toThrow();
+      expect(parseSealingKey(bad)).toEqual({ ok: false, problem: "invalid" });
+    }
+    const flip = (v: string, i: number) => v.slice(0, i) + (v[i] === "A" ? "B" : "A") + v.slice(i + 1);
+    for (const f of ["d", "p", "q", "dp", "dq", "qi"]) {
+      const bad = JSON.stringify({ ...jwk, [f]: flip(jwk[f], 17) });
+      expect(parseSealingKey(bad)).toEqual({ ok: false, problem: "invalid" });
+      expect(await checkSealingKey(bad)).toEqual({ ok: false, problem: "invalid" });
+    }
+    expect(parseSealingKey(JSON.stringify({ ...jwk, e: "Aw" }))).toEqual({ ok: false, problem: "invalid" }); // e no longer inverts d
   });
   test("PIN format", () => {
     expect(isValidPin("123456")).toBe(true);

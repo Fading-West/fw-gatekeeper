@@ -124,7 +124,9 @@ export async function buildToday(ctx: QueryCtx, date: string): Promise<TodayView
     workers: list.map(({ scheduleId: _s, ...r }) => r),
     departments,
     attention: attention.slice(0, 8),
-    kiosks: kiosks.map((k) => ({ kioskId: k._id, name: k.name, status: k.status, warnings: k.warnings, lastSeenAt: k.lastSeenAt })),
+    kiosks: kiosks.map((k) => ({
+      kioskId: k._id, name: k.name, status: k.status, warnings: k.warnings, lastSeenAt: k.lastSeenAt, rejectedPunches: k.health?.rejectedPunches ?? [],
+    })),
     computedAt,
   };
 }

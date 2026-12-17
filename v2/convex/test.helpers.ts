@@ -5,6 +5,9 @@ import { ConvexError } from "convex/values";
 import { expect } from "vitest";
 import { C } from "../domain/constants";
 import { sha256HexSync } from "../domain/digest";
+import { sealBinding, sealPin, type SealingPublicKey } from "../domain/sealing";
+import pinFixture from "../spec/fixtures/pin.json";
+import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 
@@ -107,4 +110,26 @@ export function unit(i: number, noise = 0, j = (i + 1) % 512): number[] {
   v[j] = noise;
   const n = Math.hypot(1, noise);
   return v.map((x) => x / n);
+}
+
+/** The fixture PIN and the repo's public TEST sealing key (spec/fixtures/pin.json). */
+export const TEST_PIN = pinFixture.pin;
+export const TEST_SEALING_PUBLIC = pinFixture.sealing.publicKey as SealingPublicKey;
+
+/** Sets (or with `false`, removes) the server's PIN sealing key env var for this test process. */
+export function useSealingKey(on = true) {
+  if (on) process.env[C.pin.sealing.envVar] = JSON.stringify(pinFixture.sealing.privateJwk);
+  else delete process.env[C.pin.sealing.envVar];
+}
+
+/** A member sets their own kiosk PIN the way the dashboard does. */
+export const setPin = (m: Awaited<ReturnType<typeof addMember>>, pin = TEST_PIN) => m.as.action(api.members.setKioskPin, { pin });
+
+/** A manual punch row as the kiosk queues it: the PIN sealed to the server and bound to this row on this kiosk. */
+export async function manualRow(
+  kioskId: string, workerId: string, type: "in" | "out", occurredAt: number, supervisorId: string, pin = TEST_PIN, extra: Record<string, unknown> = {},
+) {
+  const row = punchRow(workerId, type, occurredAt, { source: "manual", score: null, margin: null, modelVersion: null, supervisorId, ...extra });
+  const bind = sealBinding({ kioskId, key: row.key, workerId, type, occurredAt, supervisorId, clockSynced: row.clockSynced as boolean });
+  return { ...row, pinSeal: await sealPin(TEST_SEALING_PUBLIC, pin, bind) };
 }

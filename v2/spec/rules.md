@@ -70,6 +70,22 @@ and kept (and raises R-EXC-INACTIVE). v1: `convex/attendance.ts:178`.
 **R-PUNCH-04 Manual punches.** A supervisor can record a punch at a kiosk with their own PIN. It is
 stored as "manual", names that supervisor, and has no recognition score. **CHANGED**: v1 used one
 shared PIN and stored manual punches with confidence 1.0 (`pi-kiosk/database.py:1352-1355`).
+The kiosk sends the PIN with the punch, sealed so only the server can read it and so it vouches for
+that one punch at that one kiosk; the kiosk never stores the PIN itself. The server accepts the punch
+only if the named member is an admin or supervisor who was active when the punch was made (one
+deactivated or made a viewer afterwards still counts for **30 days**, so an offline punch that uploads
+late is kept; a punch dated while they had no rights never counts, even after they are made a
+supervisor again) and the PIN is theirs. A PIN replaced after the punch still counts for punches made
+before the change, for **30 days**. Otherwise the punch is refused with the reason (wrong PIN, not
+allowed), and that reason shows on the Kiosks page (R-KIOSK-05). A punch the server cannot check yet
+(PIN locked at that kiosk, no sealing key) is not refused: the kiosk keeps it and sends it again later,
+waiting longer each time. A manual punch never carries a liveness result or model version.
+**CHANGED**: before this rule, the server accepted any member named by the kiosk and never checked the
+PIN, so a stolen kiosk credential could record punches for anyone; and with the sealing key unset,
+manual punches are refused at the kiosk and the server (fail closed), with a notice on the Kiosks page.
+**CHANGED** (security review): a deactivated supervisor's PIN used to prove backdated punches with no
+time limit, reactivation used to open the inactive period to backdated punches, and a locked or
+unchecked PIN used to refuse the punch for good.
 
 **R-PUNCH-05 Direction.** An "in" kiosk records clock-ins, an "out" kiosk records clock-outs. An
 "auto" kiosk records a clock-out if this worker's last punch at that kiosk was a clock-in less than
@@ -367,6 +383,14 @@ and the other times are refreshed at most once a **minute**, so "last contact" o
 accurate to within a minute and status (R-KIOSK-01) is unaffected. **CHANGED** (v2 review, Dec 2026):
 every request (several a minute per kiosk) rewrote the kiosk and refreshed every open dashboard.
 
+**R-KIOSK-05 Refused punches.** A kiosk reports how many punches the server refused, by reason, for as
+long as it keeps them (**90 days**). The Kiosks page shows each reason (for example "3 manual punches
+refused: wrong supervisor PIN"), and Today's kiosk card shows those from the last 7 days, so the office
+can add a correction for a real punch. They are not R-KIOSK-03 warnings and never block a closeout.
+A punch the server asked to send again later (R-PUNCH-04) is waiting to upload, not refused, and is
+counted once, as refused, only if the server later refuses it.
+**CHANGED** (new): refused punches were only a count in the kiosk's health details, without reasons.
+
 **R-ALERT-01** Every **15 minutes** the server checks active kiosks for: offline, never synced, device
 fault, stale, **50**+ punches waiting, clock skew (new). Offline and stale never fire together.
 v1: `convex/alerts.ts:117-157`, `convex/crons.ts:9`.
@@ -417,6 +441,10 @@ the worker is deactivated, and it is audited. Kiosk enrollments for the worker t
 for approval (R-PIN-04) are cancelled in the same step: their face scans are deleted, each cancellation
 is audited, and they can never be approved, even after the worker is reactivated. The purge is
 "confirmed" only when every active kiosk has acknowledged a roster that includes it. v1: `convex/workers.ts:437-490`, `RETENTION.md`.
+A kiosk overwrites a removed template in its database file and clears it from the database's
+write-ahead log as it applies the roster. **CHANGED**: v2 kiosks used to only blank the field, which
+left the old bytes in free space and in the log. A kiosk upgraded from that software rewrites its
+database once (VACUUM), so space freed before the change is scrubbed too.
 
 **R-BIO-05 Model versions never mix.** A template made with a different model version is never used
 for matching; that worker shows "needs re-enrollment". v1: `pi-kiosk/embeddings.py:5`.
@@ -473,17 +501,35 @@ v1: `convex/auth.ts:57-60`, `convex/access.ts:92-96`.
 session at once. v1: `convex/access.ts:51-68`.
 
 **R-PIN-01 Kiosk PINs.** Each admin or supervisor can set a personal kiosk PIN (**6-8** digits). Kiosks
-receive only a salted hash, so a PIN works offline. **CHANGED**: v1 used one shared PIN per kiosk.
+receive only a lossy check value (**12** bits from a separately salted hash), so a PIN works offline:
+it turns away about 4095 of every 4096 wrong PINs, but someone who steals a kiosk and tries every PIN
+is left with hundreds (6 digits) to tens of thousands (8 digits) of candidates, not the PIN. Rarely a
+wrong PIN passes the kiosk's check, or one PIN fits two supervisors (the kiosk then asks who it is);
+everything that matters is checked again by the server against the full hash (R-PUNCH-04, R-PIN-04).
+**CHANGED**: v1 used one shared PIN per kiosk; and earlier v2 kiosks received the full hash, which a
+stolen kiosk gave up in minutes. PINs set before this change must be set again (the dashboard says so);
+kiosks ignore them until then.
 
 **R-PIN-02 Lockout.** **5** wrong PINs lock that kiosk's PIN pad for **5 minutes**.
-v1: `pi-kiosk/kiosk_ui_auth.py:20-22`.
+v1: `pi-kiosk/kiosk_ui_auth.py:20-22`. The server counts wrong PINs it checks (manual punches and
+kiosk enrollment) per supervisor **per kiosk**: **5** lock that supervisor at that kiosk for 5 minutes,
+doubling with each lockout in a row up to **24 hours**; the right PIN resets it. A punch refused for
+another reason (unknown worker, invalid, not allowed) is never counted, and a replaced PIN that proves
+an older punch does not count either (but does not end a lockout). **CHANGED**: the
+server's count was per supervisor across all kiosks, so a stolen kiosk could lock a supervisor out
+everywhere; and the doubling keeps a stolen kiosk from trying its candidate PINs quickly.
+**CHANGED** (security review): those rows and the replaced PIN used to count as wrong tries, so right
+PINs could lock a supervisor out.
 
 **R-PIN-03** A PIN is needed for: manual punch, kiosk enrollment, viewing the kiosk's local admin page.
+When one PIN fits two supervisors (R-PIN-01), the kiosk holds it in memory only while it asks who it
+is, for at most **30 seconds**; the kiosk's page never gets the PIN back, and the kiosk service never
+writes a core dump.
 
 **R-PIN-04** Kiosk enrollment also sends the PIN to the server, which checks it again (and applies
 the same lockout), so a stolen kiosk credential without a supervisor's PIN cannot enroll faces.
-Kiosks hold PIN hashes so supervisor mode works offline, and a 6-8 digit PIN can be guessed offline
-from a stolen hash, so a kiosk enrollment that passes every check is only saved as **waiting for
+A stolen kiosk narrows a PIN to a list of candidates (R-PIN-01) that can be tried against the server,
+slowly (R-PIN-02), so a kiosk enrollment that passes every check is only saved as **waiting for
 approval**: it is not on the roster and is never used for matching, and a worker being re-enrolled
 keeps their current face until then. An admin or supervisor other than the one whose PIN was used
 approves it in the dashboard, which adds the worker or replaces the face exactly as the kiosk would

@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from . import __version__, state as S
+from . import __version__, sealing, state as S
 from .api import Api, ApiError
 from .camera import Camera, open_camera
 from .config import Config, constants
@@ -29,13 +29,28 @@ log = logging.getLogger("fwg_kiosk")
 
 ENROLL_ERRORS = {
     "PIN_INVALID": "Your PIN was not accepted by the server.",
-    "PIN_LOCKED": "Too many wrong PINs. Try again in 5 minutes.",
+    "PIN_LOCKED": "Too many wrong PINs at this kiosk. Try again later.",
     "QUALITY_REJECTED": "The photos did not match each other well. Try again, looking straight at the camera.",
     "CONSENT_STALE": "Consent expired. Tick the consent box again.",
     "MODEL_VERSION_MISMATCH": "This kiosk needs a software update before it can enroll.",
     "EMPLOYEE_ID_TAKEN": "That employee ID is already used by someone else.",
     "NETWORK": "Enrollment needs the network. Try again when the kiosk is online.",
 }
+
+MANUAL_OFF = ("Manual punches are off: this kiosk has no PIN sealing key from the server yet. "
+              "Tell an admin (Kiosks page).")
+
+# Plain words for the server's punch rejection codes (CONTRACT 6.4), for the local admin line.
+REJECTED_TEXT = {
+    "PIN_INVALID": "wrong PIN", "PIN_LOCKED": "PIN locked", "PIN_REQUIRED": "no PIN", "PIN_SEAL_INVALID": "PIN unreadable",
+    "PIN_CHECK_UNAVAILABLE": "server can't check PINs yet", "PIN_CHECK_DEFERRED": "PIN check next upload",
+    "SUPERVISOR_NOT_ALLOWED": "supervisor not allowed",
+    "UNKNOWN_SUPERVISOR": "unknown supervisor", "UNKNOWN_WORKER": "unknown worker", "IMPLAUSIBLE_TIME": "impossible time",
+    "KEY_CONFLICT": "duplicate", "INVALID_ROW": "invalid",
+}
+
+# How long "Tap your name" (one PIN fitting two supervisors) holds the typed PIN before it is dropped.
+CHOICE_IDLE_S = 30
 
 ENROLL_PENDING = ("Face saved. It waits for approval: another supervisor or an admin must approve it "
                   "in the dashboard before it works at the door.")
@@ -72,7 +87,12 @@ class Kiosk:
         self.templates: dict[str, bytes] = {}
         self.vectors: dict[str, np.ndarray] = {}
         self.pinpad = PinPad(self.store.supervisors, clock=clock)
-        self.session: dict | None = None  # {"token", "id", "name", "pin", "hash"}: PIN kept in memory for R-PIN-04
+        # {"token", "id", "name", "pin", "salt"}: the PIN lives only here, in memory, for this session (enroll
+        # sends it, a manual punch seals it); `salt` identifies the verifier it was accepted against.
+        self.session: dict | None = None
+        # {"token", "pin", "ids", "until"}: a PIN that fit several supervisors, held (in memory, never in the
+        # browser) only while the kiosk asks who it is, for CHOICE_IDLE_S at most.
+        self.choice: dict | None = None
         self.latest = None  # last camera Frame (memory only)
         self.last_scan_ms: int | None = None
         self._ntp = (0.0, False)
@@ -133,7 +153,8 @@ class Kiosk:
     def health(self) -> dict:
         return {"cameraOk": bool(self.camera.ok), "modelOk": self.kit is not None,
                 "livenessAvailable": bool(self.kit and self.kit.liveness.available),
-                "rosterSize": len(self.templates), **self.store.counts(), "lastScanAt": self.last_scan_ms,
+                "rosterSize": len(self.templates), **self.store.counts(), "rejectedPunches": self.store.rejected_groups(),
+                "lastScanAt": self.last_scan_ms,
                 "degraded": self.degraded(), "softwareVersion": __version__,
                 "modelVersion": self.kit.pipeline.model_version if self.kit else constants()["face"]["modelVersion"]}
 
@@ -190,6 +211,7 @@ class Kiosk:
 
     def step_once(self) -> None:
         """Read one frame, analyse it if the kiosk is scanning, advance the state machine."""
+        self.expire_choice()
         frame = self.camera.read()
         blocking = set(constants()["kioskHealth"]["scanBlockingReasons"])
         self.dispatch(S.Health(self.clock(), tuple(r for r in self.degraded() if r in blocking)))
@@ -220,22 +242,48 @@ class Kiosk:
         return S.FaceFrame(self.clock(), frame.ts_mono, frame.generation, m, live)
 
     # ------------------------------------------------------------------ supervisor mode
-    def pin(self, pin: str) -> dict:
-        sup, locked = self.pinpad.check(pin)
-        if not sup:
+    def expire_choice(self) -> None:
+        with self.lock:
+            if self.choice and self.clock() >= self.choice["until"]:
+                self.choice = None
+
+    def choose(self, token: str | None, member_id: str | None) -> dict:
+        """The answer to "Tap your name": one try with the held PIN, before it expires."""
+        with self.lock:
+            c, self.choice = self.choice, None
+        if (not c or not isinstance(token, str) or not secrets.compare_digest(token, c["token"])
+                or self.clock() >= c["until"] or member_id not in c["ids"]):
+            return {"ok": False, "message": "Enter your PIN again."}
+        return self.pin(c["pin"], member_id)
+
+    def pin(self, pin: str, member_id: str | None = None) -> dict:
+        with self.lock:
+            self.choice = None  # a new PIN replaces any held one
+        found, locked = self.pinpad.check(pin, member_id)
+        if not found:
             if locked:
                 return {"ok": False, "message": f"PIN pad locked. Try again in {locked} seconds.",
                         "retryAfter": locked}
             return {"ok": False, "message": "PIN not recognized."}
+        if len(found) > 1:
+            # The lossy verifier can fit more than one supervisor: ask who it is (the server checks the real PIN).
+            # The browser gets a one-use token, not the PIN.
+            with self.lock:
+                self.choice = {"token": secrets.token_urlsafe(16), "pin": pin, "ids": {s["member_id"] for s in found},
+                               "until": self.clock() + CHOICE_IDLE_S}
+                token = self.choice["token"]
+            return {"ok": False, "message": "Tap your name.", "choice": token, "choiceSeconds": CHOICE_IDLE_S,
+                    "choose": [{"id": s["member_id"], "name": s["name"]} for s in sorted(found, key=lambda s: s["name"])]}
+        sup = found[0]
         with self.lock:
             # The PBKDF2 check ran outside the lock; a sync may have dropped or re-keyed this supervisor since.
-            if not any(c["member_id"] == sup["member_id"] and c["hash"] == sup["hash"] for c in self.store.supervisors()):
+            if not any(c["member_id"] == sup["member_id"] and c["salt"] == sup["salt"] for c in self.store.supervisors()):
                 return {"ok": False, "message": "PIN not recognized."}
             self.dispatch(S.PinOk(self.clock(), sup["member_id"], sup["name"]))
             if self.state.mode != S.SUPERVISOR:
                 return {"ok": False, "message": "Busy, try again."}
             self.session = {"token": secrets.token_urlsafe(24), "id": sup["member_id"], "name": sup["name"],
-                            "pin": pin, "hash": sup["hash"]}
+                            "pin": pin, "salt": sup["salt"]}
             return {"ok": True, "token": self.session["token"], "name": sup["name"]}
 
     def supervisor(self, token: str | None) -> dict | None:
@@ -256,7 +304,7 @@ class Kiosk:
         """A new supervisor list without this session's supervisor or PIN ends the session (queued punches stay)."""
         with self.lock:
             s = self.session
-            if s and not any(x["member_id"] == s["id"] and x["hash"] == s["hash"] for x in self.store.supervisors()):
+            if s and not any(x["member_id"] == s["id"] and x["salt"] == s["salt"] for x in self.store.supervisors()):
                 self.exit_supervisor()
 
     def exit_supervisor(self) -> None:
@@ -264,11 +312,29 @@ class Kiosk:
             self.session = None
             self.dispatch(S.Exit(self.clock()))
 
+    def manual_punches_on(self) -> bool:
+        """Fail closed: without a usable server key (or before the first sync) a manual punch can't be proven."""
+        return bool(self.settings.get("kioskId")) and sealing.public_key(self.store.sealing_key()) is not None
+
     def manual_punch(self, sup: dict, worker_id: str, type: str | None) -> dict:
-        out = self.store.record_manual_punch(
-            worker_id=worker_id, supervisor_id=sup["id"], direction=self.settings["direction"],
-            type=type if type in ("in", "out") else None, occurred_at=wall_ms(),
-            clock_synced=self.ntp_synced())
+        key, kiosk_id = self.store.sealing_key(), self.settings.get("kioskId")
+        if not kiosk_id or sealing.public_key(key) is None:
+            return {"ok": False, "message": MANUAL_OFF}
+
+        def seal(row: dict) -> dict:
+            bind = sealing.binding(kiosk_id=kiosk_id, key=row["key"], worker_id=row["workerId"], type=row["type"],
+                                   occurred_at=row["occurredAt"], supervisor_id=row["supervisorId"],
+                                   clock_synced=row["clockSynced"])
+            return sealing.seal(key, sup["pin"], bind)
+
+        try:
+            out = self.store.record_manual_punch(
+                worker_id=worker_id, supervisor_id=sup["id"], direction=self.settings["direction"],
+                type=type if type in ("in", "out") else None, occurred_at=wall_ms(),
+                clock_synced=self.ntp_synced(), seal=seal)
+        except Exception:
+            log.exception("manual punch write failed")
+            return {"ok": False, "message": "Punch not saved. Try again."}
         if out.status != "created":
             return {"ok": False, "message": "That worker is not on this kiosk's list."}
         self.sync.wake()
@@ -325,8 +391,12 @@ class Kiosk:
             line = "Online"
         recent = [{"name": p["name"], "type": p["type"], "time": self.time_text(p["occurred_at"])}
                   for p in self.store.recent_punches()]
+        rejected = ", ".join(f"{g['count']} {'manual' if g['source'] == 'manual' else 'face'}: "
+                             f"{REJECTED_TEXT.get(g['code'], g['code'])}" for g in self.store.rejected_groups())
+        waiting = ", ".join(f"{g['count']}: {REJECTED_TEXT.get(g['code'], g['code'])}" for g in self.store.waiting_groups())
         return {**S.screen(self.state), "status": line, "kiosk": self.settings.get("name", ""),
                 "recent": recent, "queued": counts["queuedPunches"], "quarantined": counts["quarantinedPunches"],
+                "rejected": rejected, "waiting": waiting, "manualOff": not self.manual_punches_on(),
                 "clockOffsetMs": st["clockOffsetMs"], "clockStatus": st["clockStatus"]}
 
     # ------------------------------------------------------------------ run

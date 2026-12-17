@@ -26,6 +26,7 @@ import type * as kioskEnrollments from "../kioskEnrollments.js";
 import type * as kiosks from "../kiosks.js";
 import type * as lib from "../lib.js";
 import type * as members from "../members.js";
+import type * as pinSealing from "../pinSealing.js";
 import type * as records from "../records.js";
 import type * as retention from "../retention.js";
 import type * as schedules from "../schedules.js";
@@ -58,6 +59,7 @@ declare const fullApi: ApiFromModules<{
   kiosks: typeof kiosks;
   lib: typeof lib;
   members: typeof members;
+  pinSealing: typeof pinSealing;
   records: typeof records;
   retention: typeof retention;
   schedules: typeof schedules;

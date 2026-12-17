@@ -1,28 +1,39 @@
-"""SQLite (WAL): roster, supervisors, punch/attempt outbox, meta. No images, ever."""
+"""SQLite (WAL): roster, supervisors, punch/attempt outbox, meta. No images and no PINs, ever.
+
+secure_delete is on, and every roster or supervisor change ends with a TRUNCATE checkpoint, so a purged
+face template or a replaced PIN verifier is overwritten in the database file and gone from the WAL.
+A database from before kiosks held only PIN verifiers is VACUUMed once, so free pages written before
+secure_delete (old PIN hashes, old templates) are scrubbed too.
+"""
 
 from __future__ import annotations
 
 import base64
 import json
+import random
 import sqlite3
 import threading
 import time
+import logging
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from .config import constants
+
+log = logging.getLogger("fwg_kiosk.store")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS roster(worker_id TEXT PRIMARY KEY, name TEXT NOT NULL, employee_id TEXT,
   department TEXT NOT NULL, active INTEGER NOT NULL, sequence INTEGER NOT NULL, model_version TEXT,
   embedding BLOB);
 CREATE TABLE IF NOT EXISTS supervisors(member_id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL,
-  salt TEXT NOT NULL, hash TEXT NOT NULL, iterations INTEGER NOT NULL);
+  salt TEXT NOT NULL, iterations INTEGER NOT NULL, bits INTEGER NOT NULL, verifier INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox_punches(key TEXT PRIMARY KEY, worker_id TEXT NOT NULL,
   occurred_at INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL,
-  code TEXT, created_at INTEGER NOT NULL, synced_at INTEGER);
+  code TEXT, created_at INTEGER NOT NULL, synced_at INTEGER, retries INTEGER NOT NULL DEFAULT 0, retry_at INTEGER);
 CREATE INDEX IF NOT EXISTS punches_by_worker ON outbox_punches(worker_id, occurred_at);
 CREATE TABLE IF NOT EXISTS outbox_attempts(key TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL,
   code TEXT, created_at INTEGER NOT NULL, synced_at INTEGER);
@@ -50,9 +61,26 @@ class Store:
         self.db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
+        self.db.execute("PRAGMA secure_delete=ON")  # deleted rows are zeroed, not left in free space
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")  # a punch survives power loss once shown
+        legacy = "hash" in {r["name"] for r in self.db.execute("PRAGMA table_info(supervisors)")}
+        if legacy:
+            # Before kiosks got lossy verifiers they held full PIN hashes: drop them for good and refetch.
+            with self.tx() as db:
+                db.execute("DROP TABLE supervisors")
+                db.execute("DELETE FROM meta WHERE key='supervisors_digest'")
         self.db.executescript(SCHEMA)
+        columns = {r["name"] for r in self.db.execute("PRAGMA table_info(outbox_punches)")}
+        if "retry_at" not in columns:  # CONTRACT 6.4 "retry" rows wait here until they are due
+            with self.tx() as db:
+                db.execute("ALTER TABLE outbox_punches ADD COLUMN retries INTEGER NOT NULL DEFAULT 0")
+                db.execute("ALTER TABLE outbox_punches ADD COLUMN retry_at INTEGER")
+        if legacy:
+            # Free pages from before secure_delete still hold old hashes and templates: rewrite the file once.
+            with self.lock:
+                self.db.execute("VACUUM")
+        self.scrub()
 
     @contextmanager
     def tx(self):
@@ -64,6 +92,13 @@ class Store:
                 self.db.execute("ROLLBACK")
                 raise
             self.db.execute("COMMIT")
+
+    def scrub(self) -> None:
+        """Copy the WAL into the (secure_delete) database file and truncate it to zero bytes."""
+        with self.lock:
+            busy, _, _ = self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if busy:
+            log.warning("WAL checkpoint was blocked; deleted data stays in the WAL until the next one")
 
     def q(self, sql: str, *args) -> list[sqlite3.Row]:
         with self.lock:
@@ -91,6 +126,7 @@ class Store:
                     (w["id"], w["name"], w.get("employeeId"), w["department"], int(bool(w["active"])),
                      w["sequence"], t and t["modelVersion"], t and base64.b64decode(t["embedding"])))
             db.execute("INSERT OR REPLACE INTO meta VALUES ('roster_applied', 'true')")
+        self.scrub()  # a purged or replaced template must not survive in the WAL (R-BIO-04)
 
     def templates(self, model_version: str) -> dict[str, bytes]:
         rows = self.q("SELECT worker_id, embedding FROM roster WHERE active=1 AND embedding IS NOT NULL"
@@ -103,17 +139,26 @@ class Store:
             " FROM roster ORDER BY name")]
 
     # ------------------------------------------------------------------ supervisors
-    def replace_supervisors(self, supervisors: list[dict], digest: str) -> None:
+    def replace_supervisors(self, supervisors: list[dict], digest: str, sealing_key: dict | None = None) -> None:
+        """Verifiers only (CONTRACT 6.3): an entry without one (an older server) is skipped, never stored."""
         with self.tx() as db:
             db.execute("DELETE FROM supervisors")
             for s in supervisors:
-                p = s["pin"]
-                db.execute("INSERT INTO supervisors VALUES (?,?,?,?,?,?)",
-                           (s["memberId"], s["name"], s["role"], p["salt"], p["hash"], p["iterations"]))
+                p = s.get("pin") or {}
+                if p.get("algorithm") != constants()["pin"]["verifierAlgorithm"] or "verifier" not in p:
+                    continue
+                db.execute("INSERT INTO supervisors VALUES (?,?,?,?,?,?,?)",
+                           (s["memberId"], s["name"], s["role"], p["salt"], p["iterations"], p["bits"], p["verifier"]))
             db.execute("INSERT OR REPLACE INTO meta VALUES ('supervisors_digest', ?)", (json.dumps(digest),))
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('sealing_key', ?)", (json.dumps(sealing_key),))
+        self.scrub()
 
     def supervisors(self) -> list[dict]:
         return [dict(r) for r in self.q("SELECT * FROM supervisors")]
+
+    def sealing_key(self) -> dict | None:
+        """The server's public key for sealing manual-punch PINs; None means manual punches are off."""
+        return self.meta("sealing_key")
 
     # ------------------------------------------------------------------ punches
     def _direction(self, db, worker_id: str, direction: str, at: int) -> str:
@@ -129,7 +174,8 @@ class Store:
         return "in"
 
     def _insert_punch(self, db, payload: dict) -> None:
-        db.execute("INSERT INTO outbox_punches VALUES (?,?,?,?,?, 'pending', NULL, ?, NULL)",
+        db.execute("INSERT INTO outbox_punches(key, worker_id, occurred_at, type, payload, status, code, created_at,"
+                   " synced_at) VALUES (?,?,?,?,?, 'pending', NULL, ?, NULL)",
                    (payload["key"], payload["workerId"], payload["occurredAt"], payload["type"],
                     json.dumps(payload), self.clock_ms()))
 
@@ -161,8 +207,12 @@ class Store:
             return Outcome("created", row["type"], occurred_at, w["name"], row["key"])
 
     def record_manual_punch(self, *, worker_id: str, supervisor_id: str, direction: str, type: str | None,
-                            occurred_at: int, clock_synced: bool) -> Outcome:
-        """R-PUNCH-04: source manual, names the supervisor, no score. Deactivated workers allowed."""
+                            occurred_at: int, clock_synced: bool, seal: Callable[[dict], dict]) -> Outcome:
+        """R-PUNCH-04: source manual, names the supervisor, no score. Deactivated workers allowed.
+
+        `seal(row)` returns the row's `pinSeal` (the PIN sealed to the server for exactly this row);
+        only that ciphertext is stored. If it raises, nothing is written.
+        """
         with self.tx() as db:
             w = db.execute("SELECT name FROM roster WHERE worker_id=?", (worker_id,)).fetchone()
             if not w:
@@ -172,6 +222,7 @@ class Store:
                    "occurredAt": occurred_at, "source": "manual", "score": None, "margin": None,
                    "liveness": "not_checked", "clockSynced": clock_synced, "modelVersion": None,
                    "supervisorId": supervisor_id}
+            row["pinSeal"] = seal(row)
             self._insert_punch(db, row)
             return Outcome("created", row["type"], occurred_at, w["name"], row["key"])
 
@@ -180,15 +231,32 @@ class Store:
             self._insert_attempt(db, {"key": str(uuid.uuid4()), "punchKey": None, **attempt})
 
     # ------------------------------------------------------------------ outbox
+    _DUE = "status='pending' AND (retry_at IS NULL OR retry_at <= ?)"
+
     def pending(self, table: str, limit: int, *, wait_for_punches: bool = False) -> list[dict]:
+        """Rows to upload now, oldest first. A punch the server asked to retry waits until its retry_at."""
         assert table in OUTBOXES
+        now = self.clock_ms()
         # Use the same SQLite snapshot for the queue check and the attempt batch.
-        ready = " AND NOT EXISTS (SELECT 1 FROM outbox_punches WHERE status='pending')" if wait_for_punches else ""
-        rows = self.q(f"SELECT payload FROM {table} WHERE status='pending'{ready} ORDER BY created_at, rowid LIMIT ?", limit)
+        ready = f" AND NOT EXISTS (SELECT 1 FROM outbox_punches WHERE {self._DUE})" if wait_for_punches else ""
+        due = self._DUE if table == "outbox_punches" else "status='pending'"
+        args = (now,) * (due.count("?") + ready.count("?"))
+        rows = self.q(f"SELECT payload FROM {table} WHERE {due}{ready} ORDER BY created_at, rowid LIMIT ?", *args, limit)
         return [json.loads(r["payload"]) for r in rows]
 
+    def due_punches(self) -> int:
+        return self.q(f"SELECT count(*) AS n FROM outbox_punches WHERE {self._DUE}", self.clock_ms())[0]["n"]
+
+    def retry_delay_ms(self, retries: int, retry_after_ms) -> int:
+        """kioskProtocol.retryBaseSeconds doubling to retryMaxSeconds (+0-20% jitter), never before the server's retryAfterMs."""
+        K = constants()["kioskProtocol"]
+        base = min(K["retryBaseSeconds"] * 2 ** min(retries, 20), K["retryMaxSeconds"]) * 1000
+        after = retry_after_ms if isinstance(retry_after_ms, (int, float)) and retry_after_ms > 0 else 0
+        return int(max(after, base * (1 + 0.2 * random.random())))
+
     def apply_results(self, table: str, results: list[dict]) -> None:
-        """created/duplicate -> synced; rejected -> quarantined (never retried). Absent keys stay pending."""
+        """created/duplicate -> synced; rejected -> quarantined (never retried); retry (punches) -> stays pending
+        until retry_at, with backoff, and its code kept for the local admin line. Absent keys stay pending."""
         assert table in OUTBOXES
         now = self.clock_ms()
         with self.tx() as db:
@@ -199,12 +267,34 @@ class Store:
                 elif r.get("status") == "rejected":
                     db.execute(f"UPDATE {table} SET status='quarantined', code=?, synced_at=? WHERE key=?"
                                " AND status='pending'", (r.get("code") or "REJECTED", now, r["key"]))
+                elif r.get("status") == "retry" and table == "outbox_punches":
+                    row = db.execute("SELECT retries FROM outbox_punches WHERE key=? AND status='pending'",
+                                     (r["key"],)).fetchone()
+                    if row:
+                        db.execute("UPDATE outbox_punches SET retries=retries+1, retry_at=?, code=? WHERE key=?",
+                                   (now + self.retry_delay_ms(row["retries"], r.get("retryAfterMs")),
+                                    str(r.get("code") or "RETRY")[:64], r["key"]))
 
     def counts(self) -> dict[str, int]:
         def n(table, status):
             return self.q(f"SELECT count(*) AS n FROM {table} WHERE status=?", status)[0]["n"]
         return {"queuedPunches": n("outbox_punches", "pending"), "queuedAttempts": n("outbox_attempts", "pending"),
                 "quarantinedPunches": n("outbox_punches", "quarantined")}
+
+    def waiting_groups(self) -> list[dict]:
+        """Punches the server asked to send again (CONTRACT 6.4 "retry"), by code: queued, not refused."""
+        rows = self.q("SELECT code, count(*) AS n FROM outbox_punches WHERE status='pending' AND code IS NOT NULL"
+                      " GROUP BY code ORDER BY n DESC")
+        return [{"code": r["code"], "count": r["n"]} for r in rows]
+
+    def rejected_groups(self, limit: int | None = None) -> list[dict]:
+        """Refused punches still kept here, by (code, source), newest first: the heartbeat's `rejectedPunches`."""
+        limit = limit or constants()["kioskProtocol"]["healthRejectedGroups"]
+        rows = self.q("SELECT code, json_extract(payload, '$.source') AS source, count(*) AS n, max(synced_at) AS last"
+                      " FROM outbox_punches WHERE status='quarantined' GROUP BY code, source"
+                      " ORDER BY last DESC, n DESC LIMIT ?", limit)
+        return [{"code": (r["code"] or "REJECTED")[:64], "source": r["source"] if r["source"] == "manual" else "face",
+                 "count": r["n"], "lastAt": r["last"]} for r in rows]
 
     def recent_punches(self, limit: int = 6) -> list[dict]:
         return [dict(r) for r in self.q(

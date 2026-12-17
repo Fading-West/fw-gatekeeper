@@ -1,5 +1,5 @@
 {
-  "$comment": "PBKDF2 known-answer vector for kiosk supervisor PINs (CONTRACT 6.7, R-PIN-01). Written by builder C; the backend (A) must produce and accept the same hash. salt and hash are standard padded base64.",
+  "$comment": "Kiosk supervisor PIN known-answer vectors shared by the kiosk (Python) and the backend (TS): CONTRACT 6.3/6.4/6.7, R-PIN-01. Top level: the server-only PBKDF2 hash. `verifier`: the lossy local verifier kiosks get (top `bits` bits of PBKDF2 with its own salt). `sealing`: a manual punch's PIN sealed to the server (RSA-OAEP-256); `bind` is SHA-256 hex of the canonical JSON of `row`, `plaintext` the canonical JSON {bind, pin}. The RSA key below is a TEST KEY, public in this repo: never configure it on a real deployment. salt/hash/ciphertext are standard padded base64; n/e/d... are JWK base64url.",
   "algorithm": "pbkdf2-sha256",
   "pin": "482913",
   "salt": "EBESExQVFhcYGRobHB0eHw==",
@@ -12,5 +12,54 @@
     "48291",
     "4829130",
     "000000"
-  ]
+  ],
+  "verifier": {
+    "algorithm": "pbkdf2-sha256-trunc",
+    "pin": "482913",
+    "salt": "ICEiIyQlJicoKSorLC0uLw==",
+    "iterations": 60000,
+    "bits": 12,
+    "value": 905,
+    "wrongPins": {
+      "482914": 1485,
+      "48291": 2259,
+      "4829130": 822,
+      "000000": 418
+    }
+  },
+  "sealing": {
+    "alg": "RSA-OAEP-256",
+    "privateJwk": {
+      "kty": "RSA",
+      "n": "z4WJ_74jH-0JmdPA_eqlN4oLVsPae4Yi_uUAUdVw_6zjwSGPCtvIxzCZAYj110vUKAuRmWnxuEmjCNZ3OtWgl2AveN24YL7voTV-j6ZSAHvaiFgtStzTkg-u04DZmSojcmd2R7Angl5ky-G40FSoAVlNUJ8VuwF1ZFh87x3__VCOJLNWsMiJjNPghmfWyk77JCB44bHDdybDf_5ZeKTA5RDmoNb2iPp9aUWGaeWgrjiC-P5trJy5egu0Uoe3jaXVQO5Bt22W4yuRRnmwP-HGgjPdKzM795pdE_VXMPLT7O79pAfzQEfj4MjXFoNwILS_C6xRNSWSTDFgpXKzw1bfaze5vIrhMpAq5kzsV3oQrEYwzJg6XF10__Pue21mof6VSa108A8lowRrPtnBwoZ_lDVqpkDDF_tFETn8vppiUpS0zO7gfsjj8OEb36cE0_Ymp16Az98gPLr7MAESydi6uFFlzsNzyAL3i-1dNk3W2Wn43X9azVVuxbLmOXD9Ldob",
+      "e": "AQAB",
+      "d": "CYmVog9XBeya-FrnD8Rs-3R4uPAfZnXvvc9AiIJKwzVq8kFclZ8sRxtQrOVihxaRFZYShv57gYDA4XMZ37ZZvxtIk0F9a9TapooS2v9F3YfTr1h-HGaxwpC99DKDzapGHsfqg7jw1-kGsOga2lhJsGYuS3pEQWf7wTTf6Q1z6mx9W-pyHYXZ7IMAWq0DDiE7IZnsdFL7LMq3SXajHgxUYTK5psK6aek5QlFTsCJBlEA8pLzsxXYegCFxlClwoi3w3eveUMCEkkLppoA8tDlVztK4bwrUCruMGP2RH7RzSf_QOJ60eumu4zRENhgm3a39VsKcEhaLbBUbtn1T2CVmDbgL-DRHbynuSJ45iWt1oHYGLm_aHtdmFQyGxhCLR693kHPCmlzKgFXrxYcTuNh8ABilonxIdICwjqHdVI0EXPXYqvOqmK0pad9dUNuNSaT-IYTr8ZqsGeCMtgxqOYQDC0C7OIQ8a9uEtw_WC3wD-7y_DcNiS5UB-IblG0pwagKB",
+      "p": "7uxHsHAbnDmux0fKavv5hfSS81I1ckyX_aoMIVNrFiA4r8i3E79azQf6igvhxpIGjN6JqjTNcZwHRxU9VSMdsKG1cKt5GBIw8a57CQ9yKY9aLKt1dwaK1z163Tl8lDlCfZYkcYYc3e2HmPjhbwdi8XxIwJvlp7Wl8FOtlSXghhY5-fDeunX1jtJRQH5B342YMfDpWSKiOvQFOSGYryKYeWXm_6I6U67jq-M3YqsmDrK2gc_-2Crb1MpOL1QVyp1r",
+      "q": "3lqwilGut4UZytk7dztNJFG2LhUehrLXZmLpYWwot0Q2IN_y8TGwcExM4RbsB3MJr2ylfHB4efxg4diss3N8G_rYayENYMAl73nh3iP8WZtqeVXGBt4lRr-lX7SmYSu4Hb37Ugze233kX_EWun2uGEyIpIvMCHuWWMoYOI3tZv6C6mwG1lzz55no3EfbVMReTxd0O1vLeWR9DY4zOcyGQq2_-lpCoDCr9sVhCjI0YfEoTo8OiBgVXEQ_dexQD7IR",
+      "dp": "QBNOBpuKTBOMNBWky5xYBvzYjDj37HduK7F3H1jn1z889Ke3sawYBfSl1G_rVP3Ek_L6qJMQpe9aZE3l7PdF9yDnMBhMmZAHYEmS5ZMm4s53OJOjJRC0G5V5ZesM5hOVKWkizO9SvpH9U6ErlEM-3dSfDkjBBoFIx3Mpkl5eIJfFZKqckRUhjfQJpmo18GZg8sPRUP5g076tx-yirhVxHt2dXeF8EwVMOcTuDaAozLhRCe9mQUL9Qcwfu8GpNnWR",
+      "dq": "j5AqcAQxNJihgJEljeQh-JMxdyt3nCyYWqj-WkKFP16xPCScLRKSAs-gy6wLFPw3gqY5atELWGeU_fzx9KNZvI8HcJPUmWU2mRoutUiyxABOjKzOwNxpYPaYBeUTj6W0qK9jNyTMNxdffnqg3CQNZe70QploUQnKluVVIh6w61DkogrBl2JIsH51FNToTiDDa3mPOEwaYfR5sWjgti7RePfJ_hCM9_S08w2ZjAXCQIJ-Lcq77S7vi7Uc7Dx5rMih",
+      "qi": "cBiF9w7oDXXU2THixYa-I1idGAD7kRe2gnNxXLkDhONGxZxlzg59J72m8ZI9U1omdZU-6-a3N_voQcfWSyngwiO1BxK9mwFRRb885GaBE20FpsLqNCnvo-7qKVCgikYNRBp5AjDGP-MYhybrd3Lgrx-is4g2Gb06B8WNpRXs3fv7212F6_AYo1KIbwWNOCxqPDpVl-Lz9BjuvoQbE-MvkAdc86ZJmaN0NmUee5uGAVTDoyBcSAM_Xs_KnJeVM4FR"
+    },
+    "publicKey": {
+      "alg": "RSA-OAEP-256",
+      "keyId": "9a77ed8047c2a3f8d5038f43ef9e08b123cd056cd14e7adf12aab785ffeffd06",
+      "n": "z4WJ_74jH-0JmdPA_eqlN4oLVsPae4Yi_uUAUdVw_6zjwSGPCtvIxzCZAYj110vUKAuRmWnxuEmjCNZ3OtWgl2AveN24YL7voTV-j6ZSAHvaiFgtStzTkg-u04DZmSojcmd2R7Angl5ky-G40FSoAVlNUJ8VuwF1ZFh87x3__VCOJLNWsMiJjNPghmfWyk77JCB44bHDdybDf_5ZeKTA5RDmoNb2iPp9aUWGaeWgrjiC-P5trJy5egu0Uoe3jaXVQO5Bt22W4yuRRnmwP-HGgjPdKzM795pdE_VXMPLT7O79pAfzQEfj4MjXFoNwILS_C6xRNSWSTDFgpXKzw1bfaze5vIrhMpAq5kzsV3oQrEYwzJg6XF10__Pue21mof6VSa108A8lowRrPtnBwoZ_lDVqpkDDF_tFETn8vppiUpS0zO7gfsjj8OEb36cE0_Ymp16Az98gPLr7MAESydi6uFFlzsNzyAL3i-1dNk3W2Wn43X9azVVuxbLmOXD9Ldob",
+      "e": "AQAB"
+    },
+    "row": {
+      "kioskId": "k57aaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "key": "5b1e2f3a-0000-4000-8000-000000000001",
+      "workerId": "j3kaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "type": "out",
+      "occurredAt": 1765389995000,
+      "supervisorId": "m12aaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "clockSynced": true
+    },
+    "bind": "fe5a8b87344af67f3d7f9304a8936f699106d0f13e726405712b2c770476f806",
+    "plaintext": "{\"bind\":\"fe5a8b87344af67f3d7f9304a8936f699106d0f13e726405712b2c770476f806\",\"pin\":\"482913\"}",
+    "seal": {
+      "keyId": "9a77ed8047c2a3f8d5038f43ef9e08b123cd056cd14e7adf12aab785ffeffd06",
+      "ciphertext": "NEScE7kr0ThT7uDmYH2NSPqgITapQ81Iku43oNAWkS/Z92OLfCkWQPiACqrMs4hoONR/gYLx31rMXl2IYw7/hjc7O3FY9lk0Mt3m+ONJjgM73FxkIkJikgck4dmdVe7pzJ3boEwJJKoHfE3Wl5IhmDDnH3hlPscLXB0i/LNPJDdMUvtW8sRAvXAeoAtB5B3YX/8iHqaz/ZYFOQR0gnyeNSwPhpmhTEkwJJhoTt60C4nWuoJO6DlQloFFAma6yRbLdKjIkUM4C/LBnPBuGaGzUQ1c6+BkK7NT+uDEfCtqJM5qlnd1IJPKUsJ/s8gG8im0kMoyO+SLpHd68wTsXvz2QktbLTUDUMxoJoUjXJJyzQXVmW4QrSEvRxz9EmMQ46a7gKHv2YLpgeHSnFecJN97vCyrQjiv2HdzEDoHMGCMXcrWQKZsCtYR6fda4vQy7ACVNlU9an9u6PWrn5GbSCPgjql2c2g9xNRzjFRfJZ0l6iTbav+eQ7Zd65NrI7j3oiNB"
+    }
+  }
 }
