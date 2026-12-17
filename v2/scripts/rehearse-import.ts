@@ -31,17 +31,22 @@ function readJson(raw: string): unknown {
   return value;
 }
 
-function sourceKey(value: unknown): string {
-  requireThat(typeof value === "string" && value.startsWith("sim-") && value.length > 4 && value.trim() === value, "invalid-synthetic-source");
+function sourceKey(value: unknown, synthetic: boolean): string {
+  requireThat(typeof value === "string" && value.length > 0 && (!synthetic || (value.startsWith("sim-") && value.length > 4)) && value.trim() === value, "invalid-synthetic-source");
   return value;
 }
 
 export function reviewedBatch(input: string, review: string, asOf: string) {
+  return projectDirectory(input, review, asOf, true);
+}
+
+// Shared validation only. The SQLite rehearsal above always requires synthetic fixtures.
+export function projectDirectory(input: string, review: string, asOf: string, synthetic: boolean) {
   const source = readJson(input);
   const owner = readJson(review);
   object(source, "synthetic asOf directory");
   object(owner, "synthetic asOf inputSha256 reviewedBy ownerApproved decisions");
-  requireThat(source.synthetic === true && owner.synthetic === true && owner.ownerApproved === true
+  requireThat(source.synthetic === synthetic && owner.synthetic === synthetic && owner.ownerApproved === true
     && typeof owner.reviewedBy === "string" && owner.reviewedBy.trim(), "owner-review-required");
   requireThat(source.asOf === asOf && owner.asOf === asOf && owner.inputSha256 === hash(input), "stale-review");
   requireThat(Array.isArray(source.directory) && source.directory.length === SIZE
@@ -50,7 +55,7 @@ export function reviewedBatch(input: string, review: string, asOf: string) {
   const choices = new Map<string, string>();
   const decisions = owner.decisions.map((d: unknown) => {
     object(d, "sourceId action status");
-    const sourceId = sourceKey(d.sourceId);
+    const sourceId = sourceKey(d.sourceId, synthetic);
     requireThat(!choices.has(sourceId) && d.action === "create"
       && (d.status === "active" || d.status === "inactive"), "unresolved-decision");
     choices.set(sourceId, d.status);
@@ -59,7 +64,7 @@ export function reviewedBatch(input: string, review: string, asOf: string) {
   const sourceStatus = new Map<string, boolean | null>();
   const directory = source.directory.map((row: unknown) => {
     object(row, "sourceId name department employeeId status");
-    const sourceId = sourceKey(row.sourceId);
+    const sourceId = sourceKey(row.sourceId, synthetic);
     requireThat(choices.has(sourceId) && (row.status === undefined || row.status === choices.get(sourceId)), "status-or-source-conflict");
     sourceStatus.set(sourceId, row.status === undefined ? null : row.status === "active");
     requireThat(typeof row.name === "string" && row.name.trim().length <= 200, "invalid-name");

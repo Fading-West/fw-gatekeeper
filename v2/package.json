@@ -20,6 +20,7 @@
     "models:fetch": "node scripts/fetch-models.mjs",
     "import:v1": "node --import ./scripts/ts-resolve.mjs scripts/import-v1.ts",
     "import:directory": "node --import ./scripts/ts-resolve.mjs scripts/import-directory.ts",
+    "import:packet": "node --disable-warning=ExperimentalWarning --import ./scripts/ts-resolve.mjs scripts/prepare-packet.ts",
     "import:rehearse": "node --disable-warning=ExperimentalWarning --import ./scripts/ts-resolve.mjs scripts/rehearse-import.ts",
     "compare:hours": "node --import ./scripts/ts-resolve.mjs scripts/compare-hours.ts",
     "e2e": "bash scripts/e2e.sh",

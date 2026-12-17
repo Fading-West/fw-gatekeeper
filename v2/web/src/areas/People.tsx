@@ -9,6 +9,7 @@ import { useNow, useSession } from "../lib/session";
 import { formatDateTime } from "../lib/time";
 import { Boundary, Button, Confirm, cx, Dialog, Empty, List, Loading, Notice, PageHeader, Pill, Section, TextInput, type Tone, useRun } from "../ui";
 import { BulkDeactivate } from "./BulkDeactivate";
+import { InitialImport } from "./InitialImport";
 import { Schedules } from "./Schedules";
 import { matchesWorker } from "./workerFilter";
 
@@ -26,6 +27,7 @@ export default function People() {
   return (
     <div>
       <PageHeader title="People" />
+      {tab === "workers" && <InitialImport />}
       <div role="tablist" aria-label="People" className="mb-4 flex gap-1 border-b border-line">
         {(
           [

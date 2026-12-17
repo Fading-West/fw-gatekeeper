@@ -2,6 +2,12 @@
 
 This build combines the staged enrollment dashboard baseline, optional worker metadata, versioned bulk deactivation, the device-free ShiftBoard import, signed hours, kiosk recovery, and an offline V1 coexistence simulator. No connected simulator or data migration is enabled. The standalone feature packets describe their original bases. Their independent release and rollback steps cannot be applied wholesale to this combined build.
 
+The [product build](PRODUCT.md) packages the regular dashboard, backend and
+door client together. The [import workflow](SHIFTBOARD-IMPORT.md) requires
+separately reviewed inputs. A kiosk must confirm the current roster revision
+before Today or Kiosks reports it as working. A lost acknowledgment, conflict
+or missing credential remains visible independently of the last heartbeat.
+
 ## Compatibility boundaries
 
 - [People](BULK-DEACTIVATION.md) uses stable worker IDs. An omitted employee ID or department is allowed. List versions, edit versions, enrollment consent and approval versions must refer to the same worker revision. Stop on ambiguous identity or a changed selection. A batch has independent per-worker transactions. A lost reply is unresolved until reconciled with audit and roster state.

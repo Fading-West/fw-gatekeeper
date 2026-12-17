@@ -1,8 +1,7 @@
 # ShiftBoard initial import
 
 This is a local candidate for one 84-row, owner-reviewed directory. Initial writes default to disabled.
-The [SQLite rehearsal](RESTARTABLE-IMPORT.md) remains synthetic-only. No deployment, employee file,
-operator client, device inspection, or attendance cutover is included.
+The [SQLite rehearsal](RESTARTABLE-IMPORT.md) remains synthetic-only. The admin control uses the signed-in dashboard session. No deployment, employee file, device inspection or attendance cutover is included.
 
 ## Stop conditions
 
@@ -55,9 +54,48 @@ use. A zero queue report, recent heartbeat, or empty database cannot rule out of
    require both controls and `asOf` equal to the current factory day. Unset both after verification,
    before enabling devices, on any uncertainty or when the window ends.
 
+## Private packet and dashboard
+
+The private source follows the shape of the fictional restartable fixture with
+`synthetic: false`, the actual factory date and exactly 84 directory rows.
+Each row has a stable source ID and name. Department, employee ID and supplied
+source status are optional. The owner file also has `synthetic: false`, the
+same date, `inputSha256` over the original bytes, a named `reviewedBy`,
+`ownerApproved: true` and one explicit create decision with active or inactive
+status per source ID. These are representations of a completed review.
+Never change a fixture flag to turn a rehearsal into a real roster.
+The packet compiler checks the format and exact hash. It cannot authenticate
+the owner or verify employment, freshness, schedules or device state.
+
+In a private location, the offline compiler can prepare the file after review.
+It reads two UTF-8 JSON files, refuses duplicate fields, prints aggregates and
+the target-bound digest, and creates a new private file without overwriting
+anything. It never connects to the supplied URL. Keep all three files private.
+
+```bash
+npm run --silent import:packet -- --input "$SOURCE" --review "$DECISIONS" \
+  --as-of "$FACTORY_DATE" --deployment "$CONVEX_CLOUD_URL" --timezone "$FACTORY_TIMEZONE" \
+  --output "$PRIVATE_PACKET"
+```
+
+The designated fictional staging URL is excluded. The disconnected product
+build also has no eligible backend. In a separately authorized build an admin
+can open People → Initial ShiftBoard import. Opening the packet checks it
+locally and requests readiness using only the digest and date. Confirm the
+target, digest, counts and every row against the original approval. Only an
+enabled and pinned target can offer approval. Record approval, then separately
+confirm creation after checking schedule coverage. Each transaction validates
+the scope and current authorization again. A readiness result cannot guarantee
+the later transaction. Closing the preview cannot cancel a submitted request.
+
+If interrupted, the same admin can reopen the identical packet. Verify the
+receipt before doing anything else. A changed or retired initial snapshot
+requires reconciliation. Cancellation and retirement remain separate admin
+API operations. No dashboard button silently compensates for a changed row.
+
 ## Apply and verify
 
-- All five functions require an enabled admin with a current, unrevoked, unexpired session and no
+- All six functions require an enabled admin with a current, unrevoked, unexpired session and no
   outstanding password change. Session time is checked when the handler runs, before cron cleanup.
   The approving admin calls `approve` with the exact batch, digest and `ownerApproved: true`. Save the
   ID, target and digest privately. The flag records the caller's assertion. It cannot authenticate

@@ -43,6 +43,7 @@ const A: Role[] = ["admin"];
 
 /** [function, allowed roles, call]. Every public function in CONTRACT 5 appears here. */
 const MATRIX: Array<[string, Role[], (as: Caller, c: Ctx) => Promise<unknown>]> = [
+  ["shiftBoardImport.readiness", A, (as) => as.query(api.shiftBoardImport.readiness, { digest: "", asOf: DATE })],
   ["members.list", A, (as) => as.query(api.members.list, {})],
   ["members.create", A, (as) => as.action(api.members.create, { email: "new@example.com", name: "New", role: "viewer", temporaryPassword: "Temp-pass1" })],
   ["members.update", A, (as, c) => as.mutation(api.members.update, { memberId: c.other.memberId, name: "Renamed" })],

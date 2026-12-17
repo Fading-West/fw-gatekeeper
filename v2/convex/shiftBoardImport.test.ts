@@ -680,3 +680,22 @@ test("bulk deactivation or individual reactivation never permits replay, retirem
     expect(await state(t)).toEqual(before);
   }
 });
+
+test("digest-only readiness requires the same admin and a current session, and never creates an approval", async () => {
+  const t = setup();
+  const admin = await addMember(t, "admin");
+  const other = await addMember(t, "admin");
+  const a = approval();
+  const args = { digest: a.digest, asOf: date };
+  const check = () => admin.as.query(ops.readiness, args);
+  expect((await check()).phase).toBe("ready");
+  expect((await admin.as.query(ops.readiness, { ...args, digest: "a".repeat(64) })).phase).toBe("blocked");
+  expect((await state(t)).ledger).toHaveLength(0);
+  const id = await admin.as.mutation(ops.approve, a);
+  expect(await check()).toEqual({ phase: "approved", approvalId: id });
+  expect(await other.as.query(ops.readiness, args)).toEqual({ phase: "blocked", approvalId: null });
+  pin(undefined);
+  expect((await check()).phase).toBe("blocked");
+  await t.run(ctx => ctx.db.patch(admin.sessionId, { expirationTime: Date.now() }));
+  await expectCode(check(), "UNAUTHENTICATED");
+});

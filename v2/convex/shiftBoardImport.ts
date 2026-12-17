@@ -96,7 +96,7 @@ async function requireQuiet(ctx: QueryCtx, digest: string, today: string) {
   await requireNoActivity(ctx);
 }
 
-async function requireEmptyTarget(ctx: QueryCtx, b: ReviewedDirectory, digest: string, target: ImportTarget) {
+async function requireEmptyTarget(ctx: QueryCtx, b: Pick<ReviewedDirectory, "asOf">, digest: string, target: ImportTarget) {
   const today = factoryDateOf(Date.now(), target.timezone);
   if (b.asOf !== today) conflict();
   const counter = await rosterCounter(ctx);
@@ -154,6 +154,37 @@ async function seal(ctx: QueryCtx, doc: Approval) {
   if (!result) return conflict();
   return result;
 }
+
+// A digest-only check before the browser may transmit any directory rows.
+// The authoritative checks still run again inside each write transaction.
+export const readiness = query({
+  args: { digest: v.string(), asOf: v.string() },
+  returns: v.object({
+    phase: v.union(v.literal("ready"), v.literal("approved"), v.literal("applied"), v.literal("blocked"), v.literal("reconcile")),
+    approvalId: v.union(v.id("shiftBoardImports"), v.null()),
+  }),
+  handler: async (ctx, a) => {
+    const actor = await admin(ctx);
+    const blocked = { phase: "blocked" as const, approvalId: null };
+    if (!hash(a.digest)) return blocked;
+    const target = await targetOf(ctx);
+    const doc = await current(ctx);
+    if (doc) {
+      if (doc.digest !== a.digest || doc.approvedBy !== actor._id || doc.asOf !== a.asOf) return blocked;
+      await requireScope(ctx, doc);
+      if (!await intact(ctx, doc) || doc.state === "retired") {
+        return { phase: "reconcile" as const, approvalId: doc._id };
+      }
+      if (doc.state === "applied") return { phase: "applied" as const, approvalId: doc._id };
+      if (doc.state !== "approved") return blocked;
+    }
+    if (process.env.FWG_SHIFTBOARD_APPROVED_SHA256 !== a.digest ||
+        process.env.FWG_SHIFTBOARD_DEVICE_FREE_SHA256 !== deviceFreeDigest(a.digest, a.asOf) ||
+        a.asOf !== factoryDateOf(Date.now(), target.timezone)) return blocked;
+    await requireEmptyTarget(ctx, a, a.digest, target);
+    return doc ? { phase: "approved" as const, approvalId: doc._id } : { phase: "ready" as const, approvalId: null };
+  },
+});
 
 // Allows recovery of a lost approval response after the allowlist has been removed.
 export const recover = query({

@@ -16,6 +16,8 @@ import type schema from "../convex/schema";
 import { addMember } from "../convex/test.helpers";
 import { C } from "../domain/constants";
 import { deviceFreeDigest, directoryDigest } from "../domain/shiftBoardImport";
+import { canonicalJson } from "../domain/digest";
+import { readPacket } from "../domain/reviewedPacket";
 import { reviewedBatch } from "./rehearse-import";
 import Today from "../web/src/areas/Today";
 import { makeSession, SessionContext } from "../web/src/lib/session";
@@ -82,18 +84,23 @@ test("approved synthetic roster → packaged door client → offline retry → T
     const settings = await as.query(api.settings.get, {});
     const target = { deployment: "https://synthetic-a.convex.cloud", timezone: settings.timezone };
     const read = (name: string) => readFileSync("spec/fixtures/restartable/" + name + ".json", "utf8");
-    const batch = reviewedBatch(read("input"), read("review"), date);
-    const digest = directoryDigest(batch, target);
+    const raw = canonicalJson(reviewedBatch(read("input"), read("review"), date));
+    const { batch, digest } = readPacket(raw, target);
+    expect(digest).toBe(directoryDigest(batch, target));
+    const phase = async () => (await as.query(api.shiftBoardImport.readiness, { digest, asOf: date })).phase;
     vi.stubEnv("CONVEX_CLOUD_URL", target.deployment);
     vi.stubEnv("FWG_SHIFTBOARD_APPROVED_SHA256", digest);
     vi.stubEnv("FWG_SHIFTBOARD_DEVICE_FREE_SHA256", deviceFreeDigest(digest, date));
+    expect(await phase()).toBe("ready");
     const approvalId = await as.mutation(api.shiftBoardImport.approve, { batch, digest, ownerApproved: true });
     const key = { approvalId, digest };
+    expect(await phase()).toBe("approved");
     expect((await as.mutation(api.shiftBoardImport.apply, { ...key, batch })).created).toBe(84);
     const receipt = await as.query(api.shiftBoardImport.receipt, key);
     expect(receipt.intact).toBe(true);
     vi.stubEnv("FWG_SHIFTBOARD_APPROVED_SHA256", undefined);
     vi.stubEnv("FWG_SHIFTBOARD_DEVICE_FREE_SHA256", undefined);
+    expect(await phase()).toBe("applied");
     const { workerId } = receipt.bindings.find(r => r.approvedActive)!;
     const worker = async () => (await as.query(api.workers.list, { includeInactive: true })).find(w => w.workerId === workerId)!;
     const initial = await worker();
@@ -106,10 +113,10 @@ test("approved synthetic roster → packaged door client → offline retry → T
     const { token } = await as.action(api.kiosks.issueCredential, { kioskId });
     const run = (step: string) => python({ data, step, port: address.port, now: Date.now(), token });
     const status = async () => (await as.query(api.kiosks.list, {}))[0];
-    const render = async (presence: "in" | "out") => {
+    const render = async (presence: "in" | "out", waiting = false) => {
       const session = makeSession((await as.query(api.members.me, {}))!, settings);
       const view = await as.query(api.today.get, { date });
-      expect(view.kiosks[0].rosterStatus).toBe("current");
+      expect(view.kiosks[0].rosterStatus).toBe(waiting ? "pending" : "current");
       expect(view.workers).toContainEqual(expect.objectContaining({ workerId, presence }));
       expect(view.counts.present).toBe(presence === "in" ? 1 : 0);
       query.mockImplementation((ref, args) => {
@@ -118,6 +125,7 @@ test("approved synthetic roster → packaged door client → offline retry → T
         return view;
       });
       const html = renderToStaticMarkup(createElement(SessionContext.Provider, { value: session }, createElement(Today)));
+      expect(html.includes("Waiting for the kiosk to confirm")).toBe(waiting);
       expect(html).toContain("/people/" + workerId);
       expect(html).toContain(presence === "in" ? "In since" : "Left ");
     };
@@ -135,6 +143,10 @@ test("approved synthetic roster → packaged door client → offline retry → T
     expect(await run("scan")).toMatchObject({ ok: true, after: empty });
     expect(outcomes).toEqual(["created", "duplicate", "created"]);
     await render("out");
+    const another = receipt.bindings.find(r => r.workerId !== workerId && r.approvedActive)!;
+    const edit = (await as.query(api.workers.list, { includeInactive: true })).find(w => w.workerId === another.workerId)!;
+    await as.mutation(api.workers.update, { workerId: edit.workerId, expectedSequence: edit.rosterSequence!, department: "Synthetic unit" });
+    await render("out", true);
     expect(await as.mutation(api.workers.deactivateReviewed, { workerId, expectedRosterSequence: enrolled.rosterSequence! })).toBe("deactivated");
     expect((await status()).rosterStatus).toBe("pending");
     const inactive = await worker();
@@ -149,6 +161,7 @@ test("approved synthetic roster → packaged door client → offline retry → T
     expect(punches.map(p => [p.workerId, p.type])).toEqual([[workerId, "in"], [workerId, "out"]]);
     expect(await t.run(ctx => ctx.db.query("recognitionAttempts").take(3))).toHaveLength(2);
     expect((await as.query(api.shiftBoardImport.receipt, key)).intact).toBe(false);
+    expect(await phase()).toBe("reconcile");
   } finally {
     vi.useRealTimers();
     vi.unstubAllEnvs();

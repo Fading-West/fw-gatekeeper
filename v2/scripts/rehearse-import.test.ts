@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -239,4 +239,27 @@ test("84 sources with no metadata retain exact status and receipts on retry", ()
   expect(read("SELECT * FROM workers WHERE department != '' OR employeeId IS NOT NULL")).toEqual([]);
   expect(apply("apply")).toMatchObject({ created: 0, remaining: 0 });
   expect(receipts()).toEqual(saved);
+});
+
+test("private packet compiler uses explicit choices, binds exact hashes and refuses replacement", () => {
+  // Invented rows only. Exercise the operational schema without an external target.
+  const source = input.replace('"synthetic": true', '"synthetic": false');
+  const owner = review.replace('"synthetic": true', '"synthetic": false').replace(hash(input), hash(source));
+  const save = (name: string, raw: string) => writeFileSync(join(dir, name), raw);
+  save("data", source);
+  save("review", owner);
+  const run = (out: string) => spawnSync(process.execPath, ["--import", "./scripts/ts-resolve.mjs", "scripts/prepare-packet.ts",
+    "--input", join(dir, "data"), "--review", join(dir, "review"), "--as-of", date, "--output", join(dir, out),
+    "--deployment", "https://synthetic-a.convex.cloud", "--timezone", "America/Chicago"], { cwd, encoding: "utf8" });
+  const result = run("packet");
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({ active: 72, inactive: 12 });
+  expect(result.stdout).not.toContain("sim-");
+  const path = join(dir, "packet");
+  expect(statSync(path).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ inputHash: hash(source), reviewHash: hash(owner) });
+  expect(run("packet").status).not.toBe(0);
+  save("review", owner.replace('"ownerApproved": true', '"ownerApproved": false'));
+  expect(run("blocked").status).not.toBe(0);
+  expect(existsSync(join(dir, "blocked"))).toBe(false);
 });

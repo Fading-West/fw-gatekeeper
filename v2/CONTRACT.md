@@ -208,6 +208,7 @@ source-to-worker bindings on commit, and a digest of the roster state. Existing 
 
 | Function | Kind | Roles | Args | Returns |
 |---|---|---|---|---|
+| `shiftBoardImport.readiness` | query | A | `{ digest, asOf }` | Digest-only import phase and nullable approval ID for the approving admin |
 | `shiftBoardImport.approve` | mutation | A | `{ batch, digest, ownerApproved: true }` | approval ID |
 | `shiftBoardImport.recover` | query | A (approver) | `{ digest }` | current approval ID |
 | `shiftBoardImport.apply` | mutation | A (approver) | `{ approvalId, digest, batch }` | `{ created, active, inactive }` |
