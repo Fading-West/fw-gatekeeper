@@ -212,11 +212,11 @@ describe("workers.importRoster", () => {
         rows: ids.map((id, i) => row({ name: `Worker ${i}`, department: "Paint", match: id, reactivate: true })),
       });
       expect(res.every((r) => r.status === "updated" && r.reactivated)).toBe(true);
-      // The paged chains are counted, so a closeout waits for them (R-CLOSE-04), and they finish the later dates.
-      expect(await t.run(async (ctx) => (await ctx.db.query("settings").first())?.forwardJobs)).toBe(N);
+      // Later dates are left to the scheduled pages (startWorkerLater, tracked for closeouts), which finish them.
+      const future = await t.run(async (ctx) => (await ctx.db.query("shifts").collect()).filter((s) => s.factoryDate > today).length);
+      expect(future).toBe(N * FUTURE);
       await t.finishAllScheduledFunctions(vi.runAllTimers);
       expect(await t.run((ctx) => ctx.db.query("shifts").collect())).toEqual([]);
-      expect(await t.run(async (ctx) => (await ctx.db.query("settings").first())?.forwardJobs)).toBe(0);
     } finally {
       vi.useRealTimers();
     }
