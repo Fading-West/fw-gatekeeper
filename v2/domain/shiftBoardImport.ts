@@ -1,30 +1,100 @@
 import type { WorkerFields } from "./workerFields";
 import { canonicalJson, sha256HexSync } from "./digest";
 
-export const SHIFTBOARD_SIZE = 84;
+// Historical v2 packets and receipts are exactly 84 rows. Keep this only to verify them.
+export const LEGACY_SHIFTBOARD_SIZE = 84;
+// Capacity bound for one transaction, not a cohort choice. The owner review states the actual count.
+export const SHIFTBOARD_MAX_ROWS = 250;
+// Excel's last row. Rows are 1-based sheet row numbers as shown in the workbook.
+export const SHIFTBOARD_MAX_SOURCE_ROW = 1_048_576;
+export const PACKET_VERSION = 3;
+
+export type ReviewedRow = WorkerFields & {
+  sourceId: string;
+  sourceRow: number; // original 1-based row in `source.sheet`, strictly ascending in the packet
+  name: string;
+  active: boolean;
+  sourceActive: boolean | null; // explicit null only for a source with no supplied status
+};
+
+export type WorkbookSource = { workbookSha256: string; sheet: string };
 
 export type ReviewedDirectory = {
+  version: typeof PACKET_VERSION;
   inputHash: string;
   reviewHash: string;
   asOf: string;
   reviewer: string;
-  rows: (WorkerFields & {
-    sourceId: string;
-    name: string;
-    active: boolean;
-    sourceActive: boolean | null; // explicit null only for a source with no supplied status
-  })[];
+  source: WorkbookSource;
+  count: number; // owner-authorized cohort size; rows.length must equal it
+  rows: ReviewedRow[];
 };
 
+export type PacketHeader = Omit<ReviewedDirectory, "rows">;
 export type ImportTarget = { deployment: string; timezone: string };
 
-// Pin the exact ordered projection as well as the two original file hashes.
+export function packetHeader(batch: ReviewedDirectory): PacketHeader {
+  const { version, inputHash, reviewHash, asOf, reviewer, source, count } = batch;
+  return { version, inputHash, reviewHash, asOf, reviewer, source, count };
+}
+
+export function rowsDigest(rows: ReviewedRow[]): string {
+  return sha256HexSync(canonicalJson({ purpose: "gatekeeper/shiftboard/rows/v3", rows }));
+}
+
+// The server can recompute this from the header and rows digest alone, so a
+// pre-transmission readiness check is bound to the server's own target.
+export function headerDigest(header: PacketHeader, rows: string, target: ImportTarget): string {
+  return sha256HexSync(canonicalJson({ purpose: "gatekeeper/shiftboard/initial-create/v3", target, header, rows }));
+}
+
+// Pin the exact ordered projection, the original file hashes, the workbook provenance and the count.
 // An offline reviewer can compute this without any network or Convex client.
 export function directoryDigest(batch: ReviewedDirectory, target: ImportTarget): string {
-  return sha256HexSync(canonicalJson({ purpose: "gatekeeper/shiftboard/initial-create/v2", target, batch }));
+  return headerDigest(packetHeader(batch), rowsDigest(batch.rows), target);
 }
 
 // Separate operator attestation. Never derive or install this from the dashboard.
 export function deviceFreeDigest(digest: string, factoryDate: string): string {
   return sha256HexSync(canonicalJson({ purpose: "gatekeeper/shiftboard/no-devices/v1", digest, factoryDate }));
+}
+
+// Canonical schedule-definition revision. Any add, removal, edit or re-creation changes it.
+export function scheduleDigest(schedules: { _id: string }[]): string {
+  const ordered = [...schedules].sort((a, b) => a._id < b._id ? -1 : a._id > b._id ? 1 : 0);
+  return sha256HexSync(canonicalJson({ purpose: "gatekeeper/shiftboard/schedules/v1", schedules: ordered }));
+}
+
+// Same conservative fold as the employee-ID collision veto. Catches case, width, accent and spacing aliases.
+export const aliasKey = (s: string) =>
+  s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+const hex = (s: unknown) => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
+export const cleanText = (s: unknown): s is string =>
+  typeof s === "string" && s.length <= 200 && s.trim() !== "" && !/[\p{Cc}\p{Cf}]/u.test(s);
+// Excel sheet-name rules, exactly as stored. No trimming or case folding.
+export const validSheet = (s: unknown): s is string =>
+  cleanText(s) && s.length <= 31 && s === s.trim() && !/[[\]:*?/\\]/.test(s) && !s.startsWith("'") && !s.endsWith("'");
+
+/** Shared structural checks for header + rows. Returns a reason or null. Used offline, in the UI and on the server. */
+export function structuralProblem(b: ReviewedDirectory): string | null {
+  if (b.version !== PACKET_VERSION) return "version";
+  if (!hex(b.inputHash) || !hex(b.reviewHash) || !cleanText(b.reviewer)) return "header";
+  if (!b.source || !hex(b.source.workbookSha256) || !validSheet(b.source.sheet)) return "provenance";
+  if (!Number.isSafeInteger(b.count) || b.count < 1 || b.count > SHIFTBOARD_MAX_ROWS) return "count";
+  if (!Array.isArray(b.rows) || b.rows.length !== b.count) return "wrong-count";
+  const ids = new Set<string>();
+  let last = 0;
+  for (const r of b.rows) {
+    if (!Number.isSafeInteger(r.sourceRow) || r.sourceRow <= last || r.sourceRow > SHIFTBOARD_MAX_SOURCE_ROW) return "source-row";
+    last = r.sourceRow;
+    if (!cleanText(r.sourceId) || r.sourceId !== r.sourceId.trim()) return "source-id";
+    // An ID written as a sheet reference must be the exact canonical reference of its own row ("Sheet 1!02" is not row 2).
+    const ref = /^(.*)!([0-9]+)$/s.exec(r.sourceId);
+    if (ref && (ref[1] !== b.source.sheet || ref[2] !== String(r.sourceRow))) return "source-reference";
+    const k = aliasKey(r.sourceId);
+    if (!k || ids.has(k)) return "source-id";
+    ids.add(k);
+  }
+  return null;
 }

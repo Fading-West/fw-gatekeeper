@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { rehearse, reviewedBatch } from "./rehearse-import";
+import { canonicalJson } from "../domain/digest";
+import { readPacket } from "../domain/reviewedPacket";
+import { projectDirectory, rehearse, reviewedBatch, syntheticPacket } from "./rehearse-import";
 
 const cwd = fileURLToPath(new URL("../", import.meta.url));
 const sample = "spec/fixtures/restartable/";
@@ -241,25 +243,146 @@ test("84 sources with no metadata retain exact status and receipts on retry", ()
   expect(receipts()).toEqual(saved);
 });
 
-test("private packet compiler uses explicit choices, binds exact hashes and refuses replacement", () => {
-  // Invented rows only. Exercise the operational schema without an external target.
+// v3 workbook-bound format. Cohort size comes only from the review count.
+const v3 = "spec/fixtures/shiftboard-v3/";
+const v3Input = readFileSync(join(cwd, v3, "input.json"), "utf8");
+const v3Review = readFileSync(join(cwd, v3, "review.json"), "utf8");
+const target = { deployment: "https://synthetic-a.convex.cloud", timezone: "UTC" };
+type Row = { sourceId: string; sourceRow: number; name: string; department?: string; employeeId?: string; status?: string };
+type Decision = { sourceId: string; sourceRow: number; action: string; status: string };
+function packet(n: number, { synthetic = true, edit }: {
+  synthetic?: boolean;
+  edit?: (x: Edit) => void;
+} = {}) {
+  const sheet = "Sheet 1";
+  const src = { workbookSha256: hash("synthetic workbook"), sheet };
+  const rows: Row[] = Array.from({ length: n }, (_, i) => ({
+    sourceId: synthetic ? "sim-" + (i + 1) : sheet + "!" + (i + 2), sourceRow: i + 2,
+    name: "Synthetic Person " + (i % 7), ...(i % 3 ? { department: "Sample" } : {}),
+  }));
+  const decisions: Decision[] = rows.map((r, i) => ({ sourceId: r.sourceId, sourceRow: r.sourceRow, action: "create", status: i % 5 ? "active" : "inactive" }));
+  const inputObj: Record<string, unknown> = { synthetic, asOf: date, source: { ...src }, directory: rows };
+  const reviewObj: Record<string, unknown> = { synthetic, asOf: date, reviewedBy: "Synthetic owner", ownerApproved: true,
+    source: { ...src }, count: n, decisions };
+  edit?.({ source: rows, decisions, input: inputObj, review: reviewObj });
+  const body = JSON.stringify(inputObj);
+  const signed = JSON.stringify({ ...reviewObj, inputSha256: hash(body) });
+  return { body, signed };
+}
+const compile = (p: { body: string; signed: string }, synthetic = true) => projectDirectory(p.body, p.signed, date, synthetic as false);
+
+test.each([159, 160])("%i synthetic rows without employee IDs compile to a v3 packet that passes readPacket", n => {
+  for (const synthetic of [true, false]) {
+    const batch = compile(packet(n, { synthetic }), synthetic);
+    expect(batch).toMatchObject({ version: 3, count: n, source: { sheet: "Sheet 1", workbookSha256: hash("synthetic workbook") } });
+    expect(batch.rows.map(r => r.sourceRow)).toEqual(Array.from({ length: n }, (_, i) => i + 2));
+    expect(batch.rows.every(r => r.employeeId === null)).toBe(true);
+    const read = readPacket(canonicalJson(batch), target);
+    expect(read.batch).toEqual(batch);
+    expect(read.active).toBe(n - Math.ceil(n / 5));
+  }
+});
+
+test("the synthetic v3 fixture rehearses locally and keeps the same identities as the legacy fixture", () => {
+  const batch = syntheticPacket(v3Input, v3Review, date);
+  expect(batch.count).toBe(84);
+  expect(readPacket(canonicalJson(batch), target).active).toBe(72);
+  const legacy = reviewedBatch(input, review, date);
+  expect(batch.rows.map(({ sourceRow: _, ...r }) => r)).toEqual(legacy.rows);
+  expect(() => syntheticPacket(input, review, date)).toThrow("legacy-format");
+  const approve = hash(v3Review);
+  rehearse(v3Input, v3Review, date, "init", file, approve);
+  expect(rehearse(v3Input, v3Review, date, "apply", file, approve)).toMatchObject({ state: "complete", confirmed: 84, created: 84 });
+});
+
+test("a 160-row v3 rehearsal resumes after a crash and completes at the reviewed count", () => {
+  const { body, signed } = packet(160);
+  const approve = hash(signed);
+  rehearse(body, signed, date, "init", file, approve);
+  expect(() => rehearse(body, signed, date, "apply", file, approve, (phase, ordinal) => {
+    if (phase === "afterCommit" && ordinal === 100) throw Error("synthetic interruption");
+  })).toThrow("synthetic interruption");
+  expect(rehearse(body, signed, date, "preview", file)).toMatchObject({ confirmed: 100, remaining: 60, state: "pending" });
+  expect(rehearse(body, signed, date, "apply", file, approve)).toMatchObject({ state: "complete", confirmed: 160, created: 60, remaining: 0 });
+  expect(receipts()).toHaveLength(160);
+});
+
+test.each([
+  ["case alias", "sheet 1!2", 3], ["leading zero", "Sheet 1!02", 3], ["spacing alias", "Sheet  1!2", 3],
+  ["leading zero on same row", "Sheet 1!02", 2], ["other sheet", "Sheet 2!3", 3], ["opaque case alias", "SHEET 1!2", 3],
+])("source ID %s (%s at row %i) is blocked", (_, alias, row) => {
+  const p = packet(20, { synthetic: false, edit: ({ source, decisions }) => {
+    source[1] = { ...source[1], sourceId: alias, sourceRow: row };
+    decisions[1] = { ...decisions[1], sourceId: alias, sourceRow: row };
+  } });
+  expect(() => compile(p, false)).toThrow(/source-|alias/);
+});
+
+test("opaque source ID aliases are blocked by the shared fold", () => {
+  const p = packet(20, { edit: ({ source, decisions }) => {
+    for (const [i, id] of [[0, "sim-A-17"], [1, "sim-a 17"]] as const) {
+      source[i].sourceId = id;
+      decisions[i].sourceId = id;
+    }
+  } });
+  expect(() => compile(p)).toThrow("source-id-alias");
+});
+
+test.each([
+  ["duplicate source row", ({ source, decisions }: Edit) => { source[3].sourceRow = decisions[3].sourceRow = source[2].sourceRow; }, "source-row-order"],
+  ["descending source rows", ({ source }: Edit) => { source.reverse(); }, "source-row-order"],
+  ["swapped rows", ({ source }: Edit) => { [source[4], source[5]] = [source[5], source[4]]; }, "source-row-order"],
+  ["zero source row", ({ source, decisions }: Edit) => { source[0].sourceRow = decisions[0].sourceRow = 0; }, "invalid-source-row"],
+  ["fractional source row", ({ source, decisions }: Edit) => { source[0].sourceRow = decisions[0].sourceRow = 1.5; }, "invalid-source-row"],
+  ["string source row", ({ source }: Edit) => { (source[0] as Record<string, unknown>).sourceRow = "2"; }, "invalid-source-row"],
+  ["review sheet differs", ({ review }: Edit) => { review.source = { ...(review.source as object), sheet: "Sheet 2" }; }, "source-mismatch"],
+  ["review workbook differs", ({ review }: Edit) => { review.source = { ...(review.source as object), workbookSha256: hash("other") }; }, "source-mismatch"],
+  ["missing review source", ({ review }: Edit) => { delete review.source; }, "invalid-fields"],
+  ["uppercase workbook hash", ({ input, review }: Edit) => {
+    for (const x of [input, review]) x.source = { ...(x.source as object), workbookSha256: hash("synthetic workbook").toUpperCase() };
+  }, "invalid-provenance"],
+  ["invalid sheet name", ({ input, review }: Edit) => { for (const x of [input, review]) x.source = { ...(x.source as object), sheet: " Sheet 1" }; }, "invalid-provenance"],
+  ["count larger than rows", ({ review }: Edit) => { review.count = 21; }, "wrong-count"],
+  ["count smaller than rows", ({ review }: Edit) => { review.count = 19; }, "wrong-count"],
+  ["count as string", ({ review }: Edit) => { review.count = "20"; }, "invalid-count"],
+  ["count above capacity", ({ review }: Edit) => { review.count = 251; }, "invalid-count"],
+  ["missing count", ({ review }: Edit) => { delete review.count; }, "invalid-count"],
+  ["fewer decisions", ({ decisions }: Edit) => { decisions.pop(); }, "wrong-count"],
+  ["decision for another row", ({ decisions }: Edit) => { decisions[2].sourceRow = 99; }, "status-or-source-conflict"],
+  ["decision for unknown source", ({ decisions }: Edit) => { decisions[2].sourceId = "sim-x"; }, "status-or-source-conflict"],
+  ["repeated decision", ({ decisions }: Edit) => { decisions[2] = { ...decisions[3] }; }, "unresolved-decision"],
+  ["decision without row", ({ decisions }: Edit) => { delete (decisions[2] as Partial<Decision>).sourceRow; }, "invalid-source-row"],
+  ["conflicting source status", ({ source, decisions }: Edit) => { source[0].status = decisions[0].status === "active" ? "inactive" : "active"; }, "status-or-source-conflict"],
+  ["duplicate employee", ({ source }: Edit) => { source[0].employeeId = "E-1"; source[1].employeeId = " e1 "; }, "identity-conflict"],
+  ["extra row field", ({ source }: Edit) => { (source[0] as Record<string, unknown>).template = null; }, "invalid-fields"],
+])("blocks %s", (_, edit, reason) => {
+  expect(() => compile(packet(20, { edit }))).toThrow(reason);
+});
+type Edit = { source: Row[]; decisions: Decision[]; input: Record<string, unknown>; review: Record<string, unknown> };
+
+test("legacy inputs without workbook provenance are only for the 84-row synthetic rehearsal", () => {
   const source = input.replace('"synthetic": true', '"synthetic": false');
   const owner = review.replace('"synthetic": true', '"synthetic": false').replace(hash(input), hash(source));
-  const save = (name: string, raw: string) => writeFileSync(join(dir, name), raw);
-  save("data", source);
-  save("review", owner);
-  const run = (out: string) => spawnSync(process.execPath, ["--import", "./scripts/ts-resolve.mjs", "scripts/prepare-packet.ts",
-    "--input", join(dir, "data"), "--review", join(dir, "review"), "--as-of", date, "--output", join(dir, out),
-    "--deployment", "https://synthetic-a.convex.cloud", "--timezone", "America/Chicago"], { cwd, encoding: "utf8" });
-  const result = run("packet");
-  expect(result.status).toBe(0);
-  expect(JSON.parse(result.stdout)).toMatchObject({ active: 72, inactive: 12 });
-  expect(result.stdout).not.toContain("sim-");
-  const path = join(dir, "packet");
-  expect(statSync(path).mode & 0o777).toBe(0o600);
-  expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ inputHash: hash(source), reviewHash: hash(owner) });
-  expect(run("packet").status).not.toBe(0);
-  save("review", owner.replace('"ownerApproved": true', '"ownerApproved": false'));
-  expect(run("blocked").status).not.toBe(0);
-  expect(existsSync(join(dir, "blocked"))).toBe(false);
+  expect(() => projectDirectory(source, owner, date, false)).toThrow("legacy-format-synthetic-only");
+  const short = JSON.parse(input);
+  short.directory.pop();
+  const shortBody = JSON.stringify(short);
+  const shortReview = JSON.parse(review);
+  shortReview.decisions = shortReview.decisions.filter((d: { sourceId: string }) => d.sourceId !== "sim-084");
+  shortReview.inputSha256 = hash(shortBody);
+  expect(() => reviewedBatch(shortBody, JSON.stringify(shortReview), date)).toThrow("wrong-count");
+  // A v3 review cannot drop its count to fall back to the legacy path.
+  const p = packet(84, { edit: ({ review: r }) => { delete r.source; delete r.count; } });
+  expect(() => compile(p)).toThrow("invalid-fields");
+});
+
+test("v3 receipts are bound to the reviewed rows and a different review cannot resume", () => {
+  const a = packet(30);
+  rehearse(a.body, a.signed, date, "init", file, hash(a.signed));
+  expect(() => rehearse(a.body, a.signed, date, "apply", file, hash(a.signed), (phase, n) => {
+    if (phase === "afterCommit" && n === 5) throw Error("stop");
+  })).toThrow("stop");
+  const b = packet(31);
+  expect(() => rehearse(b.body, b.signed, date, "apply", file, hash(b.signed))).toThrow("batch-changed");
+  expect(receipts()).toHaveLength(5);
 });

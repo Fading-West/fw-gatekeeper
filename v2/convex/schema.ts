@@ -87,7 +87,9 @@ export const signedEvidence = v.object({
 export const importState = v.union(v.literal("approved"), v.literal("applied"), v.literal("retired"), v.literal("cancelled"));
 export const sourceBinding = v.object({
   sourceId: v.string(), workerId: v.id("workers"), approvedActive: v.boolean(),
+  sourceRow: v.optional(v.number()), // Original 1-based workbook row. Present on every v3 binding, absent on legacy ones.
 });
+export const importCoverage = v.object({ scheduled: v.number(), unscheduled: v.number(), inactive: v.number() });
 
 export default defineSchema({
   ...authTables,
@@ -152,12 +154,21 @@ export default defineSchema({
     .index("by_target", ["targetTable", "targetId", "at"])
     .index("by_at", ["at"])
     // Activity feed (CONTRACT 6.8): one bounded scan per allowlisted action.
-    .index("by_table_action", ["targetTable", "action", "at"]),
+    .index("by_table_action", ["targetTable", "action", "at"])
+    // Device-activity evidence for the one-time import quiet check.
+    .index("by_actor_kiosk", ["actorKioskId"]),
 
   // ------------------------------------------------------------ people
   shiftBoardImports: defineTable({
     digest: v.string(), inputHash: v.string(), reviewHash: v.string(), asOf: v.string(),
     approvedBy: v.id("members"), approvedAt: v.number(),
+    // v3 packet binding. Absent on legacy (84-row v2) receipts, which are verified but can never apply.
+    version: v.optional(v.literal(3)),
+    count: v.optional(v.number()), // Owner-authorized cohort size, sealed with the receipt.
+    source: v.optional(v.object({ workbookSha256: v.string(), sheet: v.string() })),
+    rowsHash: v.optional(v.string()),
+    scheduleDigest: v.optional(v.string()), // Active-schedule revision at approval.
+    coverage: v.optional(importCoverage), // Owner-visible schedule coverage at approval. Zero is a policy choice, not an error.
     // Optional only to retain pre-v2 receipts. Such rows cannot authorize a new write.
     target: v.optional(v.object({ deployment: v.string(), timezone: v.string() })),
     closedBy: v.optional(v.id("members")), reasonHash: v.optional(v.string()),

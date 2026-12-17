@@ -1,5 +1,5 @@
 // Role matrix for every public function, the mustChangePassword gate, and account rules (R-AUTH-*).
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { addKiosk, addMember, addSchedule, addWorker, codeOf, expectCode, setup, unit, type Role, type T } from "./test.helpers";
@@ -43,7 +43,16 @@ const A: Role[] = ["admin"];
 
 /** [function, allowed roles, call]. Every public function in CONTRACT 5 appears here. */
 const MATRIX: Array<[string, Role[], (as: Caller, c: Ctx) => Promise<unknown>]> = [
-  ["shiftBoardImport.readiness", A, (as) => as.query(api.shiftBoardImport.readiness, { digest: "", asOf: DATE })],
+  // Readiness reports the platform-identified target, so the matrix supplies one. Invalid headers return "blocked".
+  ["shiftBoardImport.readiness", A, async (as) => {
+    vi.stubEnv("CONVEX_CLOUD_URL", "https://matrix-only.convex.cloud");
+    try {
+      return await as.query(api.shiftBoardImport.readiness, {
+        header: { version: 3, inputHash: "", reviewHash: "", reviewer: "", asOf: DATE, source: { workbookSha256: "", sheet: "" }, count: 0 },
+        rowsHash: "",
+      });
+    } finally { vi.unstubAllEnvs(); }
+  }],
   ["members.list", A, (as) => as.query(api.members.list, {})],
   ["members.create", A, (as) => as.action(api.members.create, { email: "new@example.com", name: "New", role: "viewer", temporaryPassword: "Temp-pass1" })],
   ["members.update", A, (as, c) => as.mutation(api.members.update, { memberId: c.other.memberId, name: "Renamed" })],

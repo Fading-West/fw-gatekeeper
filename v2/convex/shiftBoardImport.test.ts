@@ -1,20 +1,13 @@
-import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { deviceFreeDigest, directoryDigest, type ReviewedDirectory } from "../domain/shiftBoardImport";
-import { reviewedBatch } from "../scripts/rehearse-import";
 import { api, internal } from "./_generated/api";
 import * as lib from "./lib";
+import { approval as approvalFor, date, fixture, NO_SCHEDULES, readinessArgs, schedulesNow, target } from "./shiftBoardImport.fixture";
 import { addKiosk, kioskFetch, punchRow, addMember, addSchedule, expectCode, setup, type T } from "./test.helpers";
 
 const ops = api.shiftBoardImport;
-const target = { deployment: "https://synthetic-a.convex.cloud", timezone: "America/Chicago" };
-const date = "2026-12-16";
 const clock = (time: string) => vi.setSystemTime(new Date(date + "T" + time + ":00-06:00"));
-const read = (file: string) => readFileSync(new URL("../spec/fixtures/restartable/" + file, import.meta.url), "utf8");
-const fixture = (): ReviewedDirectory => reviewedBatch(read("input.json"), read("review.json"), "2026-12-16");
-function approval(batch = fixture()) {
-  return { batch, digest: directoryDigest(batch, target), ownerApproved: true as const };
-}
+const approval = (batch = fixture(), schedules = NO_SCHEDULES) => approvalFor(batch, schedules);
 const pin = (digest?: string) => {
   vi.stubEnv("FWG_SHIFTBOARD_APPROVED_SHA256", digest);
   if (digest) vi.stubEnv("FWG_SHIFTBOARD_DEVICE_FREE_SHA256", deviceFreeDigest(digest, date));
@@ -27,17 +20,19 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
 
-async function prepare(batch = fixture()) {
+async function prepare(batch = fixture(), configure?: (t: T) => Promise<unknown>) {
   const t = setup({ transactionLimits: true });
   const { as, memberId, sessionId } = await addMember(t, "admin");
-  const a = approval(batch);
+  if (configure) await configure(t);
+  const schedules = await schedulesNow(t);
+  const a = approval(batch, schedules);
   pin(a.digest);
   const approvalId = await as.mutation(ops.approve, a);
   const key = { approvalId, digest: a.digest };
-  const apply = () => as.mutation(ops.apply, { ...key, batch });
+  const apply = () => as.mutation(ops.apply, { ...key, batch, expectedScheduleDigest: schedules });
   const receipt = () => as.query(ops.receipt, key);
   const retire = () => as.mutation(ops.retire, { ...key, expectedState: "applied", reason: "Synthetic rollback drill" });
-  return { t, as, memberId, sessionId, key, batch, apply, receipt, retire };
+  return { t, as, memberId, sessionId, key, batch, schedules, apply, receipt, retire };
 }
 const state = (t: T) => t.run(async ctx => ({
   workers: await ctx.db.query("workers").take(85),
@@ -62,8 +57,7 @@ test("lost acknowledgement recovers every stable mapping and exact status withou
   b.rows[0].employeeId = "  ";
   delete b.rows[1].employeeId;
   b.rows[2].employeeId = " ab-003 ";
-  const { t, as, memberId, apply, receipt } = await prepare(b);
-  await addSchedule(t, { start: "07:00", end: "15:00", days: [4] }); // off-day schedule
+  const { t, as, memberId, apply, receipt } = await prepare(b, t => addSchedule(t, { start: "07:00", end: "15:00", days: [4] })); // off-day schedule
   const before = await unrelated(t);
   await apply(); // discard response
   const r = await receipt();
@@ -99,7 +93,8 @@ test("concurrent approval and apply retries each commit once", async () => {
   const a = approval();
   const ids = await Promise.all([1, 2, 3].map(() => as.mutation(ops.approve, a)));
   expect(new Set(ids).size).toBe(1);
-  const results = await Promise.all(ids.map(approvalId => as.mutation(ops.apply, { approvalId, digest: a.digest, batch: a.batch })));
+  const results = await Promise.all(ids.map(approvalId =>
+    as.mutation(ops.apply, { approvalId, digest: a.digest, batch: a.batch, expectedScheduleDigest: NO_SCHEDULES })));
   expect(results.map(r => r.created).sort()).toEqual([0, 0, 84]);
   const s = await state(t);
   expect(s.workers).toHaveLength(84);
@@ -145,11 +140,17 @@ test("approval binds every input, review, source, field and decision before and 
       (b: ReviewedDirectory) => { b.rows[0].active = !b.rows[0].active; },
       (b: ReviewedDirectory) => { b.rows[0].sourceId += "x"; },
       (b: ReviewedDirectory) => { b.rows[0].name += " edited"; },
+      (b: ReviewedDirectory) => { b.rows[0].sourceRow = 1; },
+      (b: ReviewedDirectory) => { b.rows[83].sourceRow += 1; },
+      (b: ReviewedDirectory) => { b.source.sheet = "Synthetic2"; },
+      (b: ReviewedDirectory) => { b.source.workbookSha256 = "c".repeat(64); },
+      (b: ReviewedDirectory) => { b.count = 83; b.rows.pop(); },
     ]) {
       const changed = structuredClone(batch);
       change(changed);
-      await expectCode(as.mutation(ops.apply, { ...key, batch: changed }), "INVALID_ARGUMENT");
-      await expectCode(as.mutation(ops.apply, { ...key, digest: directoryDigest(changed, target), batch: changed }), "INVALID_ARGUMENT");
+      const x = { expectedScheduleDigest: NO_SCHEDULES };
+      await expectCode(as.mutation(ops.apply, { ...key, ...x, batch: changed }), "INVALID_ARGUMENT");
+      await expectCode(as.mutation(ops.apply, { ...key, ...x, digest: directoryDigest(changed, target), batch: changed }), "INVALID_ARGUMENT");
       pin(directoryDigest(changed, target));
       await expectCode(as.mutation(ops.approve, approval(changed)), "INVALID_ARGUMENT");
       pin(key.digest);
@@ -174,6 +175,15 @@ test("missing decisions, extra fields and conflicting identifiers fail before an
     (b: ReviewedDirectory) => { Reflect.deleteProperty(b.rows[0], "sourceActive"); },
     (b: ReviewedDirectory) => { b.rows[0].employeeId = " ".repeat(201); },
     (b: ReviewedDirectory) => { Object.assign(b.rows[0], { legacyId: "unreviewed" }); },
+    (b: ReviewedDirectory) => { b.rows[1].sourceRow = b.rows[0].sourceRow; },
+    (b: ReviewedDirectory) => { b.rows[1].sourceRow = 1.5; },
+    (b: ReviewedDirectory) => { b.rows[0].sourceId = "Sheet 1!2"; b.rows[1].sourceId = "sheet 1!2"; },
+    (b: ReviewedDirectory) => { b.rows[0].sourceId = "Sheet 1!2"; b.rows[1].sourceId = "Sheet  1!2"; },
+    (b: ReviewedDirectory) => { b.count = 85; },
+    (b: ReviewedDirectory) => { b.source.sheet = "Bad:sheet"; },
+    (b: ReviewedDirectory) => { Reflect.deleteProperty(b, "source"); },
+    (b: ReviewedDirectory) => { Reflect.deleteProperty(b.rows[0], "sourceRow"); },
+    (b: ReviewedDirectory) => { Object.assign(b, { version: 2 }); },
   ]) {
     const b = fixture();
     change(b);
@@ -198,13 +208,14 @@ test("only signed-in eligible admins can approve, inspect or retire, and only th
   const second = await addMember(t, "admin");
   for (const [caller, code] of [[t, "UNAUTHENTICATED"], [viewer.as, "FORBIDDEN"], [supervisor.as, "FORBIDDEN"],
     [gated.as, "PASSWORD_CHANGE_REQUIRED"]] as const) {
+    await expectCode(caller.query(ops.readiness, readinessArgs(batch)), code);
     await expectCode(caller.mutation(ops.approve, approval(batch)), code);
-    await expectCode(caller.mutation(ops.apply, { ...key, batch }), code);
+    await expectCode(caller.mutation(ops.apply, { ...key, batch, expectedScheduleDigest: NO_SCHEDULES }), code);
     await expectCode(caller.query(ops.receipt, key), code);
     await expectCode(caller.query(ops.recover, { digest: key.digest }), code);
     await expectCode(caller.mutation(ops.retire, { ...key, expectedState: "applied", reason: "test" }), code);
   }
-  await expectCode(second.as.mutation(ops.apply, { ...key, batch }), "FORBIDDEN");
+  await expectCode(second.as.mutation(ops.apply, { ...key, batch, expectedScheduleDigest: NO_SCHEDULES }), "FORBIDDEN");
   await t.run(ctx => ctx.db.patch(memberId, { active: false }));
   await expectCode(apply(), "UNAUTHENTICATED");
   expect((await state(t)).workers).toHaveLength(0);
@@ -305,11 +316,11 @@ test("deployment pin must authorize the exact review at both approval and commit
   const approvalId = await as.mutation(ops.approve, a);
   const key = { approvalId, digest: a.digest };
   pin("f".repeat(64));
-  await expectCode(as.mutation(ops.apply, { ...key, batch: a.batch }), "FORBIDDEN");
+  await expectCode(as.mutation(ops.apply, { ...key, batch: a.batch, expectedScheduleDigest: NO_SCHEDULES }), "FORBIDDEN");
   expect((await state(t)).workers).toHaveLength(0);
   expect(await as.query(ops.receipt, key)).toMatchObject({ state: "approved", bindings: [] });
   pin(a.digest);
-  await as.mutation(ops.apply, { ...key, batch: a.batch });
+  await as.mutation(ops.apply, { ...key, batch: a.batch, expectedScheduleDigest: NO_SCHEDULES });
   pin();
   await expectCode(as.mutation(ops.retire, { ...key, expectedState: "approved", reason: "stale cancellation" }), "INVALID_ARGUMENT");
   expect(await as.query(ops.receipt, key)).toMatchObject({ state: "applied", intact: true });
@@ -339,8 +350,7 @@ const close = (d: Awaited<ReturnType<typeof prepare>>, expectedReviewDigest: str
   d.as.mutation(api.closeouts.save, { date, action: "complete", expectedRevision: null, expectedReviewDigest });
 
 test.each(["06:00", "07:00"])("the whole scheduled roster is visible at commit at %s", async time => {
-  const d = await prepare();
-  await schedule(d.t);
+  const d = await prepare(fixture(), schedule);
   clock(time);
   await d.apply();
   const v = await d.as.query(api.closeouts.get, { date });
@@ -352,33 +362,38 @@ test.each(["06:00", "07:00"])("the whole scheduled roster is visible at commit a
 });
 
 test("no backdating or silent omission at 07:01", async () => {
-  const d = await prepare();
-  await schedule(d.t);
+  const d = await prepare(fixture(), schedule);
   clock("07:01");
   const before = await state(d.t);
   await expectCode(d.apply(), "INVALID_ARGUMENT");
   expect(await state(d.t)).toEqual(before);
 });
 
-test.each(["ambiguous", "overnight", "recompute"])("unresolved scheduling (%s) leaves the directory untouched", async kind => {
-  const d = await prepare();
+test.each(["ambiguous", "overnight"])("unresolved scheduling (%s) is refused at approval with nothing written", async kind => {
+  const t = setup({ transactionLimits: true });
+  const { as } = await addMember(t, "admin");
   if (kind === "ambiguous") {
-    await schedule(d.t);
-    await schedule(d.t);
-  } else if (kind === "overnight") {
-    await addSchedule(d.t, { start: "23:00", end: "07:00" });
-  } else {
-    await d.t.run(ctx => ctx.db.insert("settings", { key: "factory", timezone: target.timezone, factoryName: "", scheduleRecompute: "pending" }));
-  }
+    await schedule(t);
+    await schedule(t);
+  } else await addSchedule(t, { start: "23:00", end: "07:00" });
+  const a = approval(fixture(), await schedulesNow(t));
+  expect((await as.query(ops.readiness, readinessArgs(a.batch))).phase).toBe("ready");
+  await expectCode(as.mutation(ops.approve, a), "INVALID_ARGUMENT");
+  expect(await state(t)).toEqual({ workers: [], ledger: [], audit: [], counter: 0 });
+});
+
+test("a pending schedule rebuild after approval leaves the directory untouched", async () => {
+  const d = await prepare();
+  await d.t.run(ctx => ctx.db.insert("settings", { key: "factory", timezone: target.timezone, factoryName: "", scheduleRecompute: "pending" }));
   const before = await state(d.t);
+  expect(await d.as.query(ops.readiness, readinessArgs(d.batch))).toMatchObject({ phase: "blocked", reason: "not-quiet" });
   await expectCode(d.apply(), "INVALID_ARGUMENT");
   expect(await state(d.t)).toEqual(before);
   expect(await d.t.run(ctx => ctx.db.query("shifts").first())).toBeNull();
 });
 
 test("a competing closeout cannot sign an empty roster then admit the import", async () => {
-  const d = await prepare();
-  await schedule(d.t);
+  const d = await prepare(fixture(), schedule);
   const preview = await d.as.query(api.closeouts.get, { date });
   expect(preview.reviewDigest).toBeDefined();
   const [sign, load] = await Promise.allSettled([close(d, preview.reviewDigest), d.apply()]);
@@ -398,8 +413,7 @@ test("actual scheduled tick preserves coverage and still blocks compensation", a
   vi.useRealTimers();
   vi.useFakeTimers();
   clock("06:00");
-  const d = await prepare();
-  await schedule(d.t);
+  const d = await prepare(fixture(), schedule);
   await d.apply();
   clock("07:07");
   await d.t.mutation(internal.engine.tick, {});
@@ -612,8 +626,7 @@ test.each(["relabel", "applied time", "closed time", "purge", "current", "target
 );
 
 test("failure at increment 42 aborts derived shifts, worker rows, counter and approval changes together", async () => {
-  const d = await prepare();
-  await schedule(d.t);
+  const d = await prepare(fixture(), schedule);
   const before = await state(d.t);
   let n = 0;
   const original = lib.bumpRoster;
@@ -644,7 +657,8 @@ test("failed approval audit and enforced low query budget leave no partial impor
   const a = approval();
   const approvalId = await as.mutation(ops.approve, a);
   const before = await state(t);
-  await expect(as.mutation(ops.apply, { approvalId, batch: a.batch, digest: a.digest })).rejects.toThrow(/index ranges/);
+  await expect(as.mutation(ops.apply, { approvalId, batch: a.batch, digest: a.digest, expectedScheduleDigest: NO_SCHEDULES }))
+    .rejects.toThrow(/index ranges/);
   expect(await state(t)).toEqual(before);
 });
 
@@ -654,8 +668,7 @@ test("84 scheduled active rows with maximum multibyte text stay within emulator 
     const text = "工".repeat(197) + String(i).padStart(3, "0");
     Object.assign(row, { name: text, sourceId: text, department: text, employeeId: text, active: true, sourceActive: true });
   }
-  const d = await prepare(b);
-  await schedule(d.t);
+  const d = await prepare(b, schedule);
   expect(await d.apply()).toEqual({ created: 84, active: 84, inactive: 0 });
   expect((await d.receipt()).intact).toBe(true);
   expect((await d.as.query(api.closeouts.get, { date })).current.expected).toBe(84);
@@ -681,21 +694,55 @@ test("bulk deactivation or individual reactivation never permits replay, retirem
   }
 });
 
-test("digest-only readiness requires the same admin and a current session, and never creates an approval", async () => {
+test("header-only readiness requires the same admin and a current session, and never creates an approval", async () => {
   const t = setup();
   const admin = await addMember(t, "admin");
   const other = await addMember(t, "admin");
   const a = approval();
-  const args = { digest: a.digest, asOf: date };
+  const args = readinessArgs(a.batch);
   const check = () => admin.as.query(ops.readiness, args);
-  expect((await check()).phase).toBe("ready");
-  expect((await admin.as.query(ops.readiness, { ...args, digest: "a".repeat(64) })).phase).toBe("blocked");
+  expect(await check()).toEqual({
+    phase: "ready", reason: null, approvalId: null, digest: a.digest, target, scheduleDigest: NO_SCHEDULES, coverage: null,
+  });
+  expect(await admin.as.query(ops.readiness, { ...args, rowsHash: "a".repeat(64) })).toMatchObject({ phase: "blocked", reason: "not-enabled" });
+  expect(await admin.as.query(ops.readiness, { ...args, rowsHash: "x" })).toMatchObject({ phase: "blocked", reason: "invalid", digest: null });
   expect((await state(t)).ledger).toHaveLength(0);
   const id = await admin.as.mutation(ops.approve, a);
-  expect(await check()).toEqual({ phase: "approved", approvalId: id });
-  expect(await other.as.query(ops.readiness, args)).toEqual({ phase: "blocked", approvalId: null });
+  expect(await check()).toEqual({
+    phase: "approved", reason: null, approvalId: id, digest: a.digest, target, scheduleDigest: NO_SCHEDULES,
+    coverage: { scheduled: 0, unscheduled: 72, inactive: 12 },
+  });
+  expect(await other.as.query(ops.readiness, args)).toMatchObject({ phase: "blocked", reason: "occupied", approvalId: null });
   pin(undefined);
-  expect((await check()).phase).toBe("blocked");
+  expect(await check()).toMatchObject({ phase: "blocked", reason: "not-enabled", approvalId: id });
   await t.run(ctx => ctx.db.patch(admin.sessionId, { expirationTime: Date.now() }));
   await expectCode(check(), "UNAUTHENTICATED");
+});
+
+test("schedule removal cannot turn an approved projected shift into zero coverage after rebuild", async () => {
+  vi.useRealTimers();
+  vi.useFakeTimers();
+  clock("06:00");
+  const t = setup({ transactionLimits: true });
+  const { as } = await addMember(t, "admin");
+  const review = approval();
+  const check = () => as.query(ops.readiness, readinessArgs(review.batch));
+  const before = await check();
+  const scheduleId = await schedule(t);
+  await expectCode(as.mutation(ops.approve, { ...review, expectedScheduleDigest: before.scheduleDigest! }), "INVALID_ARGUMENT");
+  const confirmed = (await check()).scheduleDigest!;
+  const approvalId = await as.mutation(ops.approve, { ...review, expectedScheduleDigest: confirmed });
+  expect((await check()).coverage).toEqual({ scheduled: 72, unscheduled: 0, inactive: 12 });
+  const key = { approvalId, digest: review.digest };
+  await as.mutation(api.schedules.remove, { scheduleId });
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  expect(await check()).toMatchObject({ phase: "reconcile", reason: "schedule-changed", approvalId, scheduleDigest: null });
+  const after = await schedulesNow(t);
+  for (const expectedScheduleDigest of [confirmed, after]) {
+    await expectCode(as.mutation(ops.apply, { ...key, batch: review.batch, expectedScheduleDigest }), "INVALID_ARGUMENT");
+    await expectCode(as.mutation(ops.approve, { ...review, expectedScheduleDigest }), "INVALID_ARGUMENT");
+  }
+  expect((await state(t)).workers).toHaveLength(0);
+  expect(await as.mutation(ops.retire, { ...key, expectedState: "approved", reason: "Schedule changed" })).toEqual({ deactivated: 0 });
+  expect(await check()).toMatchObject({ phase: "blocked", reason: "consumed" });
 });

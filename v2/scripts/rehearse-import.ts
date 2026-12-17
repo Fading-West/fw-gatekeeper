@@ -5,9 +5,12 @@ import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import {
+  aliasKey, cleanText, LEGACY_SHIFTBOARD_SIZE, PACKET_VERSION, SHIFTBOARD_MAX_ROWS, SHIFTBOARD_MAX_SOURCE_ROW,
+  structuralProblem, validSheet, type ReviewedDirectory, type WorkbookSource,
+} from "../domain/shiftBoardImport";
 import { planDirectory } from "./import-directory";
 
-const SIZE = 84;
 const APPLICATION_ID = 0x47524b31; // dedicated local rehearsal store
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 class Blocked extends Error {}
@@ -36,38 +39,108 @@ function sourceKey(value: unknown, synthetic: boolean): string {
   return value;
 }
 
+function provenance(value: unknown): WorkbookSource {
+  object(value, "workbookSha256 sheet");
+  requireThat(typeof value.workbookSha256 === "string" && /^[a-f0-9]{64}$/.test(value.workbookSha256)
+    && validSheet(value.sheet), "invalid-provenance");
+  return { workbookSha256: value.workbookSha256, sheet: value.sheet };
+}
+
+function sourceRow(value: unknown): number {
+  requireThat(typeof value === "number" && Number.isSafeInteger(value) && value >= 1
+    && value <= SHIFTBOARD_MAX_SOURCE_ROW, "invalid-source-row");
+  return value;
+}
+
+// A source ID written as a sheet reference must be the canonical reference for its own row.
+// This catches "Sheet 1!02" style renumbering that the fold below treats as distinct.
+function sheetReference(sourceId: string, row: number, source: WorkbookSource) {
+  const ref = /^(.*)!([0-9]+)$/s.exec(sourceId);
+  requireThat(!ref || (ref[1] === source.sheet && ref[2] === String(row)), "source-reference-mismatch");
+}
+
 export function reviewedBatch(input: string, review: string, asOf: string) {
   return projectDirectory(input, review, asOf, true);
 }
 
-// Shared validation only. The SQLite rehearsal above always requires synthetic fixtures.
-export function projectDirectory(input: string, review: string, asOf: string, synthetic: boolean) {
+// Synthetic v3 packet for tests and local checks. Refuses the legacy 84-row format.
+export function syntheticPacket(input: string, review: string, asOf: string): ReviewedDirectory {
+  const batch = reviewedBatch(input, review, asOf);
+  requireThat("version" in batch, "legacy-format");
+  return batch;
+}
+
+type LegacyBatch = {
+  rows: { sourceId: string; name: string; department: string; employeeId: string | null; active: boolean; sourceActive: boolean | null }[];
+  inputHash: string; reviewHash: string; asOf: string; reviewer: string;
+};
+export type ProjectedBatch = LegacyBatch | ReviewedDirectory;
+
+// Shared validation only. The SQLite rehearsal always requires synthetic fixtures. The private
+// packet compiler passes synthetic=false and accepts only the v3 workbook-bound format.
+// Legacy inputs (no `source`) exist only for the historical 84-row synthetic rehearsal.
+export function projectDirectory(input: string, review: string, asOf: string, synthetic: true): ProjectedBatch;
+export function projectDirectory(input: string, review: string, asOf: string, synthetic: false): ReviewedDirectory;
+export function projectDirectory(input: string, review: string, asOf: string, synthetic: boolean): ProjectedBatch {
   const source = readJson(input);
   const owner = readJson(review);
-  object(source, "synthetic asOf directory");
-  object(owner, "synthetic asOf inputSha256 reviewedBy ownerApproved decisions");
+  const v3 = !!source && typeof source === "object" && "source" in source;
+  requireThat(v3 || synthetic, "legacy-format-synthetic-only");
+  object(source, v3 ? "synthetic asOf source directory" : "synthetic asOf directory");
+  object(owner, v3 ? "synthetic asOf inputSha256 reviewedBy ownerApproved source count decisions"
+    : "synthetic asOf inputSha256 reviewedBy ownerApproved decisions");
   requireThat(source.synthetic === synthetic && owner.synthetic === synthetic && owner.ownerApproved === true
     && typeof owner.reviewedBy === "string" && owner.reviewedBy.trim(), "owner-review-required");
   requireThat(source.asOf === asOf && owner.asOf === asOf && owner.inputSha256 === hash(input), "stale-review");
-  requireThat(Array.isArray(source.directory) && source.directory.length === SIZE
-    && Array.isArray(owner.decisions) && owner.decisions.length === SIZE, "wrong-count");
 
+  // The cohort size comes only from the owner review. Never pad, truncate, split or choose rows here.
+  let workbook: WorkbookSource | undefined;
+  let size = LEGACY_SHIFTBOARD_SIZE;
+  if (v3) {
+    workbook = provenance(source.source);
+    const reviewed = provenance(owner.source);
+    requireThat(reviewed.workbookSha256 === workbook.workbookSha256 && reviewed.sheet === workbook.sheet, "source-mismatch");
+    requireThat(typeof owner.count === "number" && Number.isSafeInteger(owner.count)
+      && owner.count >= 1 && owner.count <= SHIFTBOARD_MAX_ROWS, "invalid-count");
+    size = owner.count;
+  }
+  requireThat(Array.isArray(source.directory) && source.directory.length === size
+    && Array.isArray(owner.decisions) && owner.decisions.length === size, "wrong-count");
+
+  // v3 decisions are keyed by the exact (sourceId, sourceRow) pair.
+  const pair = (id: string, row: number | undefined) => row === undefined ? id : row + "\u0000" + id;
   const choices = new Map<string, string>();
   const decisions = owner.decisions.map((d: unknown) => {
-    object(d, "sourceId action status");
+    object(d, v3 ? "sourceId sourceRow action status" : "sourceId action status");
     const sourceId = sourceKey(d.sourceId, synthetic);
-    requireThat(!choices.has(sourceId) && d.action === "create"
+    const key = pair(sourceId, v3 ? sourceRow(d.sourceRow) : undefined);
+    requireThat(!choices.has(key) && d.action === "create"
       && (d.status === "active" || d.status === "inactive"), "unresolved-decision");
-    choices.set(sourceId, d.status);
+    choices.set(key, d.status);
     return { sourceId, action: d.action };
   });
   const sourceStatus = new Map<string, boolean | null>();
+  const rowOf = new Map<string, number>();
+  const aliases = new Set<string>();
+  let last = 0;
   const directory = source.directory.map((row: unknown) => {
-    object(row, "sourceId name department employeeId status");
+    object(row, v3 ? "sourceId sourceRow name department employeeId status" : "sourceId name department employeeId status");
     const sourceId = sourceKey(row.sourceId, synthetic);
-    requireThat(choices.has(sourceId) && (row.status === undefined || row.status === choices.get(sourceId)), "status-or-source-conflict");
+    if (v3) {
+      // Original sheet order, as reviewed. Never reorder silently.
+      const at = sourceRow(row.sourceRow);
+      requireThat(at > last, "source-row-order");
+      last = at;
+      sheetReference(sourceId, at, workbook!);
+      const alias = aliasKey(sourceId);
+      requireThat(alias && !aliases.has(alias), "source-id-alias");
+      aliases.add(alias);
+      rowOf.set(sourceId, at);
+    }
+    const key = pair(sourceId, rowOf.get(sourceId));
+    requireThat(choices.has(key) && (row.status === undefined || row.status === choices.get(key)), "status-or-source-conflict");
     sourceStatus.set(sourceId, row.status === undefined ? null : row.status === "active");
-    requireThat(typeof row.name === "string" && row.name.trim().length <= 200, "invalid-name");
+    requireThat(typeof row.name === "string" && row.name.trim().length <= 200 && (!v3 || cleanText(row.name)), "invalid-name");
     return { sourceId, name: row.name, department: row.department, employeeId: row.employeeId };
   });
 
@@ -76,12 +149,26 @@ export function projectDirectory(input: string, review: string, asOf: string, sy
   const projected = JSON.stringify({ asOf, directory, workers: [] });
   const mapping = JSON.stringify({ asOf, decisions, reviewedBy: owner.reviewedBy, inputSha256: hash(projected) });
   const { candidate } = planDirectory(projected, mapping, asOf);
-  requireThat(candidate?.additions.length === SIZE, "identity-conflict");
+  requireThat(candidate?.additions.length === size, "identity-conflict");
+  const header = { inputHash: hash(input), reviewHash: hash(review), asOf, reviewer: owner.reviewedBy };
+  if (!v3) {
+    const rows = candidate.additions.map(({ sourceId, ...fields }) => {
+      const key = pair(sourceId!, undefined);
+      requireThat(sourceId && choices.has(key), "unresolved-source");
+      return { sourceId, ...fields, active: choices.get(key) === "active", sourceActive: sourceStatus.get(sourceId)! };
+    });
+    return { rows, ...header };
+  }
   const rows = candidate.additions.map(({ sourceId, ...fields }) => {
-    requireThat(sourceId && choices.has(sourceId), "unresolved-source");
-    return { sourceId, ...fields, active: choices.get(sourceId) === "active", sourceActive: sourceStatus.get(sourceId)! };
+    const at = sourceId === undefined ? undefined : rowOf.get(sourceId);
+    const key = pair(sourceId!, at);
+    requireThat(sourceId && at !== undefined && choices.has(key), "unresolved-source");
+    return { sourceId, sourceRow: at, ...fields, active: choices.get(key) === "active", sourceActive: sourceStatus.get(sourceId)! };
   });
-  return { rows, inputHash: hash(input), reviewHash: hash(review), asOf, reviewer: owner.reviewedBy };
+  const batch: ReviewedDirectory = { version: PACKET_VERSION, ...header, source: workbook!, count: size, rows };
+  const problem = structuralProblem(batch);
+  requireThat(!problem, "packet-" + problem);
+  return batch;
 }
 
 type Batch = ReturnType<typeof reviewedBatch>;
@@ -126,13 +213,13 @@ function inspect(db: DatabaseSync, batch: Batch) {
   const closed = header.rolledBackAt !== null;
   const receipts = db.prepare(`SELECT r.*,w.name,w.department,w.employeeId,w.active FROM receipts r
     LEFT JOIN workers w ON w.workerId=r.workerId ORDER BY r.ordinal`).all();
-  requireThat(receipts.length === header.committed && receipts.length <= SIZE
+  requireThat(receipts.length === header.committed && receipts.length <= batch.rows.length
     && db.prepare("SELECT count(*) AS n FROM workers").get()?.n === receipts.length, "unresolved-records");
   for (const [i, r] of receipts.entries()) {
     const expected = batch.rows[i];
     requireThat(r.ordinal === i + 1 && r.sourceId === expected.sourceId && typeof r.workerId === "string"
       && r.fingerprint === fingerprint(batch, i, r.workerId) && r.name === expected.name
-      && r.department === expected.department && r.employeeId === expected.employeeId
+      && r.department === (expected.department ?? "") && r.employeeId === (expected.employeeId ?? null)
       && r.approvedActive === Number(expected.active) && r.active === Number(expected.active && !closed), "divergent-receipt-or-worker");
   }
   return { confirmed: receipts.length, closed };
@@ -151,12 +238,14 @@ function transaction<T>(db: DatabaseSync, write: boolean, run: () => T) {
 }
 
 function report(batch: Batch, confirmed: number, closed: boolean, created: number, deactivated: number) {
+  // Legacy batches are exactly 84 rows. v3 batches take their size from the reviewed count.
+  const size = batch.rows.length;
   const approvedActive = batch.rows.filter(w => w.active).length;
   return {
-    state: closed ? "rolled-back" : confirmed === SIZE ? "complete" : "pending",
-    approvedActive, approvedInactive: SIZE - approvedActive, confirmed, created, deactivated,
+    state: closed ? "rolled-back" : confirmed === size ? "complete" : "pending",
+    approvedActive, approvedInactive: size - approvedActive, confirmed, created, deactivated,
     active: closed ? 0 : batch.rows.slice(0, confirmed).filter(w => w.active).length,
-    remaining: closed ? 0 : SIZE - confirmed,
+    remaining: closed ? 0 : size - confirmed,
   };
 }
 
@@ -196,11 +285,11 @@ export function rehearse(input: string, review: string, asOf: string, mode: Mode
         const { confirmed: i, closed } = inspect(db, batch);
         if (mode !== "apply") return report(batch, i, closed, 0, 0);
         requireThat(!closed, "batch-retired");
-        if (i === SIZE) return report(batch, i, false, created, 0);
+        if (i === batch.rows.length) return report(batch, i, false, created, 0);
         const row = batch.rows[i];
         const workerId = randomUUID();
         db.prepare("INSERT INTO workers(workerId,name,department,employeeId,active) VALUES(?,?,?,?,?)")
-          .run(workerId, row.name, row.department, row.employeeId, Number(row.active));
+          .run(workerId, row.name, row.department ?? "", row.employeeId ?? null, Number(row.active));
         hook?.("beforeCommit", i + 1);
         db.prepare("INSERT INTO receipts(ordinal,sourceId,workerId,fingerprint,approvedActive,committedAt) VALUES(?,?,?,?,?,?)")
           .run(i + 1, row.sourceId, workerId, fingerprint(batch, i, workerId), Number(row.active), new Date().toISOString());

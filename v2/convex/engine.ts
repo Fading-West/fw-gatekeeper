@@ -59,12 +59,14 @@ export async function reconcileExceptions(
  * Call in the same mutation as any write that changes the worker's effective punches.
  */
 export async function recomputeWorker(
-  ctx: MutationCtx, workerId: Id<"workers">, dates: string[], now = Date.now(), opts: { resolvePast?: boolean } = {},
+  ctx: MutationCtx, workerId: Id<"workers">, dates: string[], now = Date.now(),
+  opts: { resolvePast?: boolean; schedules?: ScheduleDef[] } = {},
 ) {
   const worker = await ctx.db.get(workerId);
   if (!worker || dates.length === 0) return;
   const { timezone } = await getSettings(ctx);
-  const schedules = await activeSchedules(ctx);
+  // A caller that already read the active schedules in this transaction may pass them to stay within read limits.
+  const schedules = opts.schedules ?? await activeSchedules(ctx);
   const sorted = [...new Set(dates)].sort();
   // Only each date's own window (D-1..D+1), not every date between the first and last: a forward recompute
   // to a far-future row would otherwise read every day in between and can exceed the transaction read limit.

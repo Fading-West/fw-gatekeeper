@@ -197,21 +197,46 @@ dual-version schema and reader even if the advisory UI and query are disabled.
 
 ### 5.4 People
 
-The one-time [ShiftBoard initial import](docs/SHIFTBOARD-IMPORT.md) adds five administrator-only functions.
-All check session expiry on execution. The v2 digest binds the ordered batch, deployment and factory timezone.
+The one-time [ShiftBoard initial import](docs/SHIFTBOARD-IMPORT.md) adds six administrator-only functions.
+All check session expiry on execution. Packet v3 (`domain/shiftBoardImport.ts`) carries `version: 3`, the input and
+review hashes, reviewer, `asOf`, workbook provenance `source: { workbookSha256, sheet }`, the owner-authorized `count`
+(1..250, a transaction bound, not a cohort choice) and exactly `count` rows. Each row has a `sourceRow` (original
+1-based sheet row, strictly ascending) and a `sourceId` unique under the employee-ID alias fold. The digest is
+`headerDigest(header, rowsDigest(rows), { deployment, timezone })`. The server never pads, truncates or splits.
 Every row requires an explicit active decision and a source status (boolean or verified absence as null).
-A same-day approval pin and separate device-free attestation are required for initial writes. First apply
-materializes the applicable scheduled shifts in the same transaction. Retirement and retirement replay
-require current device-free verification and no attendance or shift evidence.
-The new `shiftBoardImports` table stores approval metadata, lifecycle, a bounded array of 84 permanent
-source-to-worker bindings on commit, and a digest of the roster state. Existing worker and V1 shapes stay unchanged.
+
+A same-day approval pin and separate device-free attestation are required for initial writes. Approval requires
+`expectedScheduleDigest` equal to the current active-schedule digest. It stores that digest and the reviewed
+coverage `{ scheduled, unscheduled, inactive }`. Ambiguous or unsupported scheduling is refused. Zero scheduled
+coverage is the owner's decision and is recorded, not blocked. First apply requires the same digest from the caller
+and on the server, recomputes coverage to the same value, and materializes the scheduled shifts in the same
+transaction. Approval, apply, readiness and retirement require a quiet target: no workers, untouched roster
+counter, no schedule rebuild or forward jobs, and no device or attendance evidence. Evidence is any row in
+`kiosks`, `benchGrants`, `alertEpisodes`, `alertEmails`, `pendingEnrollments`, `cancelledEnrollmentKeys`,
+`recognitionAttempts`, `punches`, `corrections`, `shifts`, `exceptions`, `closeouts` or `closeoutHistory`, any
+audit row with a kiosk actor or targeting those tables or `workers`, or a member with kiosk PIN failures.
+Evidence is never deleted to qualify a site.
+
+`shiftBoardImports` stores approval metadata, lifecycle, `version`, `count`, `source`, `rowsHash`,
+`scheduleDigest`, `coverage`, permanent source-to-worker bindings (with `sourceRow`) on commit, and a snapshot
+digest of the record and roster. The snapshot verifies `count` rows for v3. Records without `version` are legacy
+v2 receipts of exactly 84 rows, verified with the unchanged algorithm. A legacy approval can be cancelled but
+never applied. Existing worker and V1 shapes stay unchanged.
+
+`readiness` takes `{ header, rowsHash }` before any row is sent. The server computes the digest for its own target
+and returns `{ phase, reason, approvalId, digest, target, scheduleDigest, coverage }`. `phase` is `ready`,
+`approved`, `applied`, `blocked` or `reconcile`. `reason` is null or one of `invalid` (malformed header, digest
+null), `not-enabled`, `device-free`, `date`, `consumed` (review already used by a cancelled record), `occupied`
+(another record or approver holds the slot), `not-quiet`, `schedule-changed`, `receipt`, `retired` or `legacy`.
+`scheduleDigest` is set only for `ready` and `approved`. `coverage` comes from the stored record for `approved`
+and `applied`. `applied` is still reported after the pin is removed.
 
 | Function | Kind | Roles | Args | Returns |
 |---|---|---|---|---|
-| `shiftBoardImport.readiness` | query | A | `{ digest, asOf }` | Digest-only import phase and nullable approval ID for the approving admin |
-| `shiftBoardImport.approve` | mutation | A | `{ batch, digest, ownerApproved: true }` | approval ID |
+| `shiftBoardImport.readiness` | query | A | `{ header, rowsHash }` | `{ phase, reason, approvalId, digest, target, scheduleDigest, coverage }` |
+| `shiftBoardImport.approve` | mutation | A | `{ batch, digest, ownerApproved: true, expectedScheduleDigest }` | approval ID |
 | `shiftBoardImport.recover` | query | A (approver) | `{ digest }` | current approval ID |
-| `shiftBoardImport.apply` | mutation | A (approver) | `{ approvalId, digest, batch }` | `{ created, active, inactive }` |
+| `shiftBoardImport.apply` | mutation | A (approver) | `{ approvalId, digest, batch, expectedScheduleDigest }` | `{ created, active, inactive }` |
 | `shiftBoardImport.receipt` | query | A | `{ approvalId, digest }` | `{ state, bindings, intact }` |
 | `shiftBoardImport.retire` | mutation | A | `{ approvalId, digest, expectedState, reason }` | `{ deactivated }` |
 
