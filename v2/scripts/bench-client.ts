@@ -139,9 +139,19 @@ class Watch {
   private previousMono = this.started;
   private readonly binding: string;
   private readonly signingSource: LocalRun["ntp"];
+  private readonly monitor: Monitor;
+  private readonly fingerprint: string;
+  private readonly attestSource: Monitor["attest"];
+  private leaseWall = Infinity;
+  private leaseMono = Infinity;
+  private lastProof = 0;
+  private digests = new Set<string>();
   constructor(private r: LocalRun) {
     this.binding = canonicalJson(r.pins);
     this.signingSource = r.ntp;
+    this.monitor = r.monitor;
+    this.fingerprint = r.monitor.fingerprint;
+    this.attestSource = r.monitor.attest;
     this.limitTo(r.issuedAt + 300000, this.started, this.wall);
   }
   limitTo(deadline: number, mono: number, signedAt: number) {
@@ -149,16 +159,39 @@ class Watch {
     this.expiresAt = Math.min(this.expiresAt, deadline);
     this.until = Math.min(this.until, mono + deadline - signedAt);
   }
+  // Use the verified observation time, never the time a reply arrives.
+  // Check the previous lease before installing the next one. No renewal on
+  // a lost reply and no extension of the absolute encounter budget.
+  acceptObservation(at: number, observedAt: number) {
+    this.check();
+    requireSafe(at >= this.lastProof && at <= observedAt && observedAt - at < 2000 &&
+      observedAt < this.leaseWall);
+    this.lastProof = at;
+    this.leaseWall = at + 12000;
+    this.leaseMono = this.started + this.leaseWall - this.wall;
+    this.check();
+  }
+  beforeDispatch(at: number, digest: string) {
+    time(at);
+    const now = Date.now();
+    requireSafe(at >= this.lastProof && at <= now && now - at < 2000 &&
+      performance.now() - this.started < at + 2000 - this.wall &&
+      hex(digest) && !this.digests.has(digest));
+    this.digests.add(digest);
+  }
   remaining(ms: number) {
     this.check();
-    const left = Math.min(ms, this.until - performance.now(), this.expiresAt - Date.now());
+    const left = Math.min(ms, Math.min(this.until, this.leaseMono) - performance.now(),
+      Math.min(this.expiresAt, this.leaseWall) - Date.now());
     requireSafe(left > 0);
     return left;
   }
   check() {
     try {
       fixtureOnly(this.r);
-      requireSafe(!this.failed && !this.r.monitor.failed && this.r.ntp === this.signingSource);
+      requireSafe(!this.failed && this.r.monitor === this.monitor && this.monitor.failed === false &&
+        this.monitor.fingerprint === this.fingerprint && this.monitor.attest === this.attestSource &&
+        this.r.ntp === this.signingSource);
       const challenge = randomBytes(16).toString("hex");
       const after = performance.now();
       signingClock(this.r);
@@ -173,7 +206,8 @@ class Watch {
       requireSafe(q.source === "direct-fixture" && Number.isFinite(q.at) && q.at > after && q.at <= s.at);
       equal(q, { source: "direct-fixture", at: q.at, queuedLogs: 0, retryableLogs: 0,
         rejectedLogs: 0, queuedAttempts: 0, rejectedAttempts: 0 });
-      requireSafe(wall >= this.previousWall && now >= this.previousMono &&
+      requireSafe(wall < this.leaseWall && now < this.leaseMono &&
+        wall >= this.previousWall && now >= this.previousMono &&
         canonicalJson(this.r.pins) === this.binding && this.r.signer.device === this.r.pins.device &&
         wall >= this.r.issuedAt && wall < this.expiresAt && now < this.until && Math.abs(wall - this.wall - (now - this.started)) < 2000 &&
         s.device === this.r.pins.device && s.grant === fixed.grant && s.at > this.last && s.at <= now &&
@@ -226,14 +260,20 @@ async function wire(r: LocalRun, owner: string, op: string, payload: Json, at: n
   equal(Object.keys(headers).sort(), ["content-type", "x-bench-key", "x-bench-signature"]);
   requireSafe(headers["content-type"] === "application/json" &&
     sha(Buffer.from(headers["x-bench-key"], "base64")) === r.pins.device);
+  let observation: { at: number; digest: string } | undefined;
   if (op !== "status") {
     requireSafe(watch);
-    const allowance = watch.remaining(1200);
-    const proof = await bounded(r.monitor.attest(r.pins, owner, op, body), allowance);
-    mark(join(r.root, fixed.grant), op + ".proof", { at: proof.at, digest: proof.digest });
+    const budget = watch.remaining(1200);
+    const proof = await bounded(r.monitor.attest(r.pins, owner, op, body), budget);
+    observation = { at: proof.at, digest: proof.digest };
+    const root = join(r.root, fixed.grant);
+    mark(root, op + ".proof", observation);
+    equal(read(root, op + ".proof"), observation);
     Object.assign(headers, { "x-bench-monitor": proof.header });
   }
+  // Signing, monitor IPC and durable journal writes all consume freshness.
   const budget = watch?.remaining(3000);
+  if (observation) watch!.beforeDispatch(observation.at, observation.digest);
   if (!watch) signingClock(r);
   requireSafe(Date.now() >= at && Date.now() - at <= 5000);
   fixtureOnly(r);
@@ -241,9 +281,16 @@ async function wire(r: LocalRun, owner: string, op: string, payload: Json, at: n
   const reply = await bounded(track(owner, call), budget);
   requireSafe(reply.status === 200 && !reply.redirected && !reply.headers.has("location") &&
     reply.headers.get("content-type") === "application/json" && reply.headers.get("cache-control") === "no-store");
-  const raw = await bounded(reply.text(), watch?.remaining(3000));
+  const bodyBudget = watch?.remaining(3000);
+  const raw = await bounded(reply.text(), bodyBudget);
   requireSafe(Buffer.byteLength(raw) <= 65536);
-  return object(JSON.parse(raw));
+  const result = object(JSON.parse(raw));
+  if (observation) {
+    const observedAt = op === "preflight" ? result.reservedAt : result.observedAt;
+    time(observedAt);
+    watch!.acceptObservation(observation.at, observedAt);
+  }
+  return result;
 }
 
 function validateRows(rows: unknown) {
@@ -404,7 +451,8 @@ async function supervise(r: LocalRun, path: string, owner: string, watch: Watch)
   let polls = 0;
   async function expectWorker(kind: string) {
     for (;;) {
-      const line = await bounded(input.next(), watch.remaining(5000));
+      const lineBudget = watch.remaining(5000);
+      const line = await bounded(input.next(), lineBudget);
       requireSafe(!line.done && line.value.length < 4096);
       const message = object(JSON.parse(line.value));
       watch.check();
@@ -599,7 +647,7 @@ function classify(path: string, owner: string, state: Json, healthy: boolean, is
   const pendingAttempt = cacheEvidence(path, count, Math.max(0, acks - 1), event);
   if (pendingAttempt && count >= 4) return "hold-committed-pending";
   if (accepted > acks) return "hold-lost-reply";
-  if (!finished || !healthy || now >= Number(deadline) || !existsSync(join(path, "finished"))) return "hold-incomplete";
+  if (!finished || !healthy || now >= leaseUntil || now >= Number(deadline) || !existsSync(join(path, "finished"))) return "hold-incomplete";
   equal(read(path, "finished"), true);
   const frames = read(path, "worker");
   requireSafe(typeof frames === "number" && Number.isInteger(frames) && frames > 0 && frames <= 4);
@@ -624,7 +672,7 @@ async function reconcile(r: LocalRun, path: string, watch?: Watch): Promise<Outc
     await quiet(owner);
     if (!existsSync(join(path, "preflight.intent"))) {
       // A local failure before reservation must never seal an unused grant.
-      mark(path, "outcome", { ...assurance, outcome: "hold-incomplete" });
+      mark(path, "outcome", { ...assurance, protocol, independentMonitorAuthenticated: false, outcome: "hold-incomplete" });
       return "hold-incomplete";
     }
     let signed: Json | undefined;

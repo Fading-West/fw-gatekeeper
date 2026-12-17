@@ -110,6 +110,44 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     expect((await r.status())!.reservedAt).toBeNull();
   });
 
+  test.each(["stale", "future", "duplicate", "replaced"] as const)(
+    "handoff blocks a %s observation before dispatch", async fault => {
+      const r = await rig();
+      const monitor = r.run.monitor;
+      const attest = monitor.attest.bind(monitor);
+      monitor.attest = async (...args) => {
+        const proof = await attest(...args);
+        if (args[2] !== "open") return proof;
+        if (fault === "stale") proof.at = Date.now() - 2000;
+        if (fault === "future") proof.at = Date.now() + 10000;
+        if (fault === "duplicate") proof.digest = r.read("preflight.proof").digest;
+        if (fault === "replaced") r.run.monitor = { ...monitor };
+        return proof;
+      };
+      expect(await runLocal(r.run)).toBe("hold-incomplete");
+      expect(r.calls).toEqual(["preflight", "status"]);
+      expect((await r.status())!.commits).toEqual([]);
+      expect(await recover(r.run)).toBe("claimed");
+    });
+
+  test("handoff consumes the prior lease while waiting for the next response", async () => {
+    const r = await rig();
+    r.hooks.after = async (op, res) => {
+      if (op === "open") {
+        const clock = performance.now.bind(performance);
+        const delta = r.read("preflight.proof").at + 12001 - Date.now();
+        vi.spyOn(performance, "now").mockImplementation(() => clock() + delta);
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(Date.now() + delta);
+      }
+      return res;
+    };
+    expect(await runLocal(r.run)).toBe("hold-lost-reply");
+    expect(r.calls).toEqual(["preflight", "open", "status"]);
+    expect(existsSync(join(r.path, "open.ack"))).toBe(false);
+    expect((await r.status())!.commits).toHaveLength(1);
+  });
+
   test("one negative encounter, one private rejection, clean final evidence", async () => {
     const r = await rig();
     const tickets: string[] = [];
@@ -492,6 +530,7 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
 
   test("expiry during signing prevents dispatch even when the ticket was obtained", async () => {
     const r = await rig();
+    const attest = vi.spyOn(r.run.monitor, "attest");
     const original = r.run.signer.sign;
     r.run.signer = { ...r.run.signer, async sign(path, raw, origin) {
       const headers = await original(path, raw, origin);
@@ -503,6 +542,7 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     } };
     expect(await runLocal(r.run)).toBe("hold-incomplete");
     expect(r.calls).toEqual(["preflight", "status"]);
+    expect(attest.mock.calls.some(args => args[2] === "open")).toBe(false);
     expect((await r.status())!.commits).toHaveLength(0);
   });
 

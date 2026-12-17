@@ -2,7 +2,7 @@
 
 **Connected testing remains on hold pending independent review.** This code
 exercises the [offline backend](BENCH-BACKEND.md) at commit
-`0754fed225ab18e7124484cbd0e85cb4dc285d2c`. It has no connected transport,
+`6b14f48d75be8f1b3b665de2417effe0835d0e3b`. It has no connected transport,
 live credential source, physical camera, real model loader, service control
 or deployment entry point. Success is labeled `provisional-synthetic-pass`.
 
@@ -27,34 +27,54 @@ check latches a hold. Terminal sealing after quiescence can still use the
 signing clock when V1 has failed. A failed signing clock blocks signed
 status and leaves the separate synthetic operator reconciliation path.
 
-The challenge and source labels can detect accidental replay in this model.
-The client can also invent them. The monitor prototype is disconnected.
-The device signature authenticates the device assertions `ntp` and `v1`.
-The backend accepts both true without seeing a monitor key, challenge,
-source timestamps, queue counters or clock reading. See `convex/bench.ts`
-lines 215 and 250–258. A regression case demonstrates a reservation with
-no observer invocation. Reconciliation verifies grant and event state only.
-Every recorded outcome carries `independentMonitorAuthenticated: false` and
-`connectedEligible: false`, including a synthetic pass.
+## Required monitor interface for this assembly
 
-Connected use requires trusted read-only source aggregates and clock error
-bounds, a reviewed exclusive signing and sending authority, and a revised
-protocol that atomically verifies separately trusted monitor evidence bound
-to the run, exact request, sequence, freshness and deadline on each effect,
-including reservation. Independent expiry or revocation and reconciliation
-must handle host loss and effects already in flight. A separate process
-alone cannot enforce this when the client holds a usable device key.
+Only `synthetic-monitor-v2` is supported. The in-process checks above are
+additional reasons to stop. The assembled backend requires a separate proof
+even when both device assertions are true. The baseline backend document
+describes the device envelope. The following requirements extend it for this
+commit. Use the committed router, grant schema, monitor adapter and signer
+together. An earlier client or grant is incompatible.
+
+* The operator pins the separate synthetic monitor fingerprint before
+  authorization and binds its loss callback to the same grant. The client
+  pins the monitor object, fingerprint and attestation function for this
+  run. The device and monitor keys must differ. The supervisor must start
+  with a valid `baseline` before starting its fixture child.
+* After journaling each intent, the device signs the canonical request.
+  For preflight and each of the five effects the separate monitor attests
+  exactly that request. The adapter verifies the signature. The client
+  persists only the observation timestamp and digest in each proof record,
+  reads it back, checks age again after the write and refuses reuse. No
+  ticket, signed request or header enters the journal.
+* The third reserved header is `X-Bench-Monitor`. Its four dot-separated
+  fields are the base64 uncompressed P-256 point, 13-digit epoch millisecond
+  stamp, lowercase SHA-256 observation digest and base64 P1363 signature.
+  The monitor signs the LF-joined UTF-8 fields `fwg-v1-observer-v1`, device
+  fingerprint, lowercase SHA-256 of the exact device signing message, stamp
+  and digest using ECDSA P-256/SHA-256. No final newline is appended.
+  The server verifies both signatures. The signed terminal status has an
+  empty payload and carries only the device signature.
+* Each accepted observation is nondecreasing, unique by digest, and aged
+  from zero through 1,999 ms at admission. The previous lease remains in
+  force during signing, observation and the reply wait. The next exclusive
+  cutoff is the earlier of the encounter deadline and observation time
+  plus 12,000 ms. The client enforces both wall and monotonic limits. Only
+  a fresh successful step can advance the observed lease. No poll renews it.
+* The observer also checks `after_finish` and `restored` locally. Neither
+  is a server effect. A pass requires all six recorded request proofs,
+  both final checks, complete matching evidence and a live deadline.
+  `independentMonitorAuthenticated` on a pass refers to this isolated
+  synthetic signer only. `connectedEligible` is always false. The synthetic
+  signer and child are local test processes under the same account. This
+  supplies no assurance of physical V1 behavior or hostile-host isolation.
 
 ## Compatibility
 
-Start with the exact revised backend commit. The client patch adds the local
-supervisor, Python worker and synthetic tests and extends the socket-denied
-launcher. It leaves the revised handlers, backend test file, generated types,
-schema and ordinary clients untouched. Do not apply an older combined patch
-over this backend. Protocol v1 signatures, switches, grants, journals, caches,
-preflight semantics and status responses are incompatible. No migration,
-downgrade or bearer fallback exists. The URL prefix still says `/kiosk/v1`.
-The signed domain is `fwg-bench-v2`.
+Base the incremental patch on the exact integration commit above. The
+handlers, grant schema, separate monitor and ordinary clients are unchanged
+by the patch. Do not apply the older combined patches or reuse old claims.
+The URL prefix is `/kiosk/v1` and the device signing domain is `fwg-bench-v2`.
 
 The only transport is the in-process convex-test HTTP router. Test setup
 generates an ephemeral P-256 signing key and pins its fingerprint, issued
@@ -116,6 +136,12 @@ the one terminal status call. Signed status has an empty payload and seals
 an unfinished grant, including an unreserved grant. Never use it to inspect
 a running encounter. A lost status cannot be resent.
 
+An HTTP 404 can conceal a binding stop or leave a valid ticket outstanding.
+Never infer a seal from the response. Monitor loss can independently invoke
+`bench.monitorLost` with the pinned grant, owner and monitor. Admission
+checks the lease even if the separate `bench.expire` cleanup is late.
+These internal operations are outside the device request budget.
+
 The test operator in `convex/benchClient.test.ts` independently reads
 `bench.reconcile` after terminal handling. Only if the original owner
 matches and work is unfinished and unsealed can that separate test actor
@@ -126,7 +152,8 @@ never sealed by this fallback. Missing proof, operator failure or lost
 signed evidence cannot yield a pass.
 
 Compare terminal reply and independent records, issuance, reservation,
-deadline, last accepted signed time, first stop, ordered observations,
+deadline, last accepted signed time, first stop, monitor, observations,
+lease cutoff, ordered server `commits` and device `signedCommits`,
 receipt and confirmation, exact event tuple, finish, local journal prefix,
 current snapshot and ordinary receipt, applied and purge state. A reserved
 owner can have zero commits. The query does not provide an expiry flag.
@@ -162,14 +189,14 @@ absolute paths to the development interpreter and the approved synthetic
 env -i PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" HOME=/nonexistent \
   KIOSK_DEV_PYTHON="$KIOSK_DEV_PYTHON" FWG_NEGATIVE_PNG="$FWG_NEGATIVE_PNG" \
   unshare --user --map-root-user --net -- \
-  python3 -I -B scripts/bench-offline.py types lint domain worker test
+  python3 -I -B scripts/bench-offline.py types lint bench client
 ```
 
 For just the integrated client tests use `client` as the only suite name.
 The launcher checks socket denial for IPv4, IPv6 and Unix sockets and
 passes an allowlisted environment to descendants. IPC socketpairs remain
-available for local pipes. The worker adds an audit hook. The default
-backend-only command skips the integration suite without the worker inputs.
+available for local pipes. The worker adds an audit hook. The explicit
+client suite is required for this assembly.
 Check for `benchClient.test.ts` in the results. Node may warn about its
 experimental SQLite binding.
 
