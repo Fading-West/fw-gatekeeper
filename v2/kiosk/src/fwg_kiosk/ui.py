@@ -10,6 +10,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 log = logging.getLogger("fwg_kiosk.ui")
 
+# Chromium splits a multipart body wherever "--" + boundary occurs, even inside a JPEG, and a part that then
+# fails to decode aborts the whole <img> stream (frozen preview). Keep the boundary long, never send a frame
+# that contains it, and have the page poll /frame.jpg (one complete JPEG per response) instead.
+BOUNDARY = "fwg-kiosk-preview-3f9c1e7a5b2d4c8e"
+
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Clock in</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
@@ -30,7 +35,7 @@ padding:14px 20px;border-radius:10px;border:0;margin:6px}button{background:#fff;
 h2{margin:8px 0}.row{display:flex;flex-wrap:wrap;align-items:center}
 </style></head><body class="ready">
 <header><span id="kiosk"></span><span id="clock"></span></header>
-<main><h1 id="title">Starting…</h1><div id="detail"></div><img id="prev" src="/stream.mjpg" alt=""></main>
+<main><h1 id="title">Starting…</h1><div id="detail"></div><img id="prev" alt=""></main>
 <footer><span id="status"></span><ul id="recent"></ul><button onclick="openPad()">Supervisor</button></footer>
 <div class="pad" id="pad"><div><h2>Supervisor PIN</h2><input id="pin" type="password" inputmode="numeric" readonly>
 <div class="keys" id="keys"></div><div class="msg" id="pinmsg"></div><div class="row" id="who"></div>
@@ -122,6 +127,11 @@ async function enroll(recover=false,ack=null){
  }
 }
 async function leave(){await post('/exit');tok=null;resetSup();$('sup').style.display='none'}
+async function preview(){const i=$('prev'),ac=new AbortController(),t=setTimeout(()=>ac.abort(),5000);
+try{const r=await fetch('/frame.jpg',{cache:'no-store',signal:ac.signal});if(r.ok){const u=URL.createObjectURL(await r.blob()),o=i.src;
+await Promise.race([new Promise(ok=>{i.onload=i.onerror=ok;i.src=u}),new Promise(ok=>setTimeout(ok,5000))]);
+if(o.startsWith('blob:'))URL.revokeObjectURL(o)}}catch{}finally{clearTimeout(t);setTimeout(preview,200)}}
+preview();
 new EventSource('/events').onmessage=ev=>{const d=JSON.parse(ev.data);document.body.className=d.kind;
 $('title').textContent=d.title;$('detail').textContent=d.detail;$('kiosk').textContent=d.kiosk;$('status').textContent=d.status;
 $('recent').innerHTML=d.recent.map(p=>`<li>${p.time} ${p.type==='in'?'in':'out'} · ${p.name.replace(/</g,'&lt;')}</li>`).join('');
@@ -129,6 +139,13 @@ $('adm').textContent=`Waiting to upload: ${d.queued}${d.waiting?` (${d.waiting})
 $('manualoff').textContent=d.manualOff?'Manual punches are off: the server has not given this kiosk a PIN sealing key. Tell an admin.':'';
 if(d.kind!=='supervisor'&&tok){tok=null;resetSup();$('sup').style.display='none'}};
 </script></body></html>"""
+
+
+def _jpeg(frame) -> bytes | None:
+    """The preview image: 320x240 JPEG, in memory only."""
+    import cv2
+    ok, jpg = cv2.imencode(".jpg", cv2.resize(frame.bgr, (320, 240)))
+    return jpg.tobytes() if ok else None
 
 
 def serve(kiosk, port: int, host: str = "127.0.0.1") -> ThreadingHTTPServer:
@@ -182,6 +199,12 @@ def serve(kiosk, port: int, host: str = "127.0.0.1") -> ThreadingHTTPServer:
                 return self._json(h, 200 if h["ok"] else 503)
             if self.path == "/events":
                 return self._events()
+            if self.path == "/frame.jpg":
+                frame = kiosk.latest
+                jpg = _jpeg(frame) if frame is not None else None
+                if not jpg:
+                    return self._json({"error": "No camera frame."}, 503)
+                return self._send(200, jpg, "image/jpeg")
             if self.path == "/stream.mjpg":
                 return self._stream()
             self._json({"error": "not found"}, 404)
@@ -231,19 +254,21 @@ def serve(kiosk, port: int, host: str = "127.0.0.1") -> ThreadingHTTPServer:
                 pass
             self.close_connection = True
 
-        def _stream(self):
-            import cv2
+        def _stream(self):  # diagnostics (curl); the page polls /frame.jpg
+            marker = b"--" + BOUNDARY.encode()
             self.send_response(200)
-            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f")
+            self.send_header("Content-Type", f"multipart/x-mixed-replace; boundary={BOUNDARY}")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
             self.end_headers()
             try:
                 while not kiosk.stopping.is_set():
                     frame = kiosk.latest
-                    if frame is not None:
-                        ok, jpg = cv2.imencode(".jpg", cv2.resize(frame.bgr, (320, 240)))
-                        if ok:
-                            self.wfile.write(b"--f\r\nContent-Type: image/jpeg\r\n\r\n" + jpg.tobytes() + b"\r\n")
-                            self.wfile.flush()
+                    jpg = _jpeg(frame) if frame is not None else None
+                    if jpg and marker not in jpg:
+                        self.wfile.write(marker + b"\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n"
+                                         % len(jpg) + jpg + b"\r\n")
+                        self.wfile.flush()
                     time.sleep(0.2)
             except (BrokenPipeError, ConnectionResetError):
                 pass

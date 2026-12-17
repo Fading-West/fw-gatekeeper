@@ -872,7 +872,7 @@ punches (batches of 100, oldest first) → attempts. 401 halts uploads until the
 
 **Display** (`ui.py`, bound to 127.0.0.1 only): `GET /` (single HTML page, inline CSS/JS, large type,
 high contrast, clock, status line, recent 6 punches), `GET /events` (SSE of display state),
-`GET /stream.mjpg` (preview with face box), `POST /pin` (`{pin, memberId?}`; `choose` when the PIN fits
+`GET /frame.jpg` (latest preview JPEG; the page polls it), `GET /stream.mjpg` (MJPEG preview for diagnostics), `POST /pin` (`{pin, memberId?}`; `choose` when the PIN fits
 several supervisors), `POST /manual` (refused with a notice while there is no usable `sealingKey`), `POST /enroll/*`,
 `GET /healthz` → `{"ok": true, "version": "2.0.0", "state": "Idle"}` (ok=false while Degraded for
 >60 s at start-up). Firefox or Chromium in kiosk mode shows `http://127.0.0.1:5555/`.
