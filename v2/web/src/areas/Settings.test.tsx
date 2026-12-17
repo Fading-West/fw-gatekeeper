@@ -215,3 +215,11 @@ it("Reset password opens a generated password, resets with it, and shows the sam
   await ui.click("Done");
   expect(ui.dialogs()).not.toContain("Password reset");
 });
+
+it("your own account has no Reset password (it would sign you out before the new password shows)", async () => {
+  const ui = await open();
+  await act(async () => ui.tree.root.findAllByType("button").find((b) => b.props["aria-label"] === "Manage Dana Lee")!.props.onClick());
+  expect(ui.heading()).toBe("Dana Lee");
+  expect(ui.button("Reset password")).toBeUndefined();
+  expect(ui.page()).toContain("To change your own password, use Your password");
+});

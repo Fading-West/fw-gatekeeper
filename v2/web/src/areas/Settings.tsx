@@ -486,9 +486,7 @@ function Manage({ m, onClose }: { m: MemberRow; onClose: () => void }) {
         </div>
         {password !== null && (
           <form onSubmit={submitReset} className="flex flex-col gap-3 rounded-lg border border-line p-3" noValidate>
-            <p className="text-sm">
-              {self ? "You're" : "They're"} signed out everywhere and choose a new password at the next sign-in.
-            </p>
+            <p className="text-sm">They're signed out everywhere and choose a new password at the next sign-in.</p>
             <TempPasswordField label="New temporary password" value={password} onChange={setPassword} />
             <div className="flex gap-2">
               <Button type="submit" variant="primary" busy={busy}>
@@ -501,7 +499,8 @@ function Manage({ m, onClose }: { m: MemberRow; onClose: () => void }) {
           </form>
         )}
         <div className="flex flex-wrap gap-2">
-          {password === null && <Button onClick={() => (setDone(null), setPassword(generateTempPassword()))}>Reset password</Button>}
+          {/* A reset ends every session, this one included, so the card with your new password would never show. */}
+          {password === null && !self && <Button onClick={() => (setDone(null), setPassword(generateTempPassword()))}>Reset password</Button>}
           {m.hasKioskPin && (
             <Button busy={busy} onClick={() => act(() => clearPin({ memberId: m.memberId }), "Kiosk PIN removed.")}>
               Remove kiosk PIN
@@ -519,6 +518,7 @@ function Manage({ m, onClose }: { m: MemberRow; onClose: () => void }) {
             </Button>
           )}
         </div>
+        {self && <p className="text-[13px] text-muted">To change your own password, use Your password on the Settings page.</p>}
         {error && <Notice tone="crit">{error}</Notice>}
         {done && !error && <Notice tone="ok">{done}</Notice>}
         <div className="flex justify-end">
