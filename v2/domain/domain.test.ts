@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import { readFileSync } from "node:fs";
 import { validateCorrection } from "./corrections";
-import { csvCell } from "./csv";
+import type { HoursRow } from "./api";
+import { csvCell, hoursCsv, hoursNote, IN_PROGRESS_NOTE, needsReview } from "./csv";
 import { canonicalJson, hashPin, isValidPin, pbkdf2Pin, sha256HexSync, verifyPin } from "./digest";
-import { judgePunchTime, kioskState } from "./kiosk";
+import { contactNeedsWrite, judgePunchTime, kioskState, type KioskContact } from "./kiosk";
 import { addDays, factoryDateOf, wallTimeToInstant, weekday } from "./time";
 import { C } from "./constants";
 
@@ -37,6 +38,52 @@ describe("hours CSV cells (R-HOURS-04, v1 src/lib/csv.ts)", () => {
     expect(csvCell('a,"b"')).toBe('"a,""b"""');
     expect(csvCell("Ana Ruiz")).toBe("Ana Ruiz");
     expect(csvCell("O-Neil")).toBe("O-Neil");
+  });
+});
+
+describe("hours export for a shift still in progress (R-HOURS-05)", () => {
+  const row = (over: Partial<HoursRow>): HoursRow => ({
+    factoryDate: "2026-12-09", workerId: "w1" as HoursRow["workerId"], employeeId: "=E1", name: "@Ana", department: "Paint", firstInAt: Date.parse("2026-12-09T13:00:00Z"),
+    lastOutAt: null, hoursMs: null, withheld: ["unclosed_in"], overnightFrom: null, inProgress: false, ...over,
+  });
+  test("reads 'still clocked in' and needs no review; an overdue open clock-in still does", () => {
+    expect(hoursNote(row({ inProgress: true }))).toBe(IN_PROGRESS_NOTE);
+    expect(needsReview(row({ inProgress: true }))).toBe(false);
+    expect(hoursNote(row({}))).toBe("needs review: clock-in without clock-out; hours withheld");
+    expect(needsReview(row({}))).toBe(true);
+    expect(needsReview(row({ withheld: [], hoursMs: 3_600_000 }))).toBe(false);
+  });
+  test("the CSV row stays formula-injection safe", () => {
+    const [, line] = hoursCsv([row({ inProgress: true })], "America/Chicago").split("\r\n");
+    expect(line).toBe(`2026-12-09,'=E1,'@Ana,Paint,07:00,,,${IN_PROGRESS_NOTE}`);
+  });
+});
+
+describe("kiosk contact writes (R-KIOSK-04)", () => {
+  const t0 = Date.parse("2026-12-09T14:00:00Z");
+  const health = {
+    cameraOk: true, modelOk: true, livenessAvailable: false, rosterSize: 1, queuedPunches: 0, queuedAttempts: 0, quarantinedPunches: 0,
+    lastScanAt: null, degraded: [], softwareVersion: "2.0.0", modelVersion: C.face.modelVersion, reportedAt: t0,
+  };
+  const stored: KioskContact = { status: "online", warnings: [], lastSeenAt: t0, health, clock: { offsetMs: 100, ntpSynced: true, observedAt: t0 } };
+  const at = (dt: number, over: Partial<KioskContact> = {}): [KioskContact, number] => {
+    const now = t0 + dt;
+    return [{ ...stored, lastSeenAt: now, health: { ...health, reportedAt: now }, clock: { offsetMs: 100, ntpSynced: true, observedAt: now }, ...over }, now];
+  };
+  test("timestamps alone write once per contactWriteMs", () => {
+    expect(contactNeedsWrite(stored, ...at(30_000))).toBe(false);
+    expect(contactNeedsWrite(stored, ...at(30_000, { health: { ...health, lastScanAt: t0 + 1, queuedAttempts: 4, reportedAt: t0 + 30_000 } }))).toBe(false);
+    expect(contactNeedsWrite(stored, ...at(C.kioskHealth.contactWriteMs))).toBe(true);
+  });
+  test("a visible change writes at once", () => {
+    expect(contactNeedsWrite(stored, ...at(1, { warnings: ["queued_punches"] }))).toBe(true);
+    expect(contactNeedsWrite(stored, ...at(1, { status: "stale" }))).toBe(true);
+    expect(contactNeedsWrite(stored, ...at(1, { health: { ...health, queuedPunches: 1 } }))).toBe(true);
+    expect(contactNeedsWrite(stored, ...at(1, { health: { ...health, softwareVersion: "2.0.1" } }))).toBe(true);
+    expect(contactNeedsWrite(stored, ...at(1, { clock: { offsetMs: 100, ntpSynced: false, observedAt: t0 + 1 } }))).toBe(true);
+    expect(contactNeedsWrite(stored, ...at(1, { clock: { offsetMs: 100 + C.kioskHealth.clockWriteDeltaMs, ntpSynced: true, observedAt: t0 + 1 } }))).toBe(true);
+    expect(contactNeedsWrite(stored, ...at(1, { clock: { offsetMs: 100 + C.kioskHealth.clockWriteDeltaMs - 1, ntpSynced: true, observedAt: t0 + 1 } }))).toBe(false);
+    expect(contactNeedsWrite({ ...stored, clock: null, health: null, lastSeenAt: null }, ...at(1))).toBe(true);
   });
 });
 

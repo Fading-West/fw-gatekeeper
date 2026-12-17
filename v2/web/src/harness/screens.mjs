@@ -56,6 +56,8 @@ const SHOTS = [
   ["records", "/records"],
   ["records-hours", "/records?tab=hours", (p) => p.getByRole("button", { name: "Show hours" }).click()],
   ["settings", "/settings"],
+  ["settings-recompute-stopped", "/settings?recompute=stopped"],
+  ["today-recompute-stopped", "/?recompute=stopped"],
   ["error-state", "/?fail=today:get"],
 ];
 

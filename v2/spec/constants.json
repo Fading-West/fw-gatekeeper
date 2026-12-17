@@ -171,6 +171,8 @@
   "kioskHealth": {
     "onlineMs": 900000,
     "staleMs": 3600000,
+    "contactWriteMs": 60000,
+    "clockWriteDeltaMs": 1000,
     "alertQueueBacklog": 50,
     "alertRenotifyMs": 21600000,
     "alertCronMinutes": 15,
@@ -204,5 +206,14 @@
   },
   "closeout": {
     "maxEvidenceRows": 8000
+  },
+  "records": {
+    "hoursPageRows": 500,
+    "maxDayRows": 2000
+  },
+  "retention": {
+    "recognitionAttemptDays": 90,
+    "pruneBatch": 500,
+    "pruneHourUtc": 9
   }
 }

@@ -27,6 +27,7 @@ audited corrections; supervisors need actions, not noise).
  │ ingest mutations ─► punches / corrections (immutable evidence)                              │
  │                 └─► engine.recompute(worker, date±1) ─► shifts + exceptions (stored rows)   │
  │ crons: engine 5 min · kiosk status+alerts 15 min · session expiry 1 min · enroll expiry 1 h │
+ │        attempt retention daily                                                              │
  │ public queries/mutations (role-checked) ◄──── WebSocket (useQuery / useMutation) ─────┐     │
  └───────────────────────────────────────────────────────────────────────────────────────┼─────┘
                                                                                          │
@@ -87,7 +88,7 @@ handoff, and keep every other builder compiling.
 | Table | One row per | Key invariants |
 |---|---|---|
 | `members` | portal account (+ `users`/auth tables from Convex Auth) | role ∈ admin/supervisor/viewer; ≥1 active admin always; `kioskPin` is a PBKDF2 hash, never plaintext |
-| `settings` | singleton `key:"factory"` | timezone editable only while `punches` is empty (R-TZ-02) |
+| `settings` | singleton `key:"factory"` | timezone editable only while `punches` is empty (R-TZ-02); written only by `settings.update` (hot read: every kiosk upload); `scheduleRecompute`/`forwardJobs` are legacy, never read |
 | `rosterCounter` | singleton `key:"roster"` | +1 in the same mutation as every worker write; `lastPurgeSequence` set on purge |
 | `pendingEnrollments` | kiosk enrollment awaiting approval (R-PIN-04) | unique (`kioskId`, `requestKey`); `template` non-null iff `status` is `pending`; never read by the roster |
 | `workers` | person | `employeeId` unique (uppercase, trimmed) when set; `rosterSequence` = counter value of its last write; `template` null after purge; `deactivatedAt` set iff inactive |
@@ -96,7 +97,9 @@ handoff, and keep every other builder compiling.
 | `punches` | raw door event | **immutable**; unique (`kioskId`, `idempotencyKey`); `factoryDate` fixed at insert |
 | `corrections` | overlay action | immutable except `reversal`, which is set at most once |
 | `recognitionAttempts` | one door encounter | unique (`kioskId`, `idempotencyKey`); no images |
-| `shifts` | worker × factoryDate with any punch, schedule, or exception | derived; upserted by the engine (stable `_id`) |
+| `shifts` | worker × factoryDate with any punch, schedule, or exception | derived; upserted by the engine (stable `_id`); not rewritten when unchanged (`computedAt` = last write); index `by_date_punches` serves the hours export |
+| `recomputeJobs` | unfinished tracked recompute chain (schedule-change batch or a worker's later dates) | `scheduledId` = the chain's current `_scheduled_functions` step; deleted by the last step; a row whose step failed/was canceled stays until `jobs.retry` (R-SYS-01) |
+| `recomputeMarks` | factoryDate | `evaluatedAt` = start of the engine cron's last complete pass over that date (monotonic) |
 | `exceptions` | problem with stable `key` | derived; never deleted; status per R-EXC-03..05 |
 | `closeouts` / `closeoutHistory` | factoryDate / complete-or-reopen event | `revision` +1 per save |
 | `alertEpisodes` | kiosk × condition episode | open while `resolvedAt` null |
@@ -109,14 +112,24 @@ active `void` correction, plus active `add_in`/`add_out` corrections (ref `c:<co
 **Recompute rule (A).** Any write that changes effective punches for (W, D) calls
 `recomputeWorker(W, [D-1, D, D+1])` in the same mutation. Schedule edits and worker department/active
 changes recompute today and later dates that already have rows. Crons recompute today and yesterday
-for every active worker in batches of **50**.
+for every active worker in batches of **50**. A recompute writes a `shifts` or `exceptions` row only
+when it changed. A row counts as evaluated at `max(computedAt, recomputeMarks.evaluatedAt)` for its
+date (closeout freshness, R-CLOSE-04; `TodayView.computedAt`).
+
+**Tracked chains (A).** `scheduleForwardRecompute` and `startWorkerLater` insert a `recomputeJobs` row
+and schedule its first step in the caller's transaction; each step reschedules itself and records the
+new step, and the last step deletes the row. `closeouts.save` (complete) refuses while any row's step
+is `pending`/`inProgress` (`ctx.db.system.get`); any other state with the row still present is
+"stopped": it does not block, Today shows a `system` attention item, and `jobs.retry` restarts it.
 
 ## 5. Convex public API (A ↔ D)
 
 Every handler's return type is annotated with the `domain/api.ts` type shown. Roles: **A** admin,
 **S** supervisor, **V** viewer. Every function except `members.me`/`members.changePassword` rejects a
 member with `mustChangePassword` (`PASSWORD_CHANGE_REQUIRED`). Arg types are TS shorthand for Convex
-validators; `?` = optional. Lists are bounded by the date argument; no pagination needed.
+validators; `?` = optional. Lists are bounded by the date argument; a per-day list of rows that grow
+with traffic (scan log, recognition attempts, exceptions) returns at most `records.maxDayRows`
+(**2000**), newest/open first. The hours export is paged (§5.5).
 
 ### 5.1 Auth, members, settings
 
@@ -135,6 +148,8 @@ Sign-in uses `useAuthActions()` from `@convex-dev/auth/react`:
 | `members.clearKioskPin` | mutation | A, or self | `{ memberId }` | `null` |
 | `settings.get` | query | A S V | `{}` | `FactorySettingsView` |
 | `settings.update` | mutation | A | `{ factoryName?, timezone? }` | `null` (`TIMEZONE_LOCKED`) |
+| `jobs.status` | query | A S V | `{}` | `RecomputeStatusView` (`running`, `stopped`, `stoppedSince`; R-SYS-01) |
+| `jobs.retry` | mutation | A | `{}` | `{ restarted }` (restarts every stopped chain at its stopped step; audited `recompute.retry`) |
 
 Password rule: `accounts.minPasswordLength` + `accounts.passwordRule`; **10** failed current-password
 checks per hour (R-AUTH-*). Disabling a member or changing/resetting a password sets
@@ -148,7 +163,8 @@ checks per hour (R-AUTH-*). Disabling a member or changing/resetting a password 
 
 `workers` contains every active worker with a `shifts` row for `date`, plus workers whose row for
 `date − 1` has `presence: "in"` (night shift still in), sorted missing → late → in → not yet due → out. `attention` is at most 8 items, critical first, each with an
-`href` into the dashboard. Reads only `shifts`, `exceptions`, `kiosks`, `closeouts` (index reads).
+`href` into the dashboard; a stopped recompute chain adds a critical `system` item linking to Settings (R-SYS-01).
+Reads only `shifts`, `exceptions`, `kiosks`, `closeouts`, `recomputeJobs`, `recomputeMarks` (index reads).
 
 ### 5.3 Review (exceptions → correction → closeout)
 
@@ -219,9 +235,14 @@ worker's pending rows to `rejected` the same way (audit `kioskEnrollments.cancel
 | `kiosks.issueCredential` | action | A | `{ kioskId }` | `IssuedCredential` (replaces any previous token) |
 | `kiosks.revokeCredential` | mutation | A | `{ kioskId }` | `null` |
 | `kiosks.retire` | mutation | A | `{ kioskId }` | `null` (inactive + revoked) |
-| `kiosks.attempts` | query | A S | `{ date, kioskId? }` | `AttemptsView` |
-| `records.punches` | query | A S V | `{ date, workerId? }` | `PunchRow[]` (newest first, includes voided) |
-| `records.hours` | query | A S V | `{ from, to }` (≤31 days) | `HoursRow[]` |
+| `kiosks.attempts` | query | A S | `{ date, kioskId? }` | `AttemptsView` (newest ≤ `records.maxDayRows`; `truncated` when the day has more) |
+| `records.punches` | query | A S V | `{ date, workerId? }` | `PunchRow[]` (newest first, includes voided; ≤ `records.maxDayRows` scans) |
+| `records.hours` | query | A S V | `{ from, to, cursor? }` (≤31 days) | `HoursPage` (`rows` ≤ `records.hoursPageRows`; follow `cursor` until null) |
+
+`records.hours` reads only rows with a punch (`shifts.by_date_punches`); the cursor is opaque and only
+valid for the same `from`/`to` (`INVALID_ARGUMENT` otherwise). The dashboard subscribes to every page
+and joins them sorted by date, then name. `HoursRow.inProgress` marks a shift still in progress
+(R-HOURS-05); the CSV note then reads "still clocked in; hours not final".
 
 Token = `C.kioskProtocol.credentialPrefix` + base64url(32 random bytes) (43 chars), generated in the
 action with `crypto.getRandomValues`; only `sha256(token)` hex is stored.
@@ -247,6 +268,10 @@ retry with backoff 5 s → 5 min (×2, jitter ±20%).
 
 **Clock (every request).** `offsetMs = X-Kiosk-Clock-Ms − serverNow`. Stored on the kiosk
 (`clock.offsetMs`, `observedAt`). `|offsetMs| > C.clock.maxSkewMs` → `clock_skew` warning (R-CLOCK-01).
+The kiosk row is written only when status/warnings, `ntpSynced`, a health field other than
+`reportedAt`/`lastScanAt`/`queuedAttempts` change, or `offsetMs` moves by ≥ `kioskHealth.clockWriteDeltaMs`;
+otherwise `lastSeenAt`/`observedAt`/those health fields refresh at most every `kioskHealth.contactWriteMs`
+(R-KIOSK-04, `domain/kiosk.ts contactNeedsWrite`).
 Missing/invalid header → 400.
 
 ### 6.1 `POST /heartbeat` (every 30 s)
@@ -267,7 +292,7 @@ Missing/invalid header → 400.
   "modelVersion": "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512",
   "rosterSequence": 4530, "rosterAppliedSequence": 4521, "supervisorsDigest": "9f2c…" }
 ```
-Server sets `lastSeenAt`, `health`, `clock`, recomputes `status`/`warnings`. `matchThreshold`/`minMargin`
+Server sets `lastSeenAt`, `health`, `clock`, recomputes `status`/`warnings` (written per R-KIOSK-04). `matchThreshold`/`minMargin`
 are the kiosk override or the constant default. `clockStatus`: `"ok"` or `"skewed"`. Heartbeat is the
 only write that refreshes `lastSeenAt` (health checks must be read-only elsewhere, vision.md #6).
 
@@ -626,7 +651,9 @@ hoursCsv(rows: HoursRow[], tz: string): string                                  
 ```
 `convex/`: `http.ts` (kiosk routes), `engine.ts` (recompute + upsert exceptions per R-EXC-03/04),
 crons (`engine` 5 min, `kiosks.refreshStatus` 5 min, `alerts.check` 15 min, `access.expireSessions`
-1 min, `kioskEnrollments.expire` 1 h), `alerts.ts` (Resend email through the `alertEmails` outbox with
+1 min, `kioskEnrollments.expire` 1 h, `retention.pruneAttempts` daily at `retention.pruneHourUtc` UTC:
+recognition attempts older than `retention.recognitionAttemptDays`, `retention.pruneBatch` per
+transaction, R-RETAIN-01), `jobs.ts` (tracked recompute chains, R-SYS-01), `alerts.ts` (Resend email through the `alertEmails` outbox with
 retries, R-ALERT-03; env `RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`, `SITE_URL`; unset →
 log only, no rows; the alerts cron also reschedules lost deliveries and deletes old rows),
 `activity.ts` (§6.8), `importV1.ts`, `devtools.ts`.

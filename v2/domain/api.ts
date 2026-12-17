@@ -124,7 +124,7 @@ export interface DepartmentRow {
 }
 
 export interface AttentionItem {
-  kind: "exception" | "kiosk" | "closeout" | "purge" | "enrollment";
+  kind: "exception" | "kiosk" | "closeout" | "purge" | "enrollment" | "system";
   severity: Severity;
   /** Plain-language one-liner composed by the backend. */
   label: string;
@@ -424,8 +424,11 @@ export interface AttemptStats {
 
 export interface AttemptsView {
   date: FactoryDate;
+  /** Newest first, at most `records.maxDayRows`; the stats cover the same rows. */
   attempts: AttemptRow[];
   stats: AttemptStats;
+  /** The day has more attempts than `records.maxDayRows`; only the newest are shown. */
+  truncated: boolean;
 }
 
 // ---------------------------------------------------------------- records
@@ -475,4 +478,23 @@ export interface HoursRow {
   hoursMs: number | null;
   withheld: WithheldReason[];
   overnightFrom: FactoryDate | null;
+  /**
+   * Still clocked in and not overdue yet: the only reason hours are withheld is today's open clock-in, it is under
+   * `shift.maxShiftHours` old, and no "still clocked in" exception was raised (R-EXC-MCO-01, R-HOURS-05).
+   */
+  inProgress: boolean;
+}
+
+/** One page of the hours export; `cursor` null = the last page (CONTRACT 5.5). */
+export interface HoursPage {
+  rows: HoursRow[];
+  cursor: string | null;
+}
+
+/** Tracked recompute chains (R-SYS-01): `stopped` ones failed or were canceled and no longer block closeout. */
+export interface RecomputeStatusView {
+  running: number;
+  stopped: number;
+  /** When the oldest stopped chain last made progress. */
+  stoppedSince: EpochMs | null;
 }

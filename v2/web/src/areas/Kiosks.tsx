@@ -401,6 +401,7 @@ function RecognitionBody({ view }: { view: AttemptsView }) {
           </p>
         )}
         <ScoreHistogram buckets={s.scoreBuckets} threshold={view.attempts[0]?.threshold ?? R.matchThreshold} />
+        {view.truncated && <p className="mt-3 text-[13px] text-muted">Busy day: these counts cover the latest {s.total} scans only.</p>}
       </div>
       <div>
         <h3 className="mb-2 text-sm font-semibold">Not matched, latest first</h3>

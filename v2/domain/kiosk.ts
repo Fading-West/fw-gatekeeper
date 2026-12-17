@@ -38,6 +38,41 @@ export function kioskState(k: KioskHealthInput, now: EpochMs): { status: KioskSt
   return { status, warnings };
 }
 
+/** What a kiosk request may change on the stored kiosk row. */
+export interface KioskContact {
+  status: KioskStatus;
+  warnings: KioskWarning[];
+  lastSeenAt: EpochMs | null;
+  health: (KioskHealth & { reportedAt: EpochMs }) | null;
+  clock: { offsetMs: number; ntpSynced: boolean; observedAt: EpochMs } | null;
+}
+
+/** Health fields that change with every scan or upload; they are only refreshed with last contact (R-KIOSK-04). */
+const BUSY_HEALTH = new Set(["reportedAt", "lastScanAt", "queuedAttempts"]);
+
+/**
+ * R-KIOSK-04: whether a kiosk request has to write the kiosk row. Every write re-runs the dashboard's live queries, so a
+ * request that only moves timestamps writes at most once per `kioskHealth.contactWriteMs`. Status, warnings, sync
+ * state, a clock offset change of `kioskHealth.clockWriteDeltaMs` or more, and any other health change write at once.
+ */
+export function contactNeedsWrite(stored: KioskContact, next: KioskContact, now: EpochMs): boolean {
+  const coarse = (at: EpochMs | null | undefined) => at == null || now - at >= C.kioskHealth.contactWriteMs;
+  if (next.status !== stored.status || next.warnings.join() !== stored.warnings.join()) return true;
+  if (next.lastSeenAt !== stored.lastSeenAt && coarse(stored.lastSeenAt)) return true;
+  if (next.clock && (!stored.clock || next.clock.ntpSynced !== stored.clock.ntpSynced ||
+    Math.abs(next.clock.offsetMs - stored.clock.offsetMs) >= C.kioskHealth.clockWriteDeltaMs || coarse(stored.clock.observedAt))) return true;
+  if (next.health) {
+    if (!stored.health) return true;
+    const h = next.health as unknown as Record<string, unknown>;
+    const o = stored.health as unknown as Record<string, unknown>;
+    const keys = new Set([...Object.keys(h), ...Object.keys(o)]);
+    const changed = [...keys].filter((k) => JSON.stringify(h[k]) !== JSON.stringify(o[k]));
+    if (changed.some((k) => !BUSY_HEALTH.has(k))) return true;
+    if (changed.length && coarse(stored.health.reportedAt)) return true;
+  }
+  return false;
+}
+
 export type AlertCondition = "offline" | "never_synced" | "device_fault" | "stale" | "queue_backlog" | "clock_skew";
 
 /** R-ALERT-01 conditions for one active kiosk. Offline and stale never fire together. */

@@ -29,9 +29,13 @@ export const list = query({
   handler: async (ctx, { date, status }): Promise<ExceptionView[]> => {
     const me = await requireMember(ctx, ALL);
     requireDate(date);
-    const rows = status === "all"
-      ? await ctx.db.query("exceptions").withIndex("by_date_status", (q) => q.eq("factoryDate", date)).collect()
-      : await ctx.db.query("exceptions").withIndex("by_date_status", (q) => q.eq("factoryDate", date).eq("status", "open")).collect();
+    // Bounded per day (records.maxDayRows), open rows first.
+    const max = C.records.maxDayRows;
+    const rows = await ctx.db.query("exceptions").withIndex("by_date_status", (q) => q.eq("factoryDate", date).eq("status", "open")).take(max);
+    if (status === "all" && rows.length < max) {
+      const others = await ctx.db.query("exceptions").withIndex("by_date_status", (q) => q.eq("factoryDate", date)).take(max + rows.length);
+      rows.push(...others.filter((e) => e.status !== "open").slice(0, max - rows.length));
+    }
     return Promise.all(rows.sort(compareExceptions).map((e) => exceptionView(ctx, e, me.role)));
   },
 });
@@ -83,7 +87,7 @@ export const counts = query({
   handler: async (ctx, { date }): Promise<ExceptionCounts> => {
     await requireMember(ctx, ALL);
     requireDate(date);
-    const open = await ctx.db.query("exceptions").withIndex("by_date_status", (q) => q.eq("factoryDate", date).eq("status", "open")).collect();
+    const open = await ctx.db.query("exceptions").withIndex("by_date_status", (q) => q.eq("factoryDate", date).eq("status", "open")).take(C.records.maxDayRows);
     let oldestUnclosedDate: string | null = null;
     for (let i = 14; i >= 1 && !oldestUnclosedDate; i--) {
       const d = addDays(date, -i);

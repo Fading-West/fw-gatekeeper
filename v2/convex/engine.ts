@@ -8,6 +8,7 @@ import type { EffectivePunch, ScheduleDef } from "../domain/types";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { continueJob, finishJob, startJob } from "./jobs";
 import { getSettings } from "./lib";
 
 export async function activeSchedules(ctx: QueryCtx): Promise<ScheduleDef[]> {
@@ -89,9 +90,11 @@ export async function recomputeWorker(
     const store = shouldStoreShift(result) && (date <= today || result.shift.punchCount > 0);
     if (store) {
       const scheduleCandidates = result.scheduleCandidates.map(({ _id, name, days, start, end, department }) => ({ id: _id, name, days, start, end, department }));
-      const row = { workerId, factoryDate: date, ...result.shift, scheduleCandidates, computedAt: now };
-      if (existing) await ctx.db.patch(existing._id, row);
-      else await ctx.db.insert("shifts", row);
+      const row = { workerId, factoryDate: date, ...result.shift, scheduleCandidates };
+      // An unchanged row is not rewritten (no computedAt-only writes): every write re-runs the dashboard's queries.
+      // Freshness after a cron pass comes from recomputeMarks instead (R-CLOSE-04).
+      if (!existing) await ctx.db.insert("shifts", { ...row, computedAt: now });
+      else if (!sameShift(existing, row)) await ctx.db.patch(existing._id, { ...row, computedAt: now });
     } else if (existing) {
       await ctx.db.delete(existing._id);
     }
@@ -101,20 +104,33 @@ export async function recomputeWorker(
   }
 }
 
+/** The stored row equals the fresh result apart from bookkeeping (`_id`, `_creationTime`, `computedAt`). */
+export function sameShift(existing: Doc<"shifts">, row: Omit<Doc<"shifts">, "_id" | "_creationTime" | "computedAt">): boolean {
+  const stored: Record<string, unknown> = { ...existing };
+  for (const k of ["_id", "_creationTime", "computedAt"]) delete stored[k];
+  return canonicalJson(stored) === canonicalJson(row);
+}
+
 /** Effective-punch write for (W, D): recompute D-1..D+1 (CONTRACT 4). */
 export const recomputeAround = (ctx: MutationCtx, workerId: Id<"workers">, date: string, now?: number) =>
   recomputeWorker(ctx, workerId, [addDays(date, -1), date, addDays(date, 1)], now);
 
 /**
  * Recompute every active worker on `dates`, 50 per transaction, continuing via the scheduler. With `forward`
- * (R-SCHED-04), each worker's own rows after today also go to its paged `recomputeWorkerLater` job, so a transaction
- * stays bounded however many future dates the workers have.
- * The token clears with the last worker page; closeouts also wait for the counted per-worker chains (startWorkerLater).
+ * (R-SCHED-04), each worker's own rows after today also go to its paged `recomputeWorkerLater` chain, so a transaction
+ * stays bounded however many future dates the workers have. A tracked chain (`jobId`, see jobs.ts) is what closeout
+ * completion waits for (R-CLOSE-04); each worker's later-dates chain is tracked on its own.
+ * `markFrom` (the engine cron): when the last page is done, record that every active worker's row on `dates` was
+ * evaluated at or after that instant (recomputeMarks).
+ * `token` is accepted from steps scheduled before chains were tracked, and ignored.
  */
 export const recomputeBatch = internalMutation({
-  args: { dates: v.array(v.string()), cursor: v.union(v.string(), v.null()), token: v.optional(v.string()), forward: v.optional(v.boolean()) },
+  args: {
+    dates: v.array(v.string()), cursor: v.union(v.string(), v.null()), token: v.optional(v.string()), forward: v.optional(v.boolean()),
+    jobId: v.optional(v.id("recomputeJobs")), markFrom: v.optional(v.number()),
+  },
   returns: v.null(),
-  handler: async (ctx, { dates, cursor, token, forward }) => {
+  handler: async (ctx, { dates, cursor, forward, jobId, markFrom }) => {
     const page = await ctx.db.query("workers").withIndex("by_active", (q) => q.eq("active", true))
       .paginate({ cursor, numItems: C.engine.recomputeBatchWorkers });
     const now = Date.now();
@@ -127,14 +143,28 @@ export const recomputeBatch = internalMutation({
         await startWorkerLater(ctx, w._id, after);
       }
     }
-    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates, cursor: page.continueCursor, token, forward });
-    else if (token) {
-      const { doc } = await getSettings(ctx);
-      if (doc?.scheduleRecompute === token) await ctx.db.patch(doc._id, { scheduleRecompute: null });
+    if (!page.isDone) {
+      if (markFrom !== undefined) await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates, cursor: page.continueCursor, markFrom });
+      else await continueJob(ctx, jobId, { kind: "batch", dates, cursor: page.continueCursor, forward: forward ?? false });
+      return null;
     }
+    if (markFrom !== undefined) for (const date of dates) await markEvaluated(ctx, date, markFrom);
+    await finishJob(ctx, jobId);
     return null;
   },
 });
+
+/** recomputeMarks: the cron evaluated every row of `date` at or after `at` (kept monotonic). */
+async function markEvaluated(ctx: MutationCtx, date: string, at: number) {
+  const mark = await ctx.db.query("recomputeMarks").withIndex("by_date", (q) => q.eq("factoryDate", date)).unique();
+  if (!mark) await ctx.db.insert("recomputeMarks", { factoryDate: date, evaluatedAt: at });
+  else if (mark.evaluatedAt < at) await ctx.db.patch(mark._id, { evaluatedAt: at });
+}
+
+/** When the engine cron last evaluated every row of `date` (0 = never). */
+export async function evaluatedAt(ctx: QueryCtx, date: string): Promise<number> {
+  return (await ctx.db.query("recomputeMarks").withIndex("by_date", (q) => q.eq("factoryDate", date)).unique())?.evaluatedAt ?? 0;
+}
 
 const LATER_PAGE = 25;
 
@@ -144,35 +174,24 @@ const LATER_PAGE = 25;
  * far ahead the dates are (v1 accepted future-dated punches). Used by the v1 importer after a department change.
  */
 export const recomputeWorkerLater = internalMutation({
-  args: { workerId: v.id("workers"), after: v.string() },
+  args: { workerId: v.id("workers"), after: v.string(), jobId: v.optional(v.id("recomputeJobs")) },
   returns: v.null(),
-  handler: async (ctx, { workerId, after }) => {
+  handler: async (ctx, { workerId, after, jobId }) => {
     const page = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).gt("factoryDate", after)).take(LATER_PAGE);
     const now = Date.now();
     for (const s of page) await recomputeWorker(ctx, workerId, [s.factoryDate], now);
-    if (page.length === LATER_PAGE) {
-      await ctx.scheduler.runAfter(0, internal.engine.recomputeWorkerLater, { workerId, after: page[page.length - 1].factoryDate });
-    } else {
-      await countForwardJobs(ctx, -1); // the chain is done
-    }
+    if (page.length === LATER_PAGE) await continueJob(ctx, jobId, { kind: "worker", workerId, after: page[page.length - 1].factoryDate });
+    else await finishJob(ctx, jobId);
     return null;
   },
 });
 
 /**
- * Start a worker's forward chain in the caller's transaction and count it, so closeout completion waits until every
- * chain is done (R-CLOSE-04): across factory midnight a pending future date becomes today before its job runs.
+ * Start a worker's tracked forward chain in the caller's transaction, so closeout completion waits until it is done
+ * (R-CLOSE-04): across factory midnight a pending future date becomes today before its job runs.
  */
 export async function startWorkerLater(ctx: MutationCtx, workerId: Id<"workers">, after: string) {
-  await countForwardJobs(ctx, 1);
-  await ctx.scheduler.runAfter(0, internal.engine.recomputeWorkerLater, { workerId, after });
-}
-
-async function countForwardJobs(ctx: MutationCtx, delta: number) {
-  const { doc } = await getSettings(ctx);
-  const forwardJobs = Math.max(0, (doc?.forwardJobs ?? 0) + delta);
-  if (doc) await ctx.db.patch(doc._id, { forwardJobs });
-  else await ctx.db.insert("settings", { key: "factory", factoryName: "", timezone: C.factory.defaultTimezone, forwardJobs });
+  await startJob(ctx, { kind: "worker", workerId, after });
 }
 
 /**
@@ -187,7 +206,8 @@ export const tick = internalMutation({
     const now = Date.now();
     const today = factoryDateOf(now, timezone);
     const dates = [addDays(today, -1), today];
-    await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates, cursor: null });
+    // markFrom = now: the batch pages run later, and this transaction recomputes the inactive open rows below at `now`.
+    await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates, cursor: null, markFrom: now });
     const open = new Set<Id<"workers">>();
     for (const date of dates) {
       for (const s of await ctx.db.query("shifts").withIndex("by_date", (q) => q.eq("factoryDate", date)).collect()) {
@@ -199,13 +219,8 @@ export const tick = internalMutation({
   },
 });
 
-/** Schedule a forward recompute after schedule edits (R-SCHED-04). */
+/** Schedule a forward recompute after schedule edits (R-SCHED-04). Closeout completion waits for it (R-CLOSE-04). */
 export async function scheduleForwardRecompute(ctx: MutationCtx) {
-  // Closeout completion is refused until the last batch clears this token (a schedule can make workers expected).
-  const token = crypto.randomUUID();
-  const { doc } = await getSettings(ctx);
-  if (doc) await ctx.db.patch(doc._id, { scheduleRecompute: token });
-  else await ctx.db.insert("settings", { key: "factory", factoryName: "", timezone: C.factory.defaultTimezone, scheduleRecompute: token });
   const today = factoryDateOf(Date.now(), (await getSettings(ctx)).timezone);
-  await ctx.scheduler.runAfter(0, internal.engine.recomputeBatch, { dates: [today], cursor: null, token, forward: true });
+  await startJob(ctx, { kind: "batch", dates: [today], cursor: null, forward: true });
 }
