@@ -1,8 +1,9 @@
 // Workers, enrollment templates and biometric purge (CONTRACT 5.4, R-BIO-*, R-ENROLL-*). Owner: builder A.
-import { v } from "convex/values";
-import type { SaveTemplateResult, ShiftView, WorkerDetail, WorkerRow } from "../domain/api";
+import { ConvexError, v } from "convex/values";
+import type { ApiError, RosterImportResult, RosterImportRow, SaveTemplateResult, ShiftView, WorkerDetail, WorkerRow } from "../domain/api";
 import { C } from "../domain/constants";
 import { resolveSchedule } from "../domain/engine";
+import { type ExistingWorker, matchWorker, nameKey, targetFields } from "../domain/roster";
 import { daySpan, factoryDateOf } from "../domain/time";
 import type { ShiftInterval } from "../domain/types";
 import { consistencyGate, meanTemplate } from "../face/web/math";
@@ -46,16 +47,70 @@ export async function recomputeWorkerForward(ctx: MutationCtx, workerId: Id<"wor
   await recomputeWorker(ctx, workerId, [today, ...later.map((s) => s.factoryDate)], now);
 }
 
-export async function insertWorker(ctx: MutationCtx, a: { name: string; employeeId?: string | null; department: string }, joinedAt = Date.now()) {
+type WorkerFields = { name: string; employeeId: string | null; department: string };
+type NewWorker = { name: string; employeeId?: string | null; department: string };
+
+/** `create`'s checks (name, employee ID normalized and free). Reads only: it throws before anything is written. */
+async function checkNewWorker(ctx: QueryCtx, a: NewWorker): Promise<WorkerFields> {
   const employeeId = normalizeEmployeeId(a.employeeId);
   await assertEmployeeIdFree(ctx, employeeId);
+  return { name: requireText(a.name, "Name"), employeeId, department: a.department.trim() };
+}
+
+export async function insertWorker(ctx: MutationCtx, a: NewWorker, joinedAt = Date.now()) {
+  const fields = await checkNewWorker(ctx, a);
   const workerId = await ctx.db.insert("workers", {
-    name: requireText(a.name, "Name"), employeeId, department: a.department.trim(), active: true, joinedAt, deactivatedAt: null,
+    ...fields, active: true, joinedAt, deactivatedAt: null,
     rosterSequence: await bumpRoster(ctx), template: null, biometricsPurgedAt: null, enrollRequestKey: null, legacyId: null,
   });
   // S4: store today's row now, so a closeout before the next cron tick sees the new worker.
   await recomputeWorkerForward(ctx, workerId);
   return workerId;
+}
+
+/** `workers.create` and each new row of `importRoster`: insert, recompute, audit. */
+async function createWorker(ctx: MutationCtx, actor: Doc<"members">, a: NewWorker, details: object = a) {
+  const workerId = await insertWorker(ctx, a);
+  await audit(ctx, { actor: memberActor(actor), action: "workers.create", targetTable: "workers", targetId: workerId, details });
+  return workerId;
+}
+
+/**
+ * `workers.update`'s checks: the stored values after trimming/uppercasing, null when nothing changes (an unchanged save
+ * writes nothing). Reads only: refusals (R-AUTH-01, EMPLOYEE_ID_TAKEN) throw before anything is written.
+ */
+async function checkWorkerUpdate(
+  ctx: QueryCtx, actor: Doc<"members">, w: Doc<"workers">, a: { name?: string; employeeId?: string | null; department?: string },
+): Promise<WorkerFields | null> {
+  const employeeId = a.employeeId === undefined ? w.employeeId : normalizeEmployeeId(a.employeeId);
+  const next = {
+    name: a.name === undefined ? w.name : requireText(a.name, "Name"),
+    employeeId, department: a.department === undefined ? w.department : a.department.trim(),
+  };
+  // An unchanged save writes nothing: no roster bump, no audit, no feed item (v1 convex/workers.ts:397-403).
+  if (next.name === w.name && next.employeeId === w.employeeId && next.department === w.department) return null;
+  // R-AUTH-01 (v1 convex/workers.ts:336-342): only an admin changes identity or department; an unchanged value is fine.
+  if (actor.role !== "admin") fail("FORBIDDEN", "Only an admin can change a worker's name, employee ID or department.");
+  if (employeeId !== w.employeeId) await assertEmployeeIdFree(ctx, employeeId, w._id);
+  return next;
+}
+
+/** Write a checked update: roster bump, forward recompute on a department change, audit. */
+async function applyWorkerUpdate(ctx: MutationCtx, actor: Doc<"members">, w: Doc<"workers">, next: WorkerFields, extra: object = {}) {
+  await ctx.db.patch(w._id, { ...next, rosterSequence: await bumpRoster(ctx) });
+  if (next.department !== w.department) await recomputeWorkerForward(ctx, w._id);
+  await audit(ctx, {
+    actor: memberActor(actor), action: "workers.update", targetTable: "workers", targetId: w._id,
+    details: { before: { name: w.name, employeeId: w.employeeId, department: w.department }, after: next, ...extra },
+  });
+}
+
+/** `workers.setActive` (admin, checked by the caller): no-op when unchanged; else roster bump, recompute, audit. */
+async function setWorkerActive(ctx: MutationCtx, actor: Doc<"members">, w: Doc<"workers">, active: boolean, details?: object) {
+  if (w.active === active) return;
+  await ctx.db.patch(w._id, { active, deactivatedAt: active ? null : Date.now(), rosterSequence: await bumpRoster(ctx) });
+  await recomputeWorkerForward(ctx, w._id);
+  await audit(ctx, { actor: memberActor(actor), action: active ? "workers.activate" : "workers.deactivate", targetTable: "workers", targetId: w._id, details });
 }
 
 /** R-ENROLL-02/03 + CONTRACT 5.4 checks; returns the mean template. Shared by the dashboard and kiosk enrollment. */
@@ -141,9 +196,7 @@ export const create = mutation({
   args: { name: v.string(), employeeId: v.optional(v.string()), department: v.string() },
   handler: async (ctx, a): Promise<{ workerId: Id<"workers"> }> => {
     const actor = await requireMember(ctx, AS);
-    const workerId = await insertWorker(ctx, a);
-    await audit(ctx, { actor: memberActor(actor), action: "workers.create", targetTable: "workers", targetId: workerId, details: a });
-    return { workerId };
+    return { workerId: await createWorker(ctx, actor, a) };
   },
 });
 
@@ -152,24 +205,8 @@ export const update = mutation({
   handler: async (ctx, a): Promise<null> => {
     const actor = await requireMember(ctx, AS);
     const w = await getWorker(ctx, a.workerId);
-    const employeeId = a.employeeId === undefined ? w.employeeId : normalizeEmployeeId(a.employeeId);
-    const next = {
-      name: a.name === undefined ? w.name : requireText(a.name, "Name"),
-      employeeId, department: a.department === undefined ? w.department : a.department.trim(),
-    };
-    // An unchanged save writes nothing: no roster bump, no audit, no feed item (v1 convex/workers.ts:397-403).
-    if (next.name === w.name && next.employeeId === w.employeeId && next.department === w.department) return null;
-    // R-AUTH-01 (v1 convex/workers.ts:336-342): only an admin changes identity or department; an unchanged value is fine.
-    if (actor.role !== "admin" && (next.name !== w.name || next.employeeId !== w.employeeId || next.department !== w.department)) {
-      fail("FORBIDDEN", "Only an admin can change a worker's name, employee ID or department.");
-    }
-    if (employeeId !== w.employeeId) await assertEmployeeIdFree(ctx, employeeId, w._id);
-    await ctx.db.patch(w._id, { ...next, rosterSequence: await bumpRoster(ctx) });
-    if (next.department !== w.department) await recomputeWorkerForward(ctx, w._id);
-    await audit(ctx, {
-      actor: memberActor(actor), action: "workers.update", targetTable: "workers", targetId: w._id,
-      details: { before: { name: w.name, employeeId: w.employeeId, department: w.department }, after: next },
-    });
+    const next = await checkWorkerUpdate(ctx, actor, w, a);
+    if (next) await applyWorkerUpdate(ctx, actor, w, next);
     return null;
   },
 });
@@ -178,11 +215,7 @@ export const setActive = mutation({
   args: { workerId: v.id("workers"), active: v.boolean() },
   handler: async (ctx, { workerId, active }): Promise<null> => {
     const actor = await requireMember(ctx, A);
-    const w = await getWorker(ctx, workerId);
-    if (w.active === active) return null;
-    await ctx.db.patch(w._id, { active, deactivatedAt: active ? null : Date.now(), rosterSequence: await bumpRoster(ctx) });
-    await recomputeWorkerForward(ctx, w._id);
-    await audit(ctx, { actor: memberActor(actor), action: active ? "workers.activate" : "workers.deactivate", targetTable: "workers", targetId: w._id });
+    await setWorkerActive(ctx, actor, await getWorker(ctx, workerId), active);
     return null;
   },
 });
@@ -222,5 +255,91 @@ export const purgeBiometrics = mutation({
       });
     }
     return { purgedAt: now };
+  },
+});
+
+// ---------------------------------------------------------------- roster import (People > Import workers)
+
+const importRow = v.object({
+  key: v.number(), name: v.string(), employeeId: v.union(v.string(), v.null()), department: v.union(v.string(), v.null()),
+  match: v.union(v.id("workers"), v.null()), reactivate: v.boolean(),
+});
+
+const CHANGED = "This worker changed since the preview. Check the preview again.";
+type Existing = ExistingWorker & { doc: Doc<"workers"> };
+const existing = (doc: Doc<"workers">): Existing => ({ workerId: doc._id, name: doc.name, employeeId: doc.employeeId, department: doc.department, active: doc.active, doc });
+
+/**
+ * Matching against the live table (domain/roster.ts matchWorker): IDs by index; names from one scan of the workers
+ * table, made only when a row needs it and kept current with this batch's own writes.
+ */
+function serverLookup(ctx: MutationCtx) {
+  let all: Map<Id<"workers">, Existing> | null = null;
+  const load = async () => (all ??= new Map((await ctx.db.query("workers").collect()).map((d) => [d._id, existing(d)])));
+  return {
+    async match(row: { name: string; employeeId: string | null }) {
+      const byId = row.employeeId
+        ? await ctx.db.query("workers").withIndex("by_employee_id", (q) => q.eq("employeeId", row.employeeId)).first()
+        : null;
+      // A row matched by ID under the same name never needs the name scan.
+      const rows = byId && nameKey(byId.name) === nameKey(row.name) ? [] : [...(await load()).values()];
+      return matchWorker(row, { byId: () => (byId ? existing(byId) : null), byName: (k) => rows.filter((w) => nameKey(w.name) === k) });
+    },
+    async refresh(id: Id<"workers">) {
+      const doc = await ctx.db.get(id);
+      if (all && doc) all.set(id, existing(doc));
+    },
+  };
+}
+
+async function importOne(ctx: MutationCtx, actor: Doc<"members">, row: RosterImportRow, lookup: ReturnType<typeof serverLookup>): Promise<RosterImportResult> {
+  const result = (status: RosterImportResult["status"], workerId: Id<"workers"> | null, message: string | null = null, reactivated = false) =>
+    ({ key: row.key, status, workerId, reactivated, code: null, message });
+  try {
+    // Every check runs before the row's first write, so a refused row (caught below) leaves nothing behind.
+    const name = requireText(row.name, "Name");
+    const employeeId = normalizeEmployeeId(row.employeeId);
+    const m = await lookup.match({ name, employeeId });
+    if (m.kind === "problem") return result("skipped", null, m.message);
+    if (m.kind === "new") {
+      if (row.match !== null) return result("skipped", null, CHANGED);
+      const a = { name, employeeId, department: (row.department ?? "").trim() };
+      const workerId = await createWorker(ctx, actor, a, { ...a, via: "import" });
+      await lookup.refresh(workerId);
+      return result("created", workerId);
+    }
+    const w = m.worker.doc;
+    const t = targetFields({ name, employeeId, department: row.department }, m.worker);
+    // Already as asked (e.g. a retried batch, or the same sheet imported again): nothing to do, whatever the preview said.
+    if (w.active && t.name === w.name && t.employeeId === w.employeeId && t.department === w.department) return result("unchanged", w._id);
+    if (row.match !== w._id) return result("skipped", null, CHANGED);
+    if (!w.active && !row.reactivate) return result("skipped", w._id, `${w.name} is inactive. Choose to reactivate them to import this row.`);
+    const next = await checkWorkerUpdate(ctx, actor, w, t);
+    if (!w.active && actor.role !== "admin") fail("FORBIDDEN", "Only an admin can reactivate a worker.");
+    await setWorkerActive(ctx, actor, w, true, { via: "import" });
+    if (next) await applyWorkerUpdate(ctx, actor, w, next, { via: "import" });
+    await lookup.refresh(w._id);
+    return result("updated", w._id, null, !w.active);
+  } catch (e) {
+    if (!(e instanceof ConvexError)) throw e;
+    const d = e.data as ApiError;
+    return { ...result("failed", null, d.message), code: d.code };
+  }
+}
+
+/**
+ * People > Import workers: up to `rosterImport.batchRows` rows per call. Each row goes through `create`'s or `update`'s
+ * checks, writes and audit (and `setActive`'s for an opted-in reactivation, admin only); a refused or changed row is
+ * reported in its result and the rest of the batch still applies. Idempotent: a row already as asked is "unchanged".
+ */
+export const importRoster = mutation({
+  args: { rows: v.array(importRow) },
+  handler: async (ctx, { rows }): Promise<RosterImportResult[]> => {
+    const actor = await requireMember(ctx, AS);
+    if (rows.length === 0 || rows.length > C.rosterImport.batchRows) fail("INVALID_ARGUMENT", `Send 1 to ${C.rosterImport.batchRows} rows at a time.`);
+    const lookup = serverLookup(ctx);
+    const out: RosterImportResult[] = [];
+    for (const row of rows) out.push(await importOne(ctx, actor, row, lookup));
+    return out;
   },
 });

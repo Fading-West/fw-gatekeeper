@@ -1,0 +1,180 @@
+// Roster import parsing and matching (domain/roster.ts): header detection, name forms, numeric IDs, blank rows,
+// duplicates, mapping overrides, CSV quoting, pasted cells, and the preview plan.
+import { describe, expect, test } from "vitest";
+import {
+  columnLabels, detectMapping, employeeIdOf, extractRows, flipName, idText, parseDelimited, parseText, planImport, templateCsv,
+  type ExistingWorker, type Grid, type PlanOptions,
+} from "./roster";
+
+const rowsOf = (grid: Grid) => extractRows(grid, detectMapping(grid));
+const OPTS: PlanOptions = { defaultDepartment: "", canChangeExisting: true, departments: [] };
+const W = (workerId: string, name: string, employeeId: string | null, department: string, active = true): ExistingWorker =>
+  ({ workerId, name, employeeId, department, active });
+
+describe("delimited text", () => {
+  test("CSV quoting: commas, doubled quotes, line breaks inside quotes, CRLF, BOM", () => {
+    const csv = '\ufeffName,Employee ID,Department\r\n"Ruiz, Ana",E1,"Paint ""A"""\r\n"Line\nBreak",E2,Yard\r\n';
+    expect(parseText(csv, "file")).toEqual([
+      ["Name", "Employee ID", "Department"], ["Ruiz, Ana", "E1", 'Paint "A"'], ["Line\nBreak", "E2", "Yard"],
+    ]);
+  });
+
+  test("semicolon CSV (European Excel) is detected from the first line", () => {
+    expect(parseText("Name;Dept\nAna Ruiz;Paint", "file")).toEqual([["Name", "Dept"], ["Ana Ruiz", "Paint"]]);
+  });
+
+  test("pasted Excel cells split on tabs; a pasted list without tabs keeps 'Last, First' in one cell", () => {
+    expect(parseText("Name\tID\nAna Ruiz\t1001\n", "paste")).toEqual([["Name", "ID"], ["Ana Ruiz", "1001"]]);
+    expect(parseText("Ruiz, Ana\nBell, Marcus", "paste")).toEqual([["Ruiz, Ana"], ["Bell, Marcus"]]);
+    expect(parseDelimited('"a\tb"\tc', "\t")).toEqual([["a\tb", "c"]]);
+  });
+});
+
+describe("cells", () => {
+  test("numeric IDs stay text without .0 or exponent; leading zeros kept", () => {
+    expect(idText("1001.0")).toBe("1001");
+    expect(idText("1.2345E+5")).toBe("123450");
+    expect(idText("1.23456789012E+11")).toBe("123456789012");
+    expect(idText(" 007 ")).toBe("007");
+    expect(employeeIdOf(" e-12 ")).toBe("E-12");
+    expect(employeeIdOf("  ")).toBeNull();
+  });
+
+  test("'Last, First' names flip; suffixes and plain names do not", () => {
+    expect(flipName("Ruiz,  Ana")).toBe("Ana Ruiz");
+    expect(flipName("Ruiz Lopez, Ana Maria")).toBe("Ana Maria Ruiz Lopez");
+    expect(flipName("John Smith, Jr.")).toBe("John Smith, Jr.");
+    expect(flipName("Ana Ruiz")).toBe("Ana Ruiz");
+  });
+});
+
+describe("columns", () => {
+  test("finds the heading row below title rows and maps common names case/space/punctuation-insensitively", () => {
+    const grid: Grid = [
+      ["Fading West Roster"], ["Printed 12/1/2026"], [],
+      ["", "EMP #", "Employee Name", "Dept."],
+      ["", "1001", "Ana  Ruiz", " Framing "],
+    ];
+    const m = detectMapping(grid);
+    expect(m).toEqual({ headerRow: 3, columns: { name: 2, first: null, last: null, employeeId: 1, department: 3 } });
+    expect(extractRows(grid, m)).toEqual([{ line: 5, name: "Ana Ruiz", employeeId: "1001", department: "Framing" }]);
+    expect(columnLabels(grid, 3)).toEqual(["Column A", "EMP # (column B)", "Employee Name (column C)", "Dept. (column D)"]);
+  });
+
+  test.each([
+    ["Employee ID"], ["ID"], ["Badge"], ["Employee number"], ["Clock number"], ["Emp #"], ["emp_no"],
+  ])("'%s' is the employee ID", (h) => {
+    expect(detectMapping([["Name", h]]).columns.employeeId).toBe(1);
+  });
+
+  test.each([["Department"], ["Dept"], ["Team"], ["Area"]])("'%s' is the department", (h) => {
+    expect(detectMapping([["Worker", h]]).columns).toMatchObject({ name: 0, department: 1 });
+  });
+
+  test("first + last name columns merge; a full-name column wins when filled", () => {
+    const grid: Grid = [["Last Name", "First Name", "Badge"], ["Ruiz", "Ana", "7"], ["Bell", "Marcus", ""]];
+    expect(rowsOf(grid)).toEqual([
+      { line: 2, name: "Ana Ruiz", employeeId: "7", department: "" },
+      { line: 3, name: "Marcus Bell", employeeId: null, department: "" },
+    ]);
+  });
+
+  test("blank rows are skipped; a names-only list without headings needs no mapping", () => {
+    const grid = parseText("Ruiz, Ana\n\n  \nMarcus   Bell\n", "paste");
+    expect(rowsOf(grid)).toEqual([
+      { line: 1, name: "Ana Ruiz", employeeId: null, department: "" },
+      { line: 4, name: "Marcus Bell", employeeId: null, department: "" },
+    ]);
+  });
+
+  test("headingless cells: the ID-like column, the name column, and a repetitive text column as department", () => {
+    const grid: Grid = [["1001", "Ana Ruiz", "Paint"], ["1002", "Marcus Bell", "Paint"], ["1003", "Dee Walker", "Paint"], ["1004", "Sam Lee", "Yard"]];
+    expect(detectMapping(grid)).toEqual({ headerRow: -1, columns: { name: 1, first: null, last: null, employeeId: 0, department: 2 } });
+  });
+
+  test("a mapping override changes which columns are read", () => {
+    const grid: Grid = [["Name", "Team", "Area"], ["Ana Ruiz", "Blue", "Paint"]];
+    const m = detectMapping(grid);
+    expect(extractRows(grid, m)[0].department).toBe("Blue");
+    expect(extractRows(grid, { ...m, columns: { ...m.columns, department: 2 } })[0].department).toBe("Paint");
+    expect(extractRows(grid, { ...m, columns: { ...m.columns, department: null } })[0].department).toBe("");
+  });
+});
+
+describe("planImport", () => {
+  const existing = [
+    W("w1", "Marcus Bell", "E1001", "Framing"),
+    W("w2", "Priya Nair", null, "Electrical"),
+    W("w3", "Beth Turner", "E1014", "Framing", false),
+    W("w4", "Sam Lee", null, "Yard"),
+    W("w5", "Sam Lee", null, "Paint"),
+    W("w6", "Grace Liu", "E1012", "Electrical"),
+  ];
+  const sheet = (rows: Array<[string, string | null, string]>) => rows.map(([name, employeeId, department], i) => ({ line: i + 2, name, employeeId, department }));
+
+  test("groups rows: new, update (old -> new), unchanged, reactivation (opt-in) and problems", () => {
+    const { rows, notInSheet } = planImport(sheet([
+      ["Nia Okoro", "E2001", "paint"], // new; department spelled as known
+      ["Marcus Bell", "E1001", "Paint"], // by ID: department change
+      ["priya nair", "E1002", ""], // by unique name: gains an ID, keeps department
+      ["Grace Liu", "E1012", "electrical"], // unchanged (case only)
+      ["Beth Turner", "E1014", "Framing"], // inactive: reactivate, off by default
+      ["Sam Lee", null, "Yard"], // two Sam Lees
+      ["", "E3000", "Paint"], // no name
+    ]), existing, { ...OPTS, departments: ["Paint", "Framing"] });
+    expect(rows.map((r) => [r.kind, r.include])).toEqual([
+      ["new", true], ["update", true], ["update", true], ["unchanged", false], ["update", false], ["problem", false], ["problem", false],
+    ]);
+    expect(rows[0]).toMatchObject({ department: "Paint", sendDepartment: "Paint", workerId: null });
+    expect(rows[1].changes).toEqual([{ field: "department", from: "Framing", to: "Paint" }]);
+    expect(rows[2]).toMatchObject({ workerId: "w2", sendDepartment: null, changes: [{ field: "employeeId", from: "", to: "E1002" }] });
+    expect(rows[4]).toMatchObject({ reactivate: true, changes: [{ field: "active", from: "Inactive", to: "Active" }] });
+    expect(rows[5].problem).toBe("2 workers are named Sam Lee. Add their employee IDs to the sheet.");
+    expect(rows[6].problem).toBe("No name for employee ID E3000.");
+    expect(notInSheet.map((w) => w.name)).toEqual(["Sam Lee", "Sam Lee"]);
+  });
+
+  test("an ID that belongs to a different existing worker, or a name whose worker has another ID, is a problem", () => {
+    const { rows } = planImport(sheet([["Grace Liu", "E1001", "Paint"], ["Marcus Bell", "E9", "Paint"]]), existing, OPTS);
+    expect(rows.map((r) => r.problem)).toEqual([
+      "Employee ID E1001 belongs to Marcus Bell, but Grace Liu is a different worker.",
+      "Marcus Bell already has employee ID E1001. Fix the ID in the sheet, or change it on the worker's page first.",
+    ]);
+  });
+
+  test("duplicates in the sheet: exact copies skip quietly, conflicting copies stop every copy", () => {
+    const { rows } = planImport(sheet([
+      ["Nia Okoro", "E7", "Paint"], ["nia okoro", "E7", "paint"], // exact copy
+      ["Ana Ruiz", "E8", "Paint"], ["Dee Walker", "E8", "Paint"], // one ID, two people
+      ["Lee Park", null, "Paint"], ["Lee Park", null, "Yard"], // one name, no IDs
+      ["Marcus Bell", null, "Paint"], ["Marcus Bell", "E1001", "Yard"], // two rows for one worker
+    ]), existing, OPTS);
+    expect(rows.map((r) => [r.kind, r.problem])).toEqual([
+      ["new", null], ["problem", "Same as row 2."],
+      ["problem", "Employee ID is on rows 4, 5 with different details. Keep one."], ["problem", "Employee ID is on rows 4, 5 with different details. Keep one."],
+      ["problem", "Same name on rows 6, 7 without employee IDs to tell them apart."], ["problem", "Same name on rows 6, 7 without employee IDs to tell them apart."],
+      ["problem", "Rows 8 and 9 both match Marcus Bell. Keep one of them."], ["problem", "Rows 8 and 9 both match Marcus Bell. Keep one of them."],
+    ]);
+  });
+
+  test("the department for rows without one applies to new workers only", () => {
+    const rows = sheet([["Nia Okoro", null, ""], ["Priya Nair", null, ""]]);
+    expect(planImport(rows, existing, OPTS).rows.map((r) => [r.kind, r.problem])).toEqual([
+      ["problem", "No department. Pick one for rows without a department."], ["unchanged", null],
+    ]);
+    expect(planImport(rows, existing, { ...OPTS, defaultDepartment: "framing", departments: ["Framing"] }).rows.map((r) => [r.kind, r.department])).toEqual([
+      ["new", "Framing"], ["unchanged", "Electrical"],
+    ]);
+  });
+
+  test("supervisors: changes to existing workers are problems; new and unchanged rows are fine", () => {
+    const { rows } = planImport(sheet([["Marcus Bell", "E1001", "Paint"], ["Grace Liu", "E1012", "Electrical"], ["Nia Okoro", null, "Paint"]]), existing, { ...OPTS, canChangeExisting: false });
+    expect(rows.map((r) => r.kind)).toEqual(["problem", "unchanged", "new"]);
+    expect(rows[0].problem).toMatch(/Only an admin can change/);
+  });
+});
+
+test("template CSV has the expected headings", () => {
+  expect(templateCsv()).toBe("Name,Employee ID,Department\r\n");
+  expect(detectMapping(parseText(templateCsv(), "file"))).toMatchObject({ headerRow: 0, columns: { name: 0, employeeId: 1, department: 2 } });
+});

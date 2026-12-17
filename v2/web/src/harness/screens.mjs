@@ -24,6 +24,25 @@ const consent = async (page) => {
   await page.getByRole("button", { name: "Start camera" }).click();
 };
 
+// A messy pasted roster against the harness workers: a title row, "Last, First" names, an update, an unchanged row,
+// an inactive match, a duplicate ID and rows without a department.
+const ROSTER = [
+  "December roster", "", "Emp #\tName\tDept",
+  "E1001\tBell, Marcus\tPaint", "E1002\tNair, Priya\tElectrical", "1015\tDelgado, Rosa\tPaint", "1016\tNguyen,  Linh\tframing",
+  "E1014\tTurner, Beth\tFraming", "1017\tPark, Jae\t", "1018\tOkafor, Sam\t", "1015\tHaddad, Omar\tPaint", "1019\tLe, Minh\tYard",
+].join("\n");
+const pasteRoster = async (page) => {
+  await page.locator("#import-paste").fill(ROSTER);
+  await page.locator("#import-department").fill("Yard");
+};
+const addAnother = async (page) => {
+  await page.getByRole("button", { name: "Add worker" }).click();
+  await page.getByLabel("Full name").fill("Rosa Delgado");
+  await page.getByLabel("Department").fill("Paint");
+  await page.getByRole("button", { name: "Save and add another" }).click();
+  await page.getByText("Added Rosa Delgado").waitFor();
+};
+
 /** [name, url, optional interaction] */
 const SHOTS = [
   ["login", "/login?signedout=1"],
@@ -39,6 +58,18 @@ const SHOTS = [
   ["review-viewer", "/review?exception=x1&as=viewer"],
   ["people", "/people"],
   ["people-schedules", "/people?tab=schedules"],
+  ["people-add-another", "/people", addAnother],
+  ["people-import", "/people/import"],
+  ["people-import-preview", "/people/import", (p) => pasteRoster(p)],
+  ["people-import-xlsx", "/people/import", async (p) => {
+    await p.locator('input[type="file"]').setInputFiles(fileURLToPath(new URL("../../../spec/fixtures/roster/messy-roster.xlsx", import.meta.url)));
+    await p.getByText("Will update").waitFor();
+  }],
+  ["people-import-summary", "/people/import", async (p) => {
+    await pasteRoster(p);
+    await p.getByRole("button", { name: /^Import \d+ workers$/ }).click();
+    await p.getByText("Import finished").waitFor();
+  }],
   ["worker", "/people/w2"],
   ["enroll-consent", "/people/w9?enroll=1"],
   ["enroll-hint", "/people/w9?enroll=1&face=small", async (p) => (await consent(p), p.waitForTimeout(1500))],
