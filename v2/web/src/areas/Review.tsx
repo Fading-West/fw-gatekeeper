@@ -9,6 +9,7 @@ import { Link, setQuery, useLocation, withQuery } from "../lib/router";
 import { useSession, useToday } from "../lib/session";
 import { addDays, formatDate, formatTime } from "../lib/time";
 import { Boundary, cx, Empty, List, Loading, Pill } from "../ui";
+import { reviewEnabled, AdvisorySlot } from "./review/AdvisorySlot";
 import { CloseoutPanel, CloseoutSummary } from "./review/Closeout";
 import { ExceptionPanel } from "./review/Detail";
 import { STATUS_PILL } from "./review/shared";
@@ -47,6 +48,7 @@ export default function Review() {
         </Boundary>
       </div>
 
+      {reviewEnabled && <AdvisorySlot date={date} from={addDays(today, -6)} to={today} />}
       <div className={cx("grid grid-cols-1 gap-6 lg:mt-4 lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]", !focused && "mt-4")}>
         <div className={cx("min-w-0", focused && "hidden lg:block")}>
           <Boundary>
@@ -135,8 +137,8 @@ function Queue({ date, selected, showAll, type }: { date: FactoryDate; selected:
       ) : list.length === 0 && type ? (
         <Empty title="None of this kind left.">Show every kind to see the rest of the day.</Empty>
       ) : list.length === 0 ? (
-        <Empty title={showAll ? `Nothing was flagged on ${formatDate(date)}.` : "All clear."}>
-          {showAll ? "No problems were found for this day." : "Nothing left to review for this day. Sign it off when the shift is over."}
+        <Empty title={reviewEnabled ? "No exceptions in this list." : showAll ? `Nothing was flagged on ${formatDate(date)}.` : "All clear."}>
+          {reviewEnabled ? "Check sign-off and any advisories separately." : showAll ? "No problems were found for this day." : "Nothing left to review for this day. Sign it off when the shift is over."}
         </Empty>
       ) : (
         <List>

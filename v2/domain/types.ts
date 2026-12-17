@@ -266,7 +266,7 @@ export type AttemptDecision =
 export type CloseoutStatus = "open" | "completed" | "reopened";
 
 export interface SignedEvidence {
-  version: 2;
+  version: 2 | 3;
   digest: string;
   punches: number;
   corrections: number;

@@ -247,7 +247,7 @@ export interface BlockerView {
 }
 
 export type EvidenceComparison =
-  | { status: "not_applicable" }
+  | { status: "not_applicable"; reason?: "legacy" }
   | { status: "unchanged"; signed: SignedEvidence; current: SignedEvidence }
   | { status: "changed"; signed: SignedEvidence; current: SignedEvidence };
 

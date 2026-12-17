@@ -220,6 +220,13 @@ const CORRECTIONS: CorrectionView[] = [
   },
 ];
 
+// The warning, its scan links and the existing x3 exception share these exact events.
+const repeated = {
+  worker: worker("w3"),
+  first: punch("p31", "w3", "in", TODAY, "06:58", { score: 0.71 }),
+  second: punch("p32", "w3", "in", TODAY, "07:01", { kioskName: "Shop Floor East", score: 0.66 }),
+};
+
 function detail(exceptionId: string): ExceptionDetail {
   const ex = EXCEPTIONS.find((e) => e.exceptionId === exceptionId) ?? EXCEPTIONS[0];
   const k = ex.workerId ?? "w6";
@@ -227,7 +234,7 @@ function detail(exceptionId: string): ExceptionDetail {
   const punches: Record<string, EvidencePunch[]> = {
     x1: prev,
     x2: [...prev, punch("p20", k, "in", TODAY, "07:34", { score: 0.74 })],
-    x3: [...prev, punch("p31", k, "in", TODAY, "06:58", { score: 0.71 }), punch("p32", k, "in", TODAY, "07:01", { kioskName: "Shop Floor East", score: 0.66 })],
+    x3: [...prev, repeated.first, repeated.second],
     x6: [punch("p40", k, "in", TODAY, "06:55", { kioskName: "Shop Floor East", clockSuspect: true })],
     x8: [punch("p50", k, "in", YDAY, "06:54"), punch("p51", k, "in", TODAY, "06:55")],
   };
@@ -253,12 +260,13 @@ function closeout(date: FactoryDate): CloseoutView {
       ],
       blockerDigest: "d1", canComplete: false, current: SNAP, signed: null, evidence: { status: "not_applicable" }, completedAt: null, completedByName: null, history: [],
     };
-  const signed = { version: 2 as const, digest: "a", punches: 24, corrections: 1, crossDay: 0 };
   const changed = date === YDAY;
+  const count = punchRows(date).length;
+  const signed = { version: 3 as const, digest: "a", punches: count - Number(changed), corrections: 0, crossDay: 0 };
   return {
     date, status: "completed", revision: 3, notes: "Dee forgot to clock out; confirmed 3:30 PM with her lead.", acknowledged: true, acknowledgementStale: false,
-    blockers: [], blockerDigest: "d0", canComplete: true, current: { ...SNAP, openExceptions: 0, criticalExceptions: 0, missing: 0, notYetDue: 0 },
-    signed: SNAP, evidence: changed ? { status: "changed", signed, current: { ...signed, digest: "b", corrections: 2 } } : { status: "unchanged", signed, current: signed },
+    blockers: [], blockerDigest: "d0", canComplete: true, current: { ...SNAP, corrections: 0, openExceptions: 0, criticalExceptions: 0, missing: 0, notYetDue: 0 },
+    signed: { ...SNAP, corrections: 0 }, evidence: changed ? { status: "changed", signed, current: { ...signed, digest: "b", punches: count } } : { status: "unchanged", signed, current: signed },
     completedAt: at(date, "16:05"), completedByName: "Dana Lee",
     history: [
       { action: "complete", actorName: "Dana Lee", at: at(date, "16:05"), notes: "Dee forgot to clock out; confirmed 3:30 PM with her lead." },
@@ -271,20 +279,34 @@ function closeout(date: FactoryDate): CloseoutView {
 // ---------------------------------------------------------------- records
 
 function punchRows(date: FactoryDate): PunchRow[] {
-  const rows: PunchRow[] = TODAY_WORKERS.filter((w) => w.firstInAt).map((w, i) => {
-    const wr = worker(w.workerId);
-    return {
-      ref: `p:r${i}`, punchId: id(`r${i}`), correctionId: null, workerId: w.workerId, workerName: w.name, employeeId: wr.employeeId, department: w.department,
-      type: "in", occurredAt: w.firstInAt! + (date === TODAY ? 0 : at(date, "00:00") - at(TODAY, "00:00")), factoryDate: date,
-      source: "face", kioskName: i % 3 ? "Shop Floor East" : "Main Entry", supervisorName: null, score: 0.6 + (i % 4) * 0.04, liveness: "not_checked",
-      voided: false, clockSuspect: w.workerId === "w12",
-    };
-  });
-  rows.push(
-    { ...rows[2], ref: "p:p32", punchId: id("p32"), occurredAt: at(date, "07:01"), voided: true, kioskName: "Shop Floor East" },
-    { ...rows[0], ref: "c:c1", punchId: null, correctionId: id("c1"), workerId: id("w1"), workerName: "Marcus Bell", department: "Framing", occurredAt: at(date, "07:00"), source: "correction", kioskName: null, score: null, voided: true },
-    { ...rows[5], ref: "p:m1", punchId: id("m1"), workerId: id("w11"), workerName: "Omar Haddad", department: "Paint", type: "out", occurredAt: at(date, "09:10"), source: "manual", kioskName: "Main Entry", supervisorName: "Dana Lee", score: null },
-  );
+  const rows: PunchRow[] = [];
+  function add(w: WorkerRow, event: EvidencePunch, supervisorName: string | null = null) {
+    rows.push({ ...event, workerId: w.workerId, workerName: w.name, employeeId: w.employeeId,
+      department: w.department, supervisorName, liveness: "not_checked" });
+  }
+  if (date === TODAY) {
+    for (const w of TODAY_WORKERS) {
+      if (!w.firstInAt || w.workerId === repeated.worker.workerId) continue;
+      const suspect = w.workerId === "w12";
+      add(worker(w.workerId), { ...punch(suspect ? "p40" : w.workerId, w.workerId, "in", date, "00:00"),
+        occurredAt: w.firstInAt, clockSuspect: suspect, kioskName: suspect ? "Shop Floor East" : "Main Entry" });
+    }
+    add(repeated.worker, repeated.first);
+    add(repeated.worker, repeated.second);
+    add(worker("w1"), { ...punch("c1", "w1", "in", date, "07:00"), ref: "c:c1", punchId: null,
+      correctionId: id("c1"), source: "correction", kioskName: null, score: null, voided: true });
+    add(worker("w11"), punch("m1", "w11", "out", date, "09:10",
+      { source: "manual", kioskName: "Main Entry", score: null }), "Dana Lee");
+  } else {
+    // Historical scan log and signed evidence must agree with the previewed days.
+    for (const r of hours(date, date)) {
+      for (const [type, time] of [["in", r.firstInAt], ["out", r.lastOutAt]] as const) {
+        if (time !== null) add(worker(r.workerId), {
+          ...punch(`${date}-${r.workerId}-${type}`, r.workerId, type, date, "00:00"), occurredAt: time,
+        });
+      }
+    }
+  }
   return rows.sort((a, b) => b.occurredAt - a.occurredAt);
 }
 function hours(from: FactoryDate, to: FactoryDate): HoursRow[] {
@@ -292,12 +314,27 @@ function hours(from: FactoryDate, to: FactoryDate): HoursRow[] {
   for (let d = from; d <= to; d = addDays(d, 1)) {
     const wd = new Date(`${d}T12:00:00Z`).getUTCDay();
     if (wd === 0 || wd === 6) continue;
+    if (d === TODAY) {
+      for (const w of TODAY_WORKERS) {
+        if (w.firstInAt === null) continue;
+        const lastOutAt = w.lastPunchType === "out" ? w.lastPunchAt : null;
+        out.push({
+          factoryDate: d, workerId: w.workerId, employeeId: worker(w.workerId).employeeId, name: w.name, department: w.department,
+          firstInAt: w.firstInAt, lastOutAt, hoursMs: lastOutAt === null ? null : lastOutAt - w.firstInAt,
+          withheld: w.workerId === repeated.worker.workerId ? ["repeated_in"] : lastOutAt === null ? ["unclosed_in"] : [],
+          overnightFrom: null,
+        });
+      }
+      continue;
+    }
     WORKERS.slice(0, 6).forEach((w, i) => {
-      const withheld = d === YDAY && i === 4 ? (["unclosed_in"] as const) : d === TODAY ? (["unclosed_in"] as const) : [];
+      const missing = d === YDAY && i === 4;
+      const firstInAt = at(d, `06:5${i}`);
+      const lastOutAt = missing ? null : at(d, `15:3${i}`);
       out.push({
         factoryDate: d, workerId: w.workerId, employeeId: w.employeeId, name: w.name, department: w.department,
-        firstInAt: at(d, `06:5${i}`), lastOutAt: withheld.length ? null : at(d, `15:3${i}`),
-        hoursMs: withheld.length ? null : (8 * 60 + 35 + i) * 60_000, withheld: [...withheld], overnightFrom: null,
+        firstInAt, lastOutAt, hoursMs: lastOutAt === null ? null : lastOutAt - firstInAt,
+        withheld: missing ? ["unclosed_in"] : [], overnightFrom: null,
       });
     });
   }
@@ -425,7 +462,19 @@ const queries: Fx = {
       },
     }),
   },
-  records: { punches: ({ date, workerId }) => punchRows(date).filter((p) => !workerId || p.workerId === workerId), hours: ({ from, to }) => hours(from, to) },
+  records: {
+    reviewWarnings: ({ date }) => {
+      const describe = (event: EvidencePunch, received: string) => ({
+        ref: event.ref, date: event.factoryDate, type: event.type, at: event.occurredAt,
+        received: at(TODAY, received), name: event.kioskName!,
+      });
+      const rows = date === TODAY ? [{
+        ref: repeated.second.ref, workerId: repeated.worker.workerId, workerName: repeated.worker.name, reason: "quickRepeat" as const,
+        first: describe(repeated.first, "07:12"), second: describe(repeated.second, "07:01"),
+      }] : [];
+      return { status: "ready" as const, revision: "fixture-" + date, offset: 0, total: rows.length, size: 20, rows };
+    },
+    punches: ({ date, workerId }) => punchRows(date).filter((p) => !workerId || p.workerId === workerId), hours: ({ from, to }) => hours(from, to) },
 };
 
 const mutations: Fx = {

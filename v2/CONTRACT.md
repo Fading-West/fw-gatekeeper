@@ -176,6 +176,12 @@ completed, save while completed). `expectedRevision` is `null` when no closeout 
 with every array sorted by its first element. Idempotency: the Convex client already delivers each
 mutation once; `expectedRevision` guards concurrent editors (no request-id receipts in v2).
 
+New completions use evidence version 3 (R-CLOSE-06). The schema accepts both versions for
+closeouts and history. For a completed day, a matching version 2 digest yields
+`{ status: "not_applicable", reason: "legacy" }`. Known differences still yield `changed`.
+Do not backfill a historic signature from current data. After a version 3 completion, keep a
+dual-version schema and reader even if the advisory UI and query are disabled.
+
 ### 5.4 People
 
 The one-time [ShiftBoard initial import](docs/SHIFTBOARD-IMPORT.md) adds five administrator-only functions.
@@ -268,6 +274,14 @@ worker's pending rows to `rejected` the same way (audit `kioskEnrollments.cancel
 | `kiosks.attempts` | query | A S | `{ date, kioskId? }` | `AttemptsView` |
 | `records.punches` | query | A S V | `{ date, workerId? }` | `PunchRow[]` (newest first, includes voided) |
 | `records.hours` | query | A S V | `{ from, to }` (≤31 days) | `HoursRow[]` |
+| `records.reviewWarnings` | query | A S | `{ date, offset? }` | Disabled, limit, or up to 20 pairs and a revision of the entire ordered result |
+
+The advisory build requires `VITE_REVIEW_WARNINGS=1`. Pair reads also require
+`FWG_REVIEW_WARNINGS=1`. Both default off. The two-day window allows up to 2,000 raw
+punches and corrections combined. Discard a multi-page review on a revision mismatch and
+restart at zero. Pair links carry a digest of the two ordered references and the selected
+reference. Recheck the authorized page and visible scans before assigning labels. Older pair
+digests can identify the pair only. Neither warnings nor verification status gate downloads.
 
 Token = `C.kioskProtocol.credentialPrefix` + base64url(32 random bytes) (43 chars), generated in the
 action with `crypto.getRandomValues`; only `sha256(token)` hex is stored.

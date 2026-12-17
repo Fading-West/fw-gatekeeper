@@ -322,13 +322,18 @@ v1: `convex/shiftCloseouts.ts:612-616`, `:657-699`.
 **R-CLOSE-05 Reopen.** Only a completed day can be reopened; this clears the acknowledgement and adds
 a history entry. Notes cannot be changed while completed. v1: `convex/shiftCloseouts.ts:617-622`.
 
-**R-CLOSE-06 Evidence fingerprint.** A SHA-256 over: every raw punch with that factory date, every
-correction for that date (including its reversal, if any), and the next-day clock-outs that close
-that date's shifts. **CHANGED**: v1 left out the next-day clock-outs, so an overnight exit could
-change after signing without detection (`convex/signedAttendanceEvidence.ts:63-69`, audit M1).
+**R-CLOSE-06 Evidence fingerprint.** Every new completion stores version 3. The SHA-256 covers
+each raw punch and correction on that factory date, including reversals, and next-day clock-outs
+that close that date’s shifts. It also covers each hours row’s worker ID, first in, last out,
+elapsed milliseconds or withheld value, withholding reasons and overnight attribution. These
+values capture prior-day changes that affect the day’s hours even when the raw counts match.
+Roster display fields and recomputation timestamps are excluded.
 
-**R-CLOSE-07 Changed since signing.** A completed day shows "unchanged" or "changed" by comparing
-the stored fingerprint with the current one. v1: `convex/signedAttendanceEvidence.ts:89-107`.
+**R-CLOSE-07 Changed since signing.** Compare with the stored version. A matching version 3
+digest verifies the covered fields. A matching version 2 digest cannot verify prior-day effects
+on hours. Report that limitation, and still report known changes when a version 2 digest differs.
+Missing evidence cannot verify a completed day. Reading or retrying an existing completion
+never upgrades it. A subsequent explicit reopen and completion retains the original history.
 
 ## 11. Kiosk health and alerts
 

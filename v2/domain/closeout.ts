@@ -1,6 +1,6 @@
 // Closeout blockers, blocker digest and signed evidence (R-CLOSE-*, CONTRACT 5.3). Pure. Owner: builder A.
 import { canonicalJson, sha256HexSync } from "./digest";
-import type { ArrivalStatus, BlockerId, ExceptionStatus, ExceptionType, FactoryDate, Id, KioskWarning, Severity, SignedEvidence, WallTime } from "./types";
+import type { ArrivalStatus, BlockerId, ExceptionStatus, ExceptionType, FactoryDate, Id, KioskWarning, Severity, Shift, SignedEvidence, WallTime } from "./types";
 
 export const SCHEDULE_PROBLEM_TYPES: ReadonlySet<ExceptionType> = new Set(["ambiguous_schedule", "unassigned_schedule", "unsupported_schedule"]);
 
@@ -69,17 +69,24 @@ export interface EvidenceInput {
   crossDay: Array<{ workerId: string; inRef: string; outRef: string; outAt: number }>;
 }
 
-/** R-CLOSE-06 evidence fingerprint. */
-export function signedEvidence(input: EvidenceInput): SignedEvidence {
+type HoursEvidence = Pick<Shift, "workerId" | "punchCount" | "firstInAt" | "lastOutAt" | "hoursMs" | "withheld" | "overnightFrom">;
+
+/** R-CLOSE-06. Only use the original encoding to compare a pre-v3 signature. */
+export function signedEvidence(input: EvidenceInput, shifts: readonly HoursEvidence[] | "legacy"): SignedEvidence {
   const punches = byFirst(input.punches.map((p) => [p._id, p.workerId, p.type, p.occurredAt, p.kioskId, p.source, p.idempotencyKey]));
   const corrections = byFirst(input.corrections.map((c) => [
     c._id, c.workerId, c.action, c.occurredAt, c.punchId, c.reason, c.actorId, c.createdAt,
     c.reversal ? [c.reversal.reason, c.reversal.actorId, c.reversal.at] : null,
   ]));
   const crossDay = byFirst(input.crossDay.map((x) => [x.workerId, x.inRef, x.outRef, x.outAt]));
+  // Mirror records.hours. A prior-day scan can change withholding or close an
+  // overnight interval without changing any punch on this factory date.
+  const hours = shifts === "legacy" ? undefined : byFirst(shifts.filter(s => s.punchCount > 0)
+    .map(s => [s.workerId, s.firstInAt, s.lastOutAt, s.hoursMs, s.withheld, s.overnightFrom]));
+  const version = shifts === "legacy" ? 2 : 3;
   return {
-    version: 2,
-    digest: sha256HexSync(canonicalJson({ v: 2, punches, corrections, crossDay })),
+    version,
+    digest: sha256HexSync(canonicalJson({ v: version, punches, corrections, crossDay, hours })),
     punches: punches.length,
     corrections: corrections.length,
     crossDay: crossDay.length,

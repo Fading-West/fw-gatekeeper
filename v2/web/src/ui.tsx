@@ -230,7 +230,7 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
   );
 }
 
-export class Boundary extends Component<{ children: ReactNode; label?: string }, { error: unknown }> {
+export class Boundary extends Component<{ children: ReactNode; label?: string; fallback?: ReactNode }, { error: unknown }> {
   state = { error: null as unknown };
   static getDerivedStateFromError(error: unknown) {
     return { error };
@@ -241,13 +241,16 @@ export class Boundary extends Component<{ children: ReactNode; label?: string },
   render() {
     if (this.state.error == null) return this.props.children;
     return (
-      <div role="alert" className="rounded-lg border border-crit/30 bg-crit-bg px-4 py-4 text-sm text-crit">
-        <p className="font-semibold">{this.props.label ?? "This part of the page didn't load."}</p>
-        <p className="mt-1">{errorText(this.state.error)}</p>
-        <button type="button" className="mt-2 font-semibold underline" onClick={() => this.setState({ error: null })}>
-          Try again
-        </button>
-      </div>
+      <>
+        <div role="alert" className="rounded-lg border border-crit/30 bg-crit-bg px-4 py-4 text-sm text-crit">
+          <p className="font-semibold">{this.props.label ?? "This part of the page didn't load."}</p>
+          <p className="mt-1">{errorText(this.state.error)}</p>
+          <button type="button" className="mt-2 font-semibold underline" onClick={() => this.setState({ error: null })}>
+            Try again
+          </button>
+        </div>
+        {this.props.fallback}
+      </>
     );
   }
 }

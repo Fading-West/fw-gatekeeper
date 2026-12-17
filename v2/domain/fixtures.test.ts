@@ -140,7 +140,7 @@ function runCloseout(f: any) {
     else expect(d.next, c.name).toMatchObject(c.expect);
   }
   if (f.evidence) {
-    const [a, b] = f.evidence.inputs.map((x: any) => signedEvidence(x));
+    const [a, b] = f.evidence.inputs.map((x: any) => signedEvidence(x, "legacy"));
     expect(a.digest === b.digest).toBe(f.evidence.expectSame);
     expect(b).toMatchObject(f.evidence.expectSecond ?? {});
   }

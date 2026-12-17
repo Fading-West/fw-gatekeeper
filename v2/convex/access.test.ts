@@ -94,6 +94,7 @@ const MATRIX: Array<[string, Role[], (as: Caller, c: Ctx) => Promise<unknown>]> 
   ["kiosks.retire", A, (as, c) => as.mutation(api.kiosks.retire, { kioskId: c.kioskId })],
   ["kiosks.attempts", AS, (as) => as.query(api.kiosks.attempts, { date: DATE })],
   ["records.punches", ALL, (as) => as.query(api.records.punches, { date: DATE })],
+  ["records.reviewWarnings", AS, (as) => as.query(api.records.reviewWarnings, { date: DATE })],
   ["records.hours", ALL, (as) => as.query(api.records.hours, { from: "2026-12-01", to: DATE })],
 ];
 

@@ -1,7 +1,7 @@
 // /records: the day's scan log (incl. removed, manual, suspect) and the hours CSV export.
 import { departmentLabel } from "../../../domain/workerFields";
 import { useQuery } from "convex/react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import type { FactoryDate, HoursRow, Id, PunchRow } from "../../../domain";
 import { api } from "../convex";
 import { hoursCsv, hoursNote } from "../../../domain/csv";
@@ -11,6 +11,7 @@ import { useSession, useToday } from "../lib/session";
 import { addDays, daysBetween, formatDate, formatDuration, formatTime } from "../lib/time";
 import { rangeProblem } from "../lib/validate";
 import { Boundary, Button, cx, Empty, Loading, Notice, PageHeader, Pill } from "../ui";
+import { reviewEnabled, AdvisorySlot } from "./review/AdvisorySlot";
 import { sourceText } from "./review/shared";
 
 /** CONTRACT §5.5 / R-HOURS-04: records.hours accepts at most 31 days. */
@@ -49,11 +50,17 @@ export default function Records() {
 
 // ---------------------------------------------------------------- scans
 
+const PairContext = import.meta.env.VITE_REVIEW_WARNINGS === "1"
+  ? lazy(() => import("./review/Advisories").then(m => ({ default: m.PairContext })))
+  : null;
+
 function Scans() {
+  const { canEdit } = useSession();
   const today = useToday();
   const { query } = useLocation();
   const date = isDate(query.get("date")) ? query.get("date")! : today;
   const workerId = (query.get("worker") || undefined) as Id<"workers"> | undefined;
+  const pair = query.get("pair");
   const rows = useQuery(api.records.punches, { date, workerId });
   const workers = useQuery(api.workers.list, {});
   return (
@@ -65,13 +72,13 @@ function Scans() {
             type="date"
             value={date}
             max={today}
-            onChange={(e) => isDate(e.target.value) && setQuery({ date: e.target.value === today ? null : e.target.value })}
+            onChange={(e) => isDate(e.target.value) && setQuery({ pair: null, date: e.target.value === today ? null : e.target.value })}
             className="min-h-10 rounded-md border border-line bg-surface px-2"
           />
         </label>
         <label className="flex w-full flex-col gap-1 text-sm font-medium sm:w-64">
           Worker
-          <select value={workerId ?? ""} onChange={(e) => setQuery({ worker: e.target.value || null })} className="min-h-10 rounded-md border border-line bg-surface px-2">
+          <select value={workerId ?? ""} onChange={(e) => setQuery({ pair: null, worker: e.target.value || null })} className="min-h-10 rounded-md border border-line bg-surface px-2">
             <option value="">Everyone</option>
             {workers?.map((w) => (
               <option key={w.workerId} value={w.workerId}>
@@ -86,6 +93,14 @@ function Scans() {
         <Loading rows={6} label="Loading scans" />
       ) : rows.length === 0 ? (
         <Empty title={`No scans on ${formatDate(date)}${workerId ? " for this worker" : ""}.`} />
+      ) : PairContext && canEdit && workerId && pair ? (
+        <Boundary key={pair} label="Could not check the linked kiosks." fallback={<ScanTable rows={rows} />}>
+          <Suspense fallback={<ScanTable rows={rows} />}>
+            <PairContext token={pair} date={date} workerId={workerId} rows={rows}>
+              {(labels, selected) => <ScanTable rows={rows} labels={labels} selected={selected} />}
+            </PairContext>
+          </Suspense>
+        </Boundary>
       ) : (
         <ScanTable rows={rows} />
       )}
@@ -116,7 +131,7 @@ function Markers({ p, className }: { p: PunchRow; className?: string }) {
   );
 }
 
-function ScanTable({ rows }: { rows: PunchRow[] }) {
+function ScanTable({ rows, labels, selected }: { rows: PunchRow[]; labels?: ReadonlyMap<string, string>; selected?: string }) {
   const { tz } = useSession();
   return (
     <div className="overflow-hidden rounded-lg border border-line bg-surface">
@@ -132,11 +147,13 @@ function ScanTable({ rows }: { rows: PunchRow[] }) {
         </thead>
         <tbody className="divide-y divide-line">
           {rows.map((p) => (
-            <tr key={p.ref} className={p.voided ? "text-muted" : undefined}>
+            <tr key={p.ref} className={cx(p.voided && "text-muted", selected === p.ref && "bg-action/10")}>
               <td className={cx("px-3 py-2 align-top font-semibold whitespace-nowrap", p.voided && "line-through")}>{formatTime(p.occurredAt, tz)}</td>
               <td className="px-3 py-2 align-top">
                 <span className="font-medium">{p.workerName}</span>
                 <span className="block text-xs text-muted">{departmentLabel(p.department)} · {p.employeeId || p.workerId}</span>
+                {selected === p.ref && <span className="block font-bold text-action">Linked scan</span>}
+                {labels?.has(p.ref) && <span className="block font-semibold text-action">Kiosk ({labels.get(p.ref)})</span>}
                 <span className="block text-xs text-muted md:hidden">{howText(p)}</span>
                 <Markers p={p} className="mt-1 sm:hidden" />
               </td>
@@ -180,11 +197,11 @@ function Hours() {
       <div className="mb-3 flex flex-wrap items-end gap-3">
         <label className="flex flex-col gap-1 text-sm font-medium">
           From
-          <input type="date" value={from} max={today} onChange={(e) => setFrom(e.target.value)} className="min-h-10 rounded-md border border-line bg-surface px-2" />
+          <input type="date" value={from} max={today} onChange={(e) => { setShown(null); setFrom(e.target.value); }} className="min-h-10 rounded-md border border-line bg-surface px-2" />
         </label>
         <label className="flex flex-col gap-1 text-sm font-medium">
           To
-          <input type="date" value={to} max={today} onChange={(e) => setTo(e.target.value)} className="min-h-10 rounded-md border border-line bg-surface px-2" />
+          <input type="date" value={to} max={today} onChange={(e) => { setShown(null); setTo(e.target.value); }} className="min-h-10 rounded-md border border-line bg-surface px-2" />
         </label>
         <Button variant="primary" disabled={!!problem} onClick={() => setShown({ from, to })}>
           Show hours
@@ -198,6 +215,7 @@ function Hours() {
           </>
         )}
       </div>
+      {reviewEnabled && shown && <AdvisorySlot {...shown} />}
       {problem && <Notice tone="crit">{problem}</Notice>}
       {shown &&
         (rows === undefined ? (

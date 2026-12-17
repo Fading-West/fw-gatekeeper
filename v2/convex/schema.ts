@@ -80,7 +80,7 @@ export const closeoutSnapshot = v.object({
   openExceptions: v.number(), criticalExceptions: v.number(), kioskWarnings: v.number(), corrections: v.number(),
 });
 export const signedEvidence = v.object({
-  version: v.literal(2), digest: v.string(), punches: v.number(), corrections: v.number(), crossDay: v.number(),
+  version: v.union(v.literal(2), v.literal(3)), digest: v.string(), punches: v.number(), corrections: v.number(), crossDay: v.number(),
 });
 
 // One bounded initial ShiftBoard batch. Bindings stay available after retirement.

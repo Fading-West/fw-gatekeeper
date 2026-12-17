@@ -47,6 +47,7 @@ export default defineConfig(({ mode }) => ({
   envDir: "..",
   publicDir: false,
   define: {
+    "import.meta.env.VITE_REVIEW_WARNINGS": JSON.stringify(process.env.VITE_REVIEW_WARNINGS === "1" ? "1" : "0"),
     "import.meta.env.FWG_UPSTREAM_MODELS": JSON.stringify(upstream),
     "import.meta.env.FWG_FACE_MODELS": JSON.stringify(mode === "harness" || includeModels || upstream ? "ready" : "absent"),
   },

@@ -1,10 +1,13 @@
 // Punch log and hours export rows (CONTRACT 5.5, R-HOURS-04). Owner: builder A.
 import { v } from "convex/values";
 import type { HoursRow, PunchRow } from "../domain/api";
-import { daySpan } from "../domain/time";
+import { sha256HexSync } from "../domain/digest";
+import { effectivePunches } from "../domain/engine";
+import { crossKioskPairs } from "../domain/reviewWarnings";
+import { addDays, daySpan } from "../domain/time";
 import type { Doc, Id } from "./_generated/dataModel";
 import { query } from "./_generated/server";
-import { ALL, fail, requireDate, requireMember } from "./lib";
+import { ALL, AS, fail, requireDate, requireMember } from "./lib";
 
 export const punches = query({
   args: { date: v.string(), workerId: v.optional(v.id("workers")) },
@@ -68,5 +71,46 @@ export const hours = query({
       });
     }
     return rows.sort((a, b) => a.factoryDate.localeCompare(b.factoryDate) || a.name.localeCompare(b.name));
+  },
+});
+
+// Separate read projection. A disabled prototype does not read attendance tables.
+// The limits bound this pilot query; never report a partial scan as an all-clear.
+const MAX_ROWS = 2_000;
+const PAGE = 20;
+export const reviewWarnings = query({
+  args: { date: v.string(), offset: v.optional(v.number()) },
+  handler: async (ctx, { date, offset = 0 }) => {
+    await requireMember(ctx, AS);
+    if (process.env.FWG_REVIEW_WARNINGS !== "1") return { status: "disabled" } as const;
+    requireDate(date);
+    if (!Number.isSafeInteger(offset) || offset < 0) fail("INVALID_ARGUMENT", "Invalid page.");
+    const from = addDays(date, -1);
+    const raw = await ctx.db.query("punches").withIndex("by_date", q =>
+      q.gte("factoryDate", from).lte("factoryDate", date)).take(MAX_ROWS + 1);
+    if (raw.length > MAX_ROWS) return { status: "limit" } as const;
+    const edits = await ctx.db.query("corrections").withIndex("by_date", q =>
+      q.gte("factoryDate", from).lte("factoryDate", date)).take(MAX_ROWS + 1 - raw.length);
+    if (raw.length + edits.length > MAX_ROWS) return { status: "limit" } as const;
+
+    const pairs = crossKioskPairs(effectivePunches(raw, edits), date);
+    // Bind all pages to the same ordered result, even when a replacement
+    // leaves the total unchanged. Resolve display names only for this page.
+    const revision = sha256HexSync(JSON.stringify([date, pairs.map(({ first, second, reason }) =>
+      [first.ref, second.ref, reason])]));
+    const byRef = new Map<string, Doc<"punches">>(raw.map(p => [`p:${p._id}`, p]));
+    const page = Math.min(offset, Math.max(0, Math.ceil(pairs.length / PAGE) - 1) * PAGE);
+    const describe = async (ref: string) => {
+      const p = byRef.get(ref)!;
+      return {
+        ref, date: p.factoryDate, type: p.type, at: p.occurredAt, received: p.receivedAt,
+        name: (await ctx.db.get(p.kioskId!))?.name ?? "Unknown kiosk",
+      };
+    };
+    const rows = await Promise.all(pairs.slice(page, page + PAGE).map(async ({ first, second, reason }) => ({
+      workerId: second.workerId, workerName: (await ctx.db.get(second.workerId))?.name ?? "Unknown worker",
+      ref: second.ref, reason, first: await describe(first.ref), second: await describe(second.ref),
+    })));
+    return { status: "ready" as const, revision, total: pairs.length, offset: page, size: PAGE, rows };
   },
 });

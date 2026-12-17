@@ -43,7 +43,9 @@ export async function closeoutState(ctx: QueryCtx, date: string) {
 }
 
 /** R-CLOSE-06 evidence fingerprint for a date. */
-export async function currentEvidence(ctx: QueryCtx, date: string, state?: Awaited<ReturnType<typeof closeoutState>>): Promise<SignedEvidence> {
+export async function currentEvidence(
+  ctx: QueryCtx, date: string, state?: Awaited<ReturnType<typeof closeoutState>>, version: SignedEvidence["version"] = 3,
+): Promise<SignedEvidence> {
   const s = state ?? await closeoutState(ctx, date);
   const punches = await ctx.db.query("punches").withIndex("by_date", (q) => q.eq("factoryDate", date)).take(C.closeout.maxEvidenceRows + 1);
   if (punches.length > C.closeout.maxEvidenceRows) fail("INVALID_ARGUMENT", "This day has too many punches to sign.");
@@ -51,7 +53,7 @@ export async function currentEvidence(ctx: QueryCtx, date: string, state?: Await
   const crossDay = s.shifts.flatMap((sh) => sh.intervals
     .filter((iv) => factoryDateOf(iv.outAt, timezone) > date)
     .map((iv) => ({ workerId: sh.workerId, inRef: iv.inRef, outRef: iv.outRef, outAt: iv.outAt })));
-  return signedEvidence({ punches, corrections: s.corrections, crossDay });
+  return signedEvidence({ punches, corrections: s.corrections, crossDay }, version === 2 ? "legacy" : s.shifts);
 }
 
 /**
@@ -92,8 +94,12 @@ export const get = query({
       .map((c) => ({ id: c.id, count: c.count, acknowledged: ackValid, href: BLOCKER_HREF(c.id, date, blockers.firstExceptionId[c.id]) }));
     let evidence: EvidenceComparison = { status: "not_applicable" };
     if (row?.status === "completed" && row.evidence) {
-      const current = await currentEvidence(ctx, date, state);
-      evidence = { status: current.digest === row.evidence.digest ? "unchanged" : "changed", signed: row.evidence, current };
+      const signed = row.evidence;
+      const current = await currentEvidence(ctx, date, state, signed.version);
+      // Preserve known v2 changes. A matching v2 digest cannot verify hours.
+      if (current.digest !== signed.digest) evidence = { status: "changed", signed, current };
+      else if (signed.version === 2) evidence = { status: "not_applicable", reason: "legacy" };
+      else evidence = { status: "unchanged", signed, current };
     }
     const history = row ? await ctx.db.query("closeoutHistory").withIndex("by_closeout", (q) => q.eq("closeoutId", row._id)).collect() : [];
     return {

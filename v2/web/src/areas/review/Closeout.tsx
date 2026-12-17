@@ -8,13 +8,14 @@ import { Link, useLocation, withQuery } from "../../lib/router";
 import { useSession } from "../../lib/session";
 import { formatDate, formatDateTime, plural } from "../../lib/time";
 import { Button, Checkbox, Confirm, cx, List, Loading, Notice, TextArea, useRun } from "../../ui";
+import { evidenceNotice } from "./evidence";
 import { NOTE_MAX } from "./shared";
 
 function statusLine(v: CloseoutView, tz: string): { text: string; tone: string } {
   if (v.status === "completed") {
     const who = v.completedByName ? ` by ${v.completedByName}` : "";
     const when = v.completedAt != null ? `, ${formatDateTime(v.completedAt, tz)}` : "";
-    return { text: `Signed off${who}${when}`, tone: v.evidence.status === "changed" ? "text-warn" : "text-ok" };
+    return { text: `Signed off${who}${when}`, tone: v.evidence.status === "changed" || evidenceNotice(v.evidence) ? "text-warn" : "text-ok" };
   }
   if (v.status === "reopened") return { text: "Reopened, not signed off", tone: "text-warn" };
   return { text: "Not signed off yet", tone: "text-muted" };
@@ -43,6 +44,7 @@ export function CloseoutSummary({ date, active }: { date: FactoryDate; active: b
           {s.text}
           {v.status !== "completed" && (open ? `. ${plural(open, "thing")} to check first.` : ". Ready to sign off.")}
           {v.status === "completed" && v.evidence.status === "changed" && ". Records changed since."}
+          {v.status === "completed" && evidenceNotice(v.evidence) && ". Hours verification unavailable."}
         </p>
       </div>
       <span aria-hidden className="text-muted">›</span>
@@ -74,6 +76,7 @@ function Panel({ v }: { v: CloseoutView }) {
   const { run, busy, error } = useRun();
   const [saved, setSaved] = useState<string | null>(null);
   const completed = v.status === "completed";
+  const notice = evidenceNotice(v.evidence);
   const pending = v.blockers.filter((b) => !b.acknowledged);
   const needsAck = pending.length > 0;
   const s = statusLine(v, tz);
@@ -119,17 +122,18 @@ function Panel({ v }: { v: CloseoutView }) {
         </dl>
       </header>
 
-      {completed && v.evidence.status !== "not_applicable" && (
+      {completed && (
         <div className="border-b border-line px-5 py-3">
           {v.evidence.status === "changed" ? (
             <Notice tone="crit">
               Records changed since this day was signed off ({plural(v.evidence.signed.punches, "scan")} and {plural(v.evidence.signed.corrections, "correction")}{" "}
-              then; {plural(v.evidence.current.punches, "scan")} and {plural(v.evidence.current.corrections, "correction")} now). Reopen to review and sign
-              again.
+              then, {plural(v.evidence.current.punches, "scan")} and {plural(v.evidence.current.corrections, "correction")} now).
+              Check the hours and any overnight scans.
             </Notice>
-          ) : (
-            <Notice tone="ok">No records have changed since it was signed off.</Notice>
+          ) : !notice && (
+            <Notice tone="ok">Signed attendance and hours match this day’s records.</Notice>
           )}
+          {notice && <p role="status" className="font-semibold text-warn">{notice}</p>}
         </div>
       )}
 
