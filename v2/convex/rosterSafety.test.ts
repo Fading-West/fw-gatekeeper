@@ -34,7 +34,7 @@ test.each(["heartbeat", "full", "unobserved"] as const)("ahead acknowledgment st
   await d.purge();
   expect(await d.read()).toMatchObject({ rosterAppliedSequence: 2, rosterConflict: { head: 1 } });
   expect(await d.heartbeat()).toMatchObject({ rosterSequence: 2, rosterAppliedSequence: null });
-  expect(await d.list()).toMatchObject({ rosterAppliedSequence: null, purgePending: true });
+  expect(await d.list()).toMatchObject({ rosterStatus: "conflict", rosterAppliedSequence: null, purgePending: true });
   const date = factoryDateOf(Date.now(), C.factory.defaultTimezone);
   expect((await d.admin.as.query(api.today.get, { date })).attention).toContainEqual(expect.objectContaining({ kind: "purge", count: 1 }));
   await d.t.run(ctx => bumpRoster(ctx));

@@ -154,7 +154,10 @@ export interface TodayView {
   computedAt: EpochMs;
 }
 
+export type RosterStatus = "current" | "pending" | "conflict" | "unauthorized";
+
 export interface KioskSummary {
+  rosterStatus?: RosterStatus;
   kioskId: Id<"kiosks">;
   name: string;
   status: KioskStatus;
@@ -362,6 +365,8 @@ export interface QualityRejection {
 // ---------------------------------------------------------------- kiosks
 
 export interface KioskRow {
+  rosterStatus?: RosterStatus;
+  rosterSequence?: number;
   kioskId: Id<"kiosks">;
   name: string;
   location: string;

@@ -299,6 +299,13 @@ digests can identify the pair only. Neither warnings nor verification status gat
 Token = `C.kioskProtocol.credentialPrefix` + base64url(32 random bytes) (43 chars), generated in the
 action with `crypto.getRandomValues`; only `sha256(token)` hex is stored.
 
+The Today kiosk summaries and kiosk list expose `rosterStatus`. A trusted
+acknowledgment at the current sequence is `current`. A missing or older
+acknowledgment is `pending`. A disputed sequence is `conflict`, and an
+uncredentialed device without a conflict is `unauthorized`. The list also
+returns the head as `rosterSequence`. Old responses lacking these fields
+cannot establish delivery. Heartbeat connectivity alone cannot confirm it.
+
 ## 6. Kiosk HTTP API (A ↔ C)
 
 Base: `<CONVEX_SITE_URL>/kiosk/v1` (local: `http://127.0.0.1:3211/kiosk/v1`). All requests are

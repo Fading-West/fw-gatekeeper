@@ -3,7 +3,7 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import { type FormEvent, useState } from "react";
 import { C, type AttemptDecision, type AttemptsView, type IssuedCredential, type KioskDirection, type KioskRow } from "../../../domain";
 import { api } from "../convex";
-import { DECISION_TEXT, DEGRADED_TEXT, DIRECTION_TEXT, KIOSK_WARNING_TEXT } from "../lib/labels";
+import { DECISION_TEXT, DEGRADED_TEXT, DIRECTION_TEXT, KIOSK_WARNING_TEXT, rosterNotice } from "../lib/labels";
 import { useNow, useSession, useToday } from "../lib/session";
 import { formatAgo, formatDateTime, formatTime } from "../lib/time";
 import { Boundary, Button, Checkbox, Confirm, CopyButton, cx, Dialog, Empty, Loading, Notice, PageHeader, Pill, Section, Select, TextInput, useRun } from "../ui";
@@ -67,7 +67,8 @@ export default function Kiosks() {
 function KioskCard({ k }: { k: KioskRow }) {
   const { tz, isAdmin, settings } = useSession();
   const now = useNow();
-  const ok = k.warnings.length === 0;
+  const notice = rosterNotice(k.rosterStatus);
+  const ok = k.warnings.length === 0 && !notice;
   const h = k.health;
   const [dialog, setDialog] = useState<"edit" | "issue" | "revoke" | "retire" | null>(null);
   const [issued, setIssued] = useState<IssuedCredential | null>(null);
@@ -95,13 +96,14 @@ function KioskCard({ k }: { k: KioskRow }) {
             <p className="mt-1 text-sm font-medium text-ok">Working</p>
           ) : (
             <ul className="mt-1 text-sm font-medium text-crit">
+              {notice && <li>{notice}</li>}
               {k.warnings.map((w) => (
                 <li key={w}>{w === "queued_punches" && h ? `${h.queuedPunches} scans waiting to upload` : KIOSK_WARNING_TEXT[w]}</li>
               ))}
             </ul>
           )}
           {h && h.degraded.length > 0 && <p className="text-[13px] text-crit">{h.degraded.map((d) => DEGRADED_TEXT[d]).join(". ")}.</p>}
-          {k.purgePending && <p className="mt-1 text-[13px] text-warn">Still has deleted face data. It's removed at the kiosk's next update.</p>}
+          {k.purgePending && <p className="mt-1 text-[13px] text-warn">Face data removal is awaiting confirmation.</p>}
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1">
           <Pill tone={k.credential === "active" ? "info" : "warn"}>{k.credential === "active" ? "Credential set" : k.credential === "revoked" ? "Credential revoked" : "No credential"}</Pill>
@@ -118,7 +120,7 @@ function KioskCard({ k }: { k: KioskRow }) {
                 <dd>{h.cameraOk ? "OK" : "Not working"}</dd>
                 <dt className="text-muted">Face model</dt>
                 <dd>{!h.modelOk ? "Not working" : h.modelVersion !== settings.modelVersion ? "Doesn't match the server" : "OK"}</dd>
-                <dt className="text-muted">Workers loaded</dt>
+                <dt className="text-muted">Face templates loaded</dt>
                 <dd>{h.rosterSize}</dd>
                 <dt className="text-muted">Waiting to upload</dt>
                 <dd>
@@ -144,6 +146,8 @@ function KioskCard({ k }: { k: KioskRow }) {
             )}
           </dl>
           <dl className="grid grid-cols-[auto_1fr] content-start gap-x-4 gap-y-1 text-sm">
+            <dt className="text-muted">Roster revision</dt>
+            <dd>{k.rosterAppliedSequence ?? "Unconfirmed"} / {k.rosterSequence ?? "unknown"}</dd>
             <dt className="text-muted">Match cutoff</dt>
             <dd>{(k.settings.matchThreshold ?? R.matchThreshold).toFixed(2)}{k.settings.matchThreshold == null && " (default)"}</dd>
             <dt className="text-muted">Required gap</dt>

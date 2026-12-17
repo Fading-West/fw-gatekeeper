@@ -16,6 +16,16 @@ import {
 } from "../../../domain";
 import { formatDateTime, formatTime, formatWallTime } from "./time";
 
+export function rosterNotice(status: import("../../../domain").RosterStatus | undefined): string {
+  switch (status) {
+    case "current": return "";
+    case "pending": return "Waiting for the kiosk to confirm the latest roster";
+    case "conflict": return "Roster conflict. Reconcile the kiosk and server before continuing";
+    case "unauthorized": return "No active credential. Uploads and roster updates are blocked";
+    default: return "Roster confirmation unavailable";
+  }
+}
+
 const MAX_H = C.shift.maxShiftHours;
 const minutes = (ms: number) => Math.round(ms / 60_000);
 

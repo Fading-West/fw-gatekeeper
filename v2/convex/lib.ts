@@ -76,6 +76,13 @@ function hasRosterConflict(k: Kiosk, head: number) {
     || (r !== null && (!validSequence(r.sequence, head) || !validSequence(r.sinceSequence ?? 0, r.sequence)));
 }
 
+/** Only a trusted acknowledgment at the current revision confirms roster delivery. */
+export function rosterStatus(k: Kiosk, head: number): import("../domain/api").RosterStatus {
+  if (hasRosterConflict(k, head)) return "conflict";
+  if (!k.active || !k.credentialHash || k.credentialRevokedAt !== null) return "unauthorized";
+  return k.rosterAppliedSequence === head ? "current" : "pending";
+}
+
 export function trustedApplied(k: Kiosk, head: number) {
   return hasRosterConflict(k, head) ? null : k.rosterAppliedSequence;
 }
