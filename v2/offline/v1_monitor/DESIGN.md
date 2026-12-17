@@ -1,11 +1,11 @@
 # Kiosk 3 coexistence monitor • offline review only
 
-**Decision — connected use remains blocked.** This directory exercises a
-proposed monitor and a local supervisor with an inert child. It contains no
-V1 collector, guarded client, device key, signer, HTTP transport, service
-manager, hardware access or remote seal capability. It makes no changes
-to the existing runtime, backend or protocol. All fixture identities,
-policies, queue values, timestamps and event counters are invented.
+**Connected use remains blocked.** This design record describes the
+original prototype on the pinned base below. The integrated offline simulator
+now includes an observer signer, process supervision, a guarded client and
+lease enforcement. Its inputs are synthetic. See [the integrated protocol](../../docs/BENCH-CLIENT.md)
+for the implemented checks. The physical collector and connected operation
+remain outside this build.
 
 ## Evidence from the pinned source tree
 

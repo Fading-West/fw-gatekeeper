@@ -14,7 +14,7 @@ matching site and origin pins and the test switch `synthetic-only-v2`.
 Other origins and the former staging switch are disabled (404). There
 is no connected setup in this build. These checks supplement the offline
 runner, which denies sockets. Do not reuse v1 clients or grant records.
-Ordinary handlers reject the two reserved signature headers before `begin`.
+The ordinary kiosk envelope rejects all three reserved bench headers before `begin`.
 A bench request rejects any Authorization header. No ordinary bearer is
 needed or accepted.
 
@@ -90,6 +90,18 @@ with no trailing LF.
 3. Exact origin
 4. Exact path
 5. Exact canonical body
+
+For reservation and each effect, the [offline client](BENCH-CLIENT.md)
+also supplies `X-Bench-Monitor`. The observer signature binds a distinct
+key to the device fingerprint, exact signed request digest, observation
+time and evidence digest. The key must match the pin at request entry and
+in the transaction. A valid observation is unique, monotonic, never in
+the future and under two seconds old. The first accepted proof starts
+a lease. Further effects require the existing lease and a fresh proof.
+Each accepted proof sets the cutoff to the earlier of its timestamp plus
+12 seconds and the grant deadline. Status cannot extend the lease.
+The isolated expiry job runs every five seconds in tests. Each transaction
+enforces expiry independently of that job.
 
 Only the HTTP action can translate a verified signature into a device
 fingerprint for the internal functions. Every effect transaction rechecks
@@ -186,7 +198,7 @@ ticket or out-of-order request cannot consume another step. Once the
 signed preflight or current owner, step and ticket are authenticated,
 a failed health assertion, binding check, time check or invalid step
 payload seals the grant. The first `stop` holds `reason` and `observedAt`.
-Reasons are `health`, `binding`, `payload`, `rollback`, `expired`,
+Reasons are `monitor`, `monitor-lost`, `monitor-expired`, `health`, `binding`, `payload`, `rollback`, `expired`,
 `signed-deadline`, `skew`, `reconcile` or `operator`. A stop never appends
 a success or erases prior evidence. Finished grants
 remain finished. Even if an error prevents a stop from committing,
@@ -219,7 +231,7 @@ ordinary applied, pending and purge evidence separately. Hold on any
 divergence, missing evidence or locally pending write. Never resend or
 delete evidence to resolve ambiguity.
 
-A future client still needs safe ticket handling, an exclusive durable local
+A future connected client would need safe ticket handling, an exclusive durable local
 claim and intent journal, pinned fixture bytes, validation of the complete
 cache before confirmation, no real camera, one negative encounter, no
 punch effects, and fresh uncached clock checks before and after finish.

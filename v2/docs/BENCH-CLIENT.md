@@ -1,8 +1,7 @@
 # Provisional synthetic client for fwg-bench-v2
 
 **Connected testing remains on hold pending independent review.** This code
-exercises the [offline backend](BENCH-BACKEND.md) at commit
-`6b14f48d75be8f1b3b665de2417effe0835d0e3b`. It has no connected transport,
+exercises the [offline backend](BENCH-BACKEND.md) in this same tree. It has no connected transport,
 live credential source, physical camera, real model loader, service control
 or deployment entry point. Success is labeled `provisional-synthetic-pass`.
 
@@ -71,9 +70,8 @@ together. An earlier client or grant is incompatible.
 
 ## Compatibility
 
-Base the incremental patch on the exact integration commit above. The
-handlers, grant schema, separate monitor and ordinary clients are unchanged
-by the patch. Do not apply the older combined patches or reuse old claims.
+Use the handlers, grant schema, monitor and client from this same revision.
+Do not reapply the separate handoffs or reuse old claims.
 The URL prefix is `/kiosk/v1` and the device signing domain is `fwg-bench-v2`.
 
 The only transport is the in-process convex-test HTTP router. Test setup
