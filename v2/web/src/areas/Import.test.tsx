@@ -58,10 +58,11 @@ it("names-only paste: department optional, pick one, import in bounded batches, 
   const tree = await render();
   const names = Array.from({ length: 30 }, (_, i) => `Worker ${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`);
   await act(async () => tree.root.findByProps({ id: "import-paste" }).props.onChange({ target: { value: ["Bell, Marcus", ...names].join("\n") } }));
-  // A department is optional: the new rows are importable before one is picked; Marcus is unchanged (matched by name, keeps his).
+  // A department is optional: the new rows are importable before one is picked. A name alone never identifies a
+  // worker: "Bell, Marcus" without his ID is a problem to check by hand, never applied to Marcus.
   expect(button(tree, /Import 30 workers/).props.disabled).toBeFalsy();
-  expect(text(tree.root)).toMatch(/31 rows: 30 new, 0 to update, 1 unchanged/);
-  expect(text(tree.root)).not.toContain("with problems");
+  expect(text(tree.root)).toMatch(/31 rows: 30 new, 0 to update, 0 unchanged, 1 with problems/);
+  expect(text(tree.root)).toContain("Same name as an existing worker — check and add or edit by hand.");
   await act(async () => tree.root.findByProps({ id: "import-department" }).props.onChange({ target: { value: "framing" } }));
   const go = button(tree, /Import 30 workers/);
   await act(async () => go.props.onClick());
@@ -69,6 +70,7 @@ it("names-only paste: department optional, pick one, import in bounded batches, 
 
   expect(mocks.importRoster.mock.calls.map((c) => c[0].rows.length)).toEqual([25, 5]);
   expect(mocks.importRoster.mock.calls[0][0].rows[0]).toEqual({ key: 2, name: names[0], employeeId: null, department: "Framing", match: null, reactivate: false });
+  expect(mocks.importRoster.mock.calls.flatMap((c) => c[0].rows as RosterImportRow[]).some((r) => r.key === 1 || r.match !== null)).toBe(false);
   const out = text(tree.root);
   expect(out).toContain("Import finished");
   expect(out).toContain("30 workers need a face enrolled");
@@ -166,21 +168,21 @@ const boxes = (tree: ReactTestRenderer) => tree.root.findAll((n) => n.type === "
 const select = (tree: ReactTestRenderer, label: string) => tree.root.findAll((n) => typeof n.type === "function" && n.props.label === label)[0];
 
 it("a tick belongs to its row: a different paste with another inactive worker on that line starts unticked", async () => {
-  mocks.workers = [W("w1", "Beth Turner", null, "Framing", { active: false }), W("w2", "Rosa Delgado", null, "Paint", { active: false })];
+  mocks.workers = [W("w1", "Beth Turner", "E1014", "Framing", { active: false }), W("w2", "Rosa Delgado", "E1015", "Paint", { active: false })];
   fakeServer();
   const tree = await render();
-  await paste(tree, "Name\tDept\nBeth Turner\tFraming");
+  await paste(tree, "Name\tID\tDept\nBeth Turner\tE1014\tFraming");
   expect(boxes(tree).map((b) => b.props.checked)).toEqual([false]);
   await act(async () => boxes(tree)[0].props.onChange({ target: { checked: true } }));
   expect(button(tree, /Import 1 worker/)).toBeDefined();
   // Row 2 is now another inactive worker: reactivating them must be its own choice.
-  await paste(tree, "Name\tDept\nRosa Delgado\tPaint");
+  await paste(tree, "Name\tID\tDept\nRosa Delgado\tE1015\tPaint");
   expect(text(tree.root)).toContain("Rosa Delgado");
   expect(boxes(tree).map((b) => b.props.checked)).toEqual([false]);
   expect(button(tree, /Nothing to import/).props.disabled).toBe(true);
   // The same row again keeps its tick.
   await act(async () => boxes(tree)[0].props.onChange({ target: { checked: true } }));
-  await paste(tree, "Name\tDept\nRosa Delgado\tPaint\n");
+  await paste(tree, "Name\tID\tDept\nRosa Delgado\tE1015\tPaint\n");
   expect(boxes(tree).map((b) => b.props.checked)).toEqual([true]);
 });
 
