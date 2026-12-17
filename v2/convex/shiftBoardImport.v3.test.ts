@@ -71,6 +71,18 @@ test.each([159, 160])("%i rows without employee IDs succeed end-to-end and keep 
   expect(await d.check()).toMatchObject({ phase: "applied", approvalId: id });
 });
 
+function roster(b: ReviewedDirectory) {
+  b.source.sheet = "Roster";
+  for (const r of b.rows) r.sourceId = "Roster!" + r.sourceRow;
+}
+
+test("the canonical Roster control is accepted, so the alias cases below fail only on the alias", async () => {
+  const batch = synthetic(6);
+  roster(batch);
+  const d = await scenario(batch);
+  expect((await d.apply(await d.approve())).created).toBe(6);
+});
+
 test.each([
   ["duplicate sourceRow", (b: ReviewedDirectory) => { b.rows[1].sourceRow = b.rows[0].sourceRow; }],
   ["descending sourceRow", (b: ReviewedDirectory) => { [b.rows[0].sourceRow, b.rows[1].sourceRow] = [b.rows[1].sourceRow, b.rows[0].sourceRow]; }],
@@ -84,6 +96,10 @@ test.each([
   ["sheet case variant", (b: ReviewedDirectory) => { b.rows[1].sourceId = "synthetic!3"; }],
   ["reference to another row", (b: ReviewedDirectory) => { b.rows[1].sourceId = "Synthetic!2"; }],
   ["composed vs decomposed opaque IDs", (b: ReviewedDirectory) => { b.rows[0].sourceId = "Jos\u00e9"; b.rows[1].sourceId = "Jose\u0301"; }],
+  // Reviewer's exact cases on 79465fe: one sheet reference padded or spaced on a distinct physical row.
+  // Every other row stays canonical for sheet "Roster", so only the alias can cause the refusal.
+  ["Roster!02 beside Roster!2", (b: ReviewedDirectory) => { roster(b); b.rows[3].sourceId = "Roster!02"; }],
+  ["Roster! 02 beside Roster!2", (b: ReviewedDirectory) => { roster(b); b.rows[3].sourceId = "Roster! 02"; }],
   ["count above rows", (b: ReviewedDirectory) => { b.count = b.rows.length + 1; }],
   ["count above capacity", (b: ReviewedDirectory) => { b.count = SHIFTBOARD_MAX_ROWS + 1; }],
 ])("%s is rejected with no writes", async (_name, change) => {
@@ -220,10 +236,21 @@ test("coverage is recomputed at creation and must match the approval", async () 
   expect((await everything(d.t)).workers).toHaveLength(0);
 });
 
+test("approval after a matching shift has started is refused like creation, with no writes", async () => {
+  const d = await scenario(synthetic(3));
+  await addSchedule(d.t, { start: "05:30", end: "15:00" });
+  await expectCode(d.approve(), "INVALID_ARGUMENT");
+  expect(await everything(d.t)).toEqual({ workers: [], shifts: [], ledger: [], audit: [], counter: [], exceptions: [] });
+});
+
 // ---------------------------------------------------------------- partial-restore residual evidence
 
+// Reviewer probe: an audit row naming an evidence table must block even when no row of that table survives.
+const auditOnly = ["kiosks", "benchGrants", "alertEpisodes", "alertEmails", "pendingEnrollments", "cancelledEnrollmentKeys",
+  "recognitionAttempts", "punches", "corrections", "shifts", "exceptions", "closeouts", "closeoutHistory", "workers",
+].map(table => `audit:${table}` as const);
 const residuals = ["cancelledEnrollmentKeys", "alertEpisodes", "alertEmails", "benchGrants", "kioskActorEnrollment",
-  "kioskActorOther", "enrollmentDecision", "pinFailures"] as const;
+  "kioskActorOther", "enrollmentDecision", "pinFailures", ...auditOnly] as const;
 type Residual = typeof residuals[number];
 
 function seed(t: T, kind: Residual, memberId: Id<"members">) {
@@ -231,7 +258,9 @@ function seed(t: T, kind: Residual, memberId: Id<"members">) {
   return t.run(async ctx => {
     const kioskId = await insertKiosk(ctx, { name: "Synthetic", location: "In-memory", direction: "auto" });
     const now = Date.now();
-    if (kind === "cancelledEnrollmentKeys") {
+    if (kind.startsWith("audit:")) {
+      await lib.audit(ctx, { actor: { kind: "member", id: memberId }, action: "synthetic.restore", targetTable: kind.slice(6), targetId: "synthetic" });
+    } else if (kind === "cancelledEnrollmentKeys") {
       await ctx.db.insert("cancelledEnrollmentKeys", { kioskId, requestKey: "synthetic", supervisorId: memberId, cancelledAt: now });
     } else if (kind === "alertEpisodes") {
       await ctx.db.insert("alertEpisodes", { kioskId, condition: "offline", firstSeenAt: now, lastNotifiedAt: null, resolvedAt: null });

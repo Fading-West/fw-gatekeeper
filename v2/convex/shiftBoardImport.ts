@@ -125,8 +125,17 @@ function plan(rows: { department: string; active: boolean }[], schedules: Schedu
 const EVIDENCE_TABLES = ["kiosks", "benchGrants", "alertEpisodes", "alertEmails", "pendingEnrollments",
   "cancelledEnrollmentKeys", "recognitionAttempts", "punches", "corrections", "shifts", "exceptions",
   "closeouts", "closeoutHistory"] as const;
-const EVIDENCE_AUDIT_TARGETS = ["kiosks", "benchGrants", "pendingEnrollments", "cancelledEnrollmentKeys",
-  "recognitionAttempts", "punches", "corrections", "shifts", "exceptions", "closeouts", "workers"] as const;
+// An audit naming any evidence table (or a worker) is evidence even when the row itself is gone.
+const EVIDENCE_AUDIT_TARGETS = [...EVIDENCE_TABLES, "workers"] as const;
+
+// Never infer retroactive membership. An import after a matching start needs review.
+function requireNotStarted(starts: Iterable<string>, asOf: string, timezone: string, now: number) {
+  for (const start of starts) {
+    if (minuteFloor(now) > minuteFloor(wallTimeToInstant(asOf, start, timezone))) {
+      fail("INVALID_ARGUMENT", "A matching shift has already started. Review the import date before proceeding.");
+    }
+  }
+}
 
 async function hasEvidence(ctx: QueryCtx) {
   for (const table of EVIDENCE_TABLES) if (await ctx.db.query(table).first()) return true;
@@ -340,7 +349,9 @@ export const approve = mutation({
     if (await ctx.db.query("shiftBoardImports").withIndex("by_review_hash", q => q.eq("reviewHash", a.batch.reviewHash)).first()) conflict();
     await requireEmptyTarget(ctx, a.batch.asOf, a.digest, target);
     // Zero scheduled coverage is the owner's policy decision. Record and expose it, never block on it.
-    const { coverage } = plan(rows, schedules, a.batch.asOf);
+    const { coverage, starts } = plan(rows, schedules, a.batch.asOf);
+    // Same rule as creation, so an approval that could never apply today is not recorded.
+    requireNotStarted(starts, a.batch.asOf, target.timezone, Date.now());
     const { inputHash, reviewHash, asOf, count } = a.batch;
     const id = await ctx.db.insert("shiftBoardImports", {
       digest: a.digest, inputHash, reviewHash, asOf, target, version: PACKET_VERSION, count, source: a.batch.source,
@@ -385,12 +396,7 @@ export const apply = mutation({
     if (doc.scheduleDigest !== scheduleDigest(schedules)) conflict();
     const { coverage, starts } = plan(rows, schedules, doc.asOf);
     if (canonicalJson(coverage) !== canonicalJson(doc.coverage)) conflict();
-    // Never infer retroactive membership. An import after a matching start needs review.
-    for (const start of starts) {
-      if (minuteFloor(now) > minuteFloor(wallTimeToInstant(doc.asOf, start, target.timezone))) {
-        fail("INVALID_ARGUMENT", "A matching shift has already started. Review the import date before proceeding.");
-      }
-    }
+    requireNotStarted(starts, doc.asOf, target.timezone, now);
     const bindings: Approval["bindings"] = [];
     for (const { sourceId, sourceRow, ...row } of rows) {
       const workerId = await ctx.db.insert("workers", {
