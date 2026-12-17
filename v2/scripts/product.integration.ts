@@ -169,6 +169,24 @@ test("approved synthetic roster → packaged door client → offline retry → T
     expect(await run("scan")).toMatchObject({ ok: true, after: empty });
     expect(outcomes).toEqual(["created", "duplicate", "created"]);
     await render("out");
+    await checkPages("Roster acknowledged at last check");
+    vi.setSystemTime(Date.now() + C.kioskHealth.onlineMs + 1);
+    await checkPages("Roster confirmation may be out of date");
+    // Interrupt a full refresh at the same revision after issuance, before ack.
+    const post = kioskFetch(t, token);
+    expect((await post("/roster", { cursor: null, full: true })).body.done).toBe(true);
+    await checkPages("Waiting for the kiosk to confirm");
+    expect(await run("sync")).toMatchObject({ ok: true, sequence: enrolled.rosterSequence });
+    expect(modes).toEqual(["full", "full"]);
+    await checkPages("Roster acknowledged at last check");
+    await as.mutation(api.kiosks.revokeCredential, { kioskId });
+    expect((await status()).rosterStatus).toBe("unauthorized");
+    expect(await run("sync")).toMatchObject({ authorized: false, error: "UNAUTHORIZED", after: empty });
+    await checkPages("No active credential");
+    ({ token } = await as.action(api.kiosks.issueCredential, { kioskId }));
+    await checkPages("Waiting for the kiosk to confirm");
+    expect(await run("sync")).toMatchObject({ ok: true, sequence: enrolled.rosterSequence });
+    await checkPages("Roster acknowledged at last check");
     const another = receipt.bindings.find(r => r.workerId !== workerId && r.approvedActive)!;
     const edit = (await as.query(api.workers.list, { includeInactive: true })).find(w => w.workerId === another.workerId)!;
     await as.mutation(api.workers.update, { workerId: edit.workerId, expectedSequence: edit.rosterSequence!, department: "Synthetic unit" });
@@ -178,26 +196,8 @@ test("approved synthetic roster → packaged door client → offline retry → T
     const inactive = await worker();
     expect(inactive).toMatchObject({ active: false, enrolled: true });
     expect(await run("sync")).toMatchObject({ ok: true, sequence: inactive.rosterSequence, matched: [], after: empty });
-    expect(modes).toEqual(["full", "delta"]);
+    expect(modes).toEqual(["full", "full", "full", "delta"]);
     expect((await status()).rosterAppliedSequence).toBe(inactive.rosterSequence);
-    await checkPages("Roster acknowledged at last check");
-    vi.setSystemTime(Date.now() + C.kioskHealth.onlineMs + 1);
-    await checkPages("Roster confirmation may be out of date");
-    // Interrupt a full refresh at the same revision after issuance, before ack.
-    const post = kioskFetch(t, token);
-    expect((await post("/roster", { cursor: null, full: true })).body.done).toBe(true);
-    await checkPages("Waiting for the kiosk to confirm");
-    expect(await run("sync")).toMatchObject({ ok: true, sequence: inactive.rosterSequence });
-    expect(modes).toEqual(["full", "delta", "full"]);
-    await checkPages("Roster acknowledged at last check");
-    await as.mutation(api.kiosks.revokeCredential, { kioskId });
-    expect((await status()).rosterStatus).toBe("unauthorized");
-    expect(await run("sync")).toMatchObject({ authorized: false, error: "UNAUTHORIZED", after: empty });
-    await checkPages("No active credential");
-    ({ token } = await as.action(api.kiosks.issueCredential, { kioskId }));
-    await checkPages("Waiting for the kiosk to confirm");
-    expect(await run("sync")).toMatchObject({ ok: true, sequence: inactive.rosterSequence });
-    await checkPages("Roster acknowledged at last check");
     const revised = (await as.query(api.workers.list, { includeInactive: true })).find(w => w.workerId === another.workerId)!;
     // No reconnect between the impossible ack and the counter reaching it.
     await t.run(ctx => ctx.db.patch(kioskId, { rosterAppliedSequence: inactive.rosterSequence! + 1 }));
