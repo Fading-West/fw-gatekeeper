@@ -9,7 +9,7 @@ import type { ShiftInterval } from "../domain/types";
 import { consistencyGate, meanTemplate } from "../face/web/math";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { activeSchedules, recomputeWorker, startWorkerLater } from "./engine";
+import { activeChangePastDates, activeSchedules, recomputeWorker, startWorkerLater } from "./engine";
 import { A, ALL, AS, audit, bumpRoster, fail, getSettings, memberActor, normalizeEmployeeId, requireDate, requireMember, requireText } from "./lib";
 
 export function workerRow(w: Doc<"workers">): WorkerRow {
@@ -39,12 +39,17 @@ export async function assertEmployeeIdFree(ctx: QueryCtx, employeeId: string | n
   if (other && other._id !== self) fail("EMPLOYEE_ID_TAKEN", "Another worker already has this employee ID.");
 }
 
-/** Worker department/active changes recompute today and later dates that already have rows. */
-export async function recomputeWorkerForward(ctx: MutationCtx, workerId: Id<"workers">) {
+/**
+ * Worker department/active changes recompute today and later dates that already have rows. An active change
+ * (`activeChanged`, after the worker row is written) also recomputes yesterday where the engine cron covers it.
+ */
+export async function recomputeWorkerForward(ctx: MutationCtx, workerId: Id<"workers">, opts: { activeChanged?: boolean } = {}) {
   const now = Date.now();
   const today = factoryDateOf(now, (await getSettings(ctx)).timezone);
   const later = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).gt("factoryDate", today)).take(100);
-  await recomputeWorker(ctx, workerId, [today, ...later.map((s) => s.factoryDate)], now);
+  const worker = opts.activeChanged ? await ctx.db.get(workerId) : null;
+  const past = worker ? await activeChangePastDates(ctx, worker, today) : [];
+  await recomputeWorker(ctx, workerId, [...past, today, ...later.map((s) => s.factoryDate)], now);
 }
 
 type WorkerFields = { name: string; employeeId: string | null; department: string };
@@ -112,8 +117,9 @@ async function writeWorker(
   const active = toggles ? { active: change.active!, deactivatedAt: change.active ? null : Date.now() } : {};
   await ctx.db.patch(w._id, { ...fields, ...active, rosterSequence: await bumpRoster(ctx) });
   if (toggles || (fields && fields.department !== w.department)) {
-    if (opts.forward === "paged") await recomputeTodayThenLater(ctx, w._id);
-    else await recomputeWorkerForward(ctx, w._id);
+    // An active change also recomputes yesterday where the engine cron covers it (R-EXC-02, #401).
+    if (opts.forward === "paged") await recomputeTodayThenLater(ctx, w._id, { activeChanged: toggles });
+    else await recomputeWorkerForward(ctx, w._id, { activeChanged: toggles });
   }
   const actorRef = memberActor(actor);
   if (toggles) {
@@ -128,10 +134,12 @@ async function writeWorker(
 }
 
 /** Today now; later dates that already have rows in paged scheduled jobs (as the v1 importer does). */
-async function recomputeTodayThenLater(ctx: MutationCtx, workerId: Id<"workers">) {
+async function recomputeTodayThenLater(ctx: MutationCtx, workerId: Id<"workers">, opts: { activeChanged?: boolean } = {}) {
   const now = Date.now();
   const today = factoryDateOf(now, (await getSettings(ctx)).timezone);
-  await recomputeWorker(ctx, workerId, [today], now);
+  const worker = opts.activeChanged ? await ctx.db.get(workerId) : null;
+  const past = worker ? await activeChangePastDates(ctx, worker, today) : [];
+  await recomputeWorker(ctx, workerId, [...past, today], now);
   const later = await ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).gt("factoryDate", today)).first();
   if (later) await startWorkerLater(ctx, workerId, today);
 }
@@ -265,7 +273,7 @@ export const purgeBiometrics = mutation({
       template: null, active: false, deactivatedAt: w.deactivatedAt ?? now, biometricsPurgedAt: now,
       rosterSequence: await bumpRoster(ctx, true),
     });
-    if (w.active) await recomputeWorkerForward(ctx, w._id);
+    if (w.active) await recomputeWorkerForward(ctx, w._id, { activeChanged: true });
     await audit(ctx, { actor: memberActor(actor), action: "workers.purgeBiometrics", targetTable: "workers", targetId: w._id, reason });
     // R-BIO-04: kiosk re-enrollments waiting for approval hold face scans too; discard them so none can be approved later.
     const pending = await ctx.db.query("pendingEnrollments").withIndex("by_status_expires", (q) => q.eq("status", "pending")).collect();

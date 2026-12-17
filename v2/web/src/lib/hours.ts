@@ -22,10 +22,14 @@ export function nextCursors(cursors: Cursor[], pages: (HoursPage | undefined)[])
   return cursors;
 }
 
-/** Every row once the whole chain is loaded and ends, else undefined. */
+/**
+ * Every row once the whole chain is loaded, unbroken and ends, else undefined. Unbroken: each page's cursor is the one
+ * the next page was requested with. A live page can move its cursor (rows added before it); until the next page is
+ * re-requested from there, joining would repeat or drop rows, so the caller waits for the chain to settle.
+ */
 export function joinPages(cursors: Cursor[], pages: (HoursPage | undefined)[]): HoursRow[] | undefined {
   if (pages.length !== cursors.length || pages.some((p) => p === undefined)) return undefined;
-  if (pages[pages.length - 1]!.cursor !== null) return undefined;
+  if (pages.some((p, i) => p!.cursor !== (i + 1 < cursors.length ? cursors[i + 1] : null))) return undefined;
   return pages.flatMap((p) => p!.rows).sort(compareHoursRows);
 }
 

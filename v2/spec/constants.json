@@ -19,7 +19,8 @@
   },
   "engine": {
     "recomputeCronMinutes": 5,
-    "recomputeBatchWorkers": 50
+    "recomputeBatchWorkers": 50,
+    "retryBatchJobs": 100
   },
   "recognition": {
     "matchThreshold": 0.45,

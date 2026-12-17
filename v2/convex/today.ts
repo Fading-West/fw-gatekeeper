@@ -105,7 +105,8 @@ export async function buildToday(ctx: QueryCtx, date: string): Promise<TodayView
   }
   const notEnrolled = [...workers.values()].filter((w) => !w.template || w.template.modelVersion !== C.face.modelVersion).length;
   if (notEnrolled) attention.push({ kind: "enrollment", severity: "info", label: `${notEnrolled} worker${notEnrolled > 1 ? "s" : ""} need face enrollment`, href: "/people", count: notEnrolled });
-  attention.sort((a, b) => SEV[a.severity] - SEV[b.severity]);
+  // A stopped recompute comes first: it can make every other item out of date, and only 8 items are shown.
+  attention.sort((a, b) => Number(b.kind === "system") - Number(a.kind === "system") || SEV[a.severity] - SEV[b.severity]);
 
   const expected = list.filter((r) => ["on_time", "late", "missing", "not_yet_due"].includes(r.arrival));
   return {
