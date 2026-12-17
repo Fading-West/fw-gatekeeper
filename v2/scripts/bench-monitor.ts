@@ -4,7 +4,7 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-type Scenario = "clean" | "queue" | "clock" | "camera" | "idle" | "stall" | "late";
+type Scenario = "clean" | "queue" | "clock" | "camera" | "idle" | "local" | "stall" | "late";
 type Binding = { device: string; grant: string; kioskId: string };
 type Proof = { at: number; digest: string; header: string };
 
@@ -66,7 +66,7 @@ export async function offlineMonitor(scenario: Scenario = "clean") {
         const [point, stamp, digest, signature] = proof.header.split(".");
         const raw = Buffer.from(point, "base64");
         const hash = (v: Buffer | string) => createHash("sha256").update(v).digest("hex");
-        const request = body ? hash(["fwg-bench-v2", "POST", "https://some.convex.site",
+        const request = op === "worker" ? hash(JSON.stringify([device, owner, grant, kioskId]) + op + body) : body ? hash(["fwg-bench-v2", "POST", "https://some.convex.site",
           "/kiosk/v1/bench/" + op, body].join("\n")) : hash(JSON.stringify([device, owner, grant, kioskId]) + op);
         const text = ["fwg-v1-observer-v1", device, request, stamp, digest].join("\n");
         const key = createPublicKey({ key: { kty: "EC", crv: "P-256",

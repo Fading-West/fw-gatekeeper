@@ -56,6 +56,7 @@ commands = {
 }
 for suite in sys.argv[1:] or ["types", "lint", "domain", "test"]:
     if suite == "worker":
+        subprocess.run([env["KIOSK_DEV_PYTHON"], "-I", "-B", "kiosk/bench/check_parent_loss.py"], env=env, check=True)
         subprocess.run([env["KIOSK_DEV_PYTHON"], "-I", "-B", "kiosk/bench/check_offline.py"], env=env, check=True)
         continue
     for script, *args in commands[suite]:

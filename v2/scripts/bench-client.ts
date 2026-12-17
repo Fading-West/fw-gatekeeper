@@ -228,7 +228,8 @@ async function wire(r: LocalRun, owner: string, op: string, payload: Json, at: n
     sha(Buffer.from(headers["x-bench-key"], "base64")) === r.pins.device);
   if (op !== "status") {
     requireSafe(watch);
-    const proof = await bounded(r.monitor.attest(r.pins, owner, op, body), watch.remaining(1200));
+    const allowance = watch.remaining(1200);
+    const proof = await bounded(r.monitor.attest(r.pins, owner, op, body), allowance);
     mark(join(r.root, fixed.grant), op + ".proof", { at: proof.at, digest: proof.digest });
     Object.assign(headers, { "x-bench-monitor": proof.header });
   }
@@ -370,13 +371,14 @@ class Session {
 // worker without waiting for another frame or protocol callback.
 async function supervise(r: LocalRun, path: string, owner: string, watch: Watch) {
   watch.check();
-  await bounded(r.monitor.attest(r.pins, owner, "baseline"), watch.remaining(1200));
+  const baselineBudget = watch.remaining(1200);
+  await bounded(r.monitor.attest(r.pins, owner, "baseline"), baselineBudget);
   watch.check();
   const spec = readFileSync("spec/constants.json");
   requireSafe(sha(spec) === specSha);
   equal(C, JSON.parse(spec.toString()));
   const env = { HOME: "/nonexistent", PATH: "/usr/bin:/bin", OPENBLAS_NUM_THREADS: "1",
-    FWG_NEGATIVE_PNG: process.env.FWG_NEGATIVE_PNG!, FWG_FIXTURE_CHILD: "offline-v2" };
+    FWG_NEGATIVE_PNG: process.env.FWG_NEGATIVE_PNG!, FWG_FIXTURE_CHILD: "offline-v2", FWG_PARENT_PID: String(process.pid) };
   const child = spawn(process.env.KIOSK_DEV_PYTHON!, ["-I", "-B", resolve("kiosk/bench/worker.py")],
     { env, cwd: path, stdio: ["pipe", "pipe", "ignore"] });
   const exit = track(owner, new Promise<number | null>(done => {
@@ -389,7 +391,11 @@ async function supervise(r: LocalRun, path: string, owner: string, watch: Watch)
   }, 100);
   const reader = createInterface({ input: child.stdout });
   const input = reader[Symbol.asyncIterator]();
-  const send = (v: unknown) => {
+  const send = async (v: unknown) => {
+    const budget = watch.remaining(1200);
+    // Include a one-use challenge and digest, never roster contents or outcomes.
+    const challenge = randomBytes(16).toString("hex") + sha(canonicalJson(v));
+    await bounded(r.monitor.attest(r.pins, owner, "worker", challenge), budget);
     watch.check();
     requireSafe(child.stdin.writable);
     child.stdin.write(canonicalJson(v) + "\n");
@@ -405,7 +411,7 @@ async function supervise(r: LocalRun, path: string, owner: string, watch: Watch)
       if (message.kind === kind) return message;
       requireSafe(++polls <= 32 && (message.kind === "check" || message.kind === "frame"));
       if (message.kind === "frame") requireSafe(kind === "attempt" && ++frames <= 4);
-      send({ ok: true });
+      await send({ ok: true });
     }
   }
   try {
@@ -414,15 +420,15 @@ async function supervise(r: LocalRun, path: string, owner: string, watch: Watch)
     await s.begin();
     await s.effect("open", {});
     const snapshot = await s.effect("snapshot", { full: true });
-    send(snapshot.rows);
+    await send(snapshot.rows);
     equal(await expectWorker("cached"), { kind: "cached", digest: rowsSha });
     await s.effect("confirm_cache", { receipt: snapshot.receipt, sequence: 53, manifestSha: fixed.manifestSha });
-    send({ confirmed: true });
+    await send({ confirmed: true });
     const row = object((await expectWorker("attempt")).row);
     requireSafe(frames > 0 && frames <= 4);
     const attempt = rejection(row);
     requireSafe(Math.abs(Date.now() - attempt.occurredAt) <= 5000);
-    send(await s.effect("rejection", attempt));
+    await send(await s.effect("rejection", attempt));
     equal(await expectWorker("complete"), { kind: "complete", frames });
     child.stdin.end();
     requireSafe(await bounded(exit, watch.remaining(3000)) === 0);
@@ -431,7 +437,8 @@ async function supervise(r: LocalRun, path: string, owner: string, watch: Watch)
     mark(path, "worker", frames);
     await s.effect("finish", { attemptKey: attempt.key });
     watch.check();
-    await bounded(r.monitor.attest(r.pins, owner, "after_finish"), watch.remaining(1200));
+    const postBudget = watch.remaining(1200);
+    await bounded(r.monitor.attest(r.pins, owner, "after_finish"), postBudget);
     watch.check();
     mark(path, "finished");
   } finally {
@@ -640,7 +647,8 @@ async function reconcile(r: LocalRun, path: string, watch?: Watch): Promise<Outc
         try {
           watch.check();
           if (state.finished === true && existsSync(join(path, "finished"))) {
-            await bounded(r.monitor.attest(r.pins, owner, "restored"), watch.remaining(1200));
+            const restoredBudget = watch.remaining(1200);
+            await bounded(r.monitor.attest(r.pins, owner, "restored"), restoredBudget);
             watch.check();
             healthy = true;
           }

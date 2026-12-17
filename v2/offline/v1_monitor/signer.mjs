@@ -49,12 +49,13 @@ try {
       start();
     }
     assert(id === binding);
-    const local = ["baseline", "after_finish", "restored"].includes(op);
+    const local = ["baseline", "worker", "after_finish", "restored"].includes(op);
     if (!local) {
       const parsed = JSON.parse(body);
       assert(parsed.owner === owner && parsed.grant === grant && parsed.kioskId === kioskId);
     }
-    const request = local ? hash(id + op) :
+    if (op === "worker") assert(/^[0-9a-f]{96}$/.test(body));
+    const request = local ? hash(id + op + (body ?? "")) :
       hash(["fwg-bench-v2", "POST", "https://some.convex.site", "/kiosk/v1/bench/" + op, body].join("\n"));
     const before = Date.now();
     const mono = performance.now();

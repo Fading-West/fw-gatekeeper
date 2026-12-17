@@ -1,5 +1,5 @@
 // Run exclusively through the socket-denied integration launcher.
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -11,6 +11,11 @@ import { type LocalRun, recover, runLocal, type Sample } from "../scripts/bench-
 import { offlineMonitor, type Monitor } from "../scripts/bench-monitor";
 const monitors: Monitor[] = [];
 const roots: string[] = [];
+// Node cpSync can create 0755 directories even from a private source.
+function crashCopy(source: string, dest: string) {
+  mkdirSync(dest, { mode: 0o700 });
+  cpSync(source, dest, { recursive: true });
+}
 const steps = ["open", "snapshot", "confirm_cache", "rejection", "finish"];
 const root = () => {
   const dir = mkdtempSync(join(tmpdir(), "synthetic-client-"));
@@ -185,7 +190,7 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     r.hooks.after = async (op, res) => {
       if (op === "finish") {
         // Process-loss boundary after commit and worker close, before reply or status.
-        cpSync(r.path, join(orphan, r.grant), { recursive: true });
+        crashCopy(r.path, join(orphan, r.grant));
         throw new Error("interrupted");
       }
       return res;
@@ -573,7 +578,7 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
       expect(r.calls).toEqual(step === "open" ? ["preflight", "open", "status"] : ["preflight", "status"]);
     });
 
-  test.each(["bestScore", "occurredAt", "lastSignedAt", "reservedAt", "stop", "commits", "signedCommits", "missingSigned", "shortSigned", "signedConfirmation"])(
+  test.each(["bestScore", "occurredAt", "lastSignedAt", "reservedAt", "stop", "commits", "signedCommits", "missingSigned", "shortSigned", "signedConfirmation", "monitor", "leaseUntil", "observations"])(
     "rejects matching but wrong status and operator evidence for %s", async field => {
       const r = await rig();
       const change = (value: unknown) => {
@@ -582,6 +587,8 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
         else if (field === "missingSigned") delete state.signedCommits;
         else if (field === "shortSigned") (state.signedCommits as number[]).pop();
         else if (field === "signedConfirmation") (state.signedCommits as number[])[2]--;
+        else if (field === "monitor") state.monitor = "d".repeat(64);
+        else if (field === "observations") (state.observations as { digest: string }[])[1].digest = "e".repeat(64);
         else if (field === "stop") state.stop = { reason: "health", observedAt: Date.now() };
         else state[field] = Number(state[field]) + (field === "bestScore" ? 1e-10 : 1);
         return state;
@@ -681,7 +688,7 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     const orphan = root();
     r.hooks.after = async (op, res) => {
       if (op === "preflight") {
-        cpSync(r.path, join(orphan, r.grant), { recursive: true });
+        crashCopy(r.path, join(orphan, r.grant));
         throw new Error("lost reservation");
       }
       return res;
@@ -757,7 +764,7 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     const r = await rig();
     const copy = root();
     r.hooks.before = async op => {
-      if (op === "status") cpSync(r.path, join(copy, r.grant), { recursive: true });
+      if (op === "status") crashCopy(r.path, join(copy, r.grant));
     };
     expect(await runLocal(r.run)).toBe("provisional-synthetic-pass");
     const orphan = { ...r.run, root: copy };
@@ -785,6 +792,14 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
       expect(await ordinary(r.t)).toEqual(r.before);
     });
 
+  test("queue appears after snapshot before the first cache write", async () => {
+    const r = await rig(0, "local");
+    expect(await runLocal(r.run)).toBe("hold-incomplete");
+    expect(r.calls).toEqual(["preflight", "open", "snapshot", "status"]);
+    expect(existsSync(join(r.path, "kiosk.db"))).toBe(false);
+    expect((await r.status())!.acknowledged).toBe(false);
+  });
+
   test("loss seals via the operator while the signed client call is still suspended", async () => {
     const r = await rig();
     let beforeStatus: unknown;
@@ -801,7 +816,7 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     expect(r.calls).toEqual(["preflight", "open", "status"]);
   });
 
-  test.each(["observations", "monitor", "leaseUntil", "signedCommits"])(
+  test.each(["observations", "monitor", "timestamp", "signedCommits"])(
     "matching terminal responses cannot hide journal divergence in %s", async field => {
       const r = await rig();
       r.hooks.before = async op => {

@@ -40,7 +40,7 @@ def stream(scenario):
     gate = observer = None
     while True:
         ready = select.select([0], [], [], 0.20)[0]
-        challenge = None
+        challenge = pulse = None
         if ready:
             raw = sys.stdin.buffer.readline(1024)
             if not raw:
@@ -50,12 +50,16 @@ def stream(scenario):
                 gate = Gate(intent["run"], start, start + 60000)
                 observer = Observer(gate.run, start, gate.deadline)
             require(intent["run"] == gate.run, "run")
-            challenge = gate.challenge(intent["op"], intent, now())
+            if intent["op"] == "worker":
+                require(4 <= observer.seq <= 6, "worker outside encounter")
+                pulse = now()
+            else:
+                challenge = gate.challenge(intent["op"], intent, now())
             time.sleep(0.002)
         elif not gate:
             require(now() - start < 1000, "late baseline")
             continue
-        op = challenge["op"] if challenge else None
+        op = "worker" if pulse is not None else challenge["op"] if challenge else None
         if op == "open" and scenario == "stall":
             time.sleep(10)
 
@@ -71,15 +75,21 @@ def stream(scenario):
                 h.update(camera_ok=False)
             return h
 
-        state = acquire(fixture(now()), lambda: synthetic_db(scenario == "queue" and op == "open"),
+        queued = (scenario, op) in (("queue", "open"), ("local", "worker"))
+        state = acquire(fixture(now()), lambda: synthetic_db(queued),
                         health, lambda: kernel_clock(query))
         if scenario == "idle" and not op and observer.seq >= 2:
             state["competitors"] = ["second capture process"]
         tick = now()
         state["watchdog_due_ms"] = 30000 - tick % 30000
         proof = observer.sample(state, tick, challenge)
-        if proof:
+        if pulse is not None:
+            stamps = state["sampled"].values()
+            require(pulse < min(stamps) and tick - pulse < 1000, "late worker check")
+            proof = dict(intent=intent, state=state, oldest=min(*stamps, state["frame"], state["detection"]))
+        elif proof:
             gate.consume(proof, intent, now())
+        if proof:
             print(json.dumps(dict(digest=digest(proof), age=now() - proof["oldest"],
                                   remaining=gate.deadline - now())), flush=True)
             if gate.closed:

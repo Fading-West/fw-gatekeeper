@@ -6,6 +6,15 @@ from pathlib import Path
 if __name__ != "__main__" or os.environ.get("FWG_FIXTURE_CHILD") != "offline-v2":
     raise SystemExit("STOP: only the isolated client supervisor may launch this worker")
 
+# Linux fixture process only. Arm before reading a fixture or opening a cache.
+# Check the expected parent after prctl to cover death during startup.
+import ctypes
+import signal
+
+if (ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or
+        str(os.getppid()) != os.environ.get("FWG_PARENT_PID")):
+    raise SystemExit("STOP: fixture parent unavailable")
+
 here = Path(__file__).resolve().parent
 sys.path[:0] = [str(here), str(here.parent / "src"), str(here.parents[1] / "face/python/src")]
 from check_offline import offline
