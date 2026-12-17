@@ -27,9 +27,13 @@ const key = (s: unknown): s is string => typeof s === "string" && /^[a-f0-9]{32}
 const object = (s: unknown): s is Record<string, unknown> => !!s && typeof s === "object" && !Array.isArray(s);
 const exact = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
 
+// Outside the offline simulator even the cancellation path is unavailable.
+export function syntheticRuntime(origin: string) {
+  return process.env.VITEST === "true" && origin === "https://some.convex.site";
+}
+
 export function enabled(origin: string) {
-  // Offline review build. No connected deployment is enabled by the old flags.
-  return process.env.VITEST === "true" && origin === "https://some.convex.site" &&
+  return syntheticRuntime(origin) &&
     process.env.FWG_BENCH_ENABLED === "synthetic-only-v2" &&
     origin === process.env.CONVEX_SITE_URL && origin === process.env.FWG_BENCH_STAGING_ORIGIN;
 }
@@ -101,12 +105,14 @@ export const authorize = internalMutation({
     return ctx.db.insert("benchGrants", {
       slot: "kiosk3", ...p, baseline, applied, purge, issuedAt, expiresAt: issuedAt + 300_000,
       ticketSalt: crypto.randomUUID(), owner: null, reservedAt: null, lastSignedAt: null, stop: null,
-      deadline: null, commits: [], receipt: null, attempt: null,
+      deadline: null, commits: [], signedCommits: [], receipt: null, attempt: null,
     });
   },
 });
 
-const request = { origin: v.string(), device: v.string(), raw: v.string() };
+// A closed HTTP gate can only restrict the transaction. Never trust an open
+// observation in place of rechecking the binding inside the mutation.
+const request = { gateClosed: v.boolean(), origin: v.string(), device: v.string(), raw: v.string() };
 // Bind continuation to the previous response. No status or recovery query
 // exposes a continuation. A lost reply blocks both replay and the next step.
 const ticket = (g: Grant, owner: string, ordinal: number) =>
@@ -146,7 +152,8 @@ const nullableString = v.union(v.null(), v.string());
 const nullableNumber = v.union(v.null(), v.number());
 const evidence = v.object({
   grant: v.id("benchGrants"), kioskId: v.id("kiosks"), owner: nullableString, manifestSha: v.string(),
-  sequence: v.number(), commits: v.array(v.number()), receipt: nullableString, acknowledged: v.boolean(),
+  sequence: v.number(), commits: v.array(v.number()), signedCommits: v.array(v.number()),
+  receipt: nullableString, acknowledged: v.boolean(),
   attemptKey: nullableString, finished: v.boolean(), expiresAt: v.number(), deadline: nullableNumber,
   issuedAt: v.number(), reservedAt: nullableNumber, lastSignedAt: nullableNumber,
   stop: v.union(v.null(), v.object({ reason: v.string(), observedAt: v.number() })),
@@ -159,7 +166,7 @@ async function status(ctx: QueryCtx, g: Grant) {
   const { k, counter, baseline } = await ordinary(ctx, g);
   return {
     grant: g._id, kioskId: g.kioskId, owner: g.owner, manifestSha: g.manifestSha, sequence: fixture.sequence,
-    commits: g.commits, receipt: g.receipt, acknowledged: g.commits.length >= 3,
+    commits: g.commits, signedCommits: g.signedCommits, receipt: g.receipt, acknowledged: g.commits.length >= 3,
     attemptKey: g.attempt?.key ?? null, finished: g.commits.length === effects.length,
     issuedAt: g.issuedAt, reservedAt: g.reservedAt, lastSignedAt: g.lastSignedAt,
     expiresAt: g.expiresAt, deadline: g.deadline, stop: g.stop,
@@ -203,12 +210,14 @@ export const observe = internalMutation({
     const now = Date.now();
     if (a.op === "status") {
       if (!exact(payload, {})) return null;
+      if (a.gateClosed) return stop(ctx, g, "binding", now);
       // Reconciliation is a stop, never a way to resume a partial run.
       await stop(ctx, g, clockFault(g, now, at) ?? (bound(g) ? "reconcile" : "binding"), now);
       if (!bound(g) || Math.abs(now - at) > 5000) return null;
       return status(ctx, (await ctx.db.get(g._id))!);
     }
     if (g.owner !== null || g.stop) return null;
+    if (a.gateClosed) return stop(ctx, g, "binding", now);
     const fault = clockFault(g, now, at);
     if (fault) return stop(ctx, g, fault, now);
     if (!bound(g) || (await inspect(ctx, g))?.baseline !== g.baseline) return stop(ctx, g, "binding", now);
@@ -251,8 +260,11 @@ export const advance = internalMutation({
     if (g.stop || g.owner !== owner || g.deadline === null || g.reservedAt === null ||
         effects[g.commits.length] !== a.op || presented !== ticket(g, owner, g.commits.length)) return null;
     const now = Date.now();
+    if (a.gateClosed) return stop(ctx, g, "binding", now);
     const fault = clockFault(g, now, at);
     if (fault) return stop(ctx, g, fault, now);
+    if (g.signedCommits.length !== g.commits.length ||
+        (g.commits.length > 0 && g.signedCommits[g.commits.length - 1] !== g.lastSignedAt)) return stop(ctx, g, "binding", now);
     const checked = bound(g) && await inspect(ctx, g);
     if (!checked || checked.baseline !== g.baseline) return stop(ctx, g, "binding", now);
     if (ntp !== true || v1 !== true) return stop(ctx, g, "health", now);
@@ -275,8 +287,10 @@ export const advance = internalMutation({
         const { key: id, occurredAt, bestScore } = p;
         const { matchThreshold, nearMissMargin } = C.recognition;
         if (!receipt || attempt !== null || !key(id) || typeof occurredAt !== "number" ||
-            !Number.isSafeInteger(occurredAt) || occurredAt < g.commits[2] || occurredAt > now ||
-            occurredAt < (g.lastSignedAt ?? g.commits[2]) || occurredAt > at || now - occurredAt > 5000 ||
+            !Number.isSafeInteger(occurredAt) ||
+            !Number.isSafeInteger(g.commits[2]) || !Number.isSafeInteger(g.signedCommits[2]) ||
+            occurredAt < g.commits[2] || occurredAt > now || now - occurredAt > 5000 ||
+            occurredAt < g.signedCommits[2] || occurredAt > at || at - occurredAt > 5000 ||
             typeof bestScore !== "number" || !Number.isFinite(bestScore) ||
             bestScore < -1 || bestScore >= matchThreshold - nearMissMargin ||
             !exact(p, { key: id, occurredAt, bestScore, decision: "rejected_unknown",
@@ -292,7 +306,9 @@ export const advance = internalMutation({
     }
     // Sole successful effect, including on open. OCC revalidates the grant and every read
     // above if a concurrent request changes any binding or ordinary receipt.
-    await ctx.db.patch(g._id, { lastSignedAt: at, receipt, attempt, commits: [...g.commits, now] });
+    await ctx.db.patch(g._id, {
+      lastSignedAt: at, receipt, attempt, commits: [...g.commits, now], signedCommits: [...g.signedCommits, at],
+    });
     const nextTicket = a.op === "finish" ? null : ticket(g, owner, g.commits.length + 1);
     return { observedAt: now, deadline: g.deadline, grant: g._id, owner, step: a.op, result: reply, nextTicket };
   },

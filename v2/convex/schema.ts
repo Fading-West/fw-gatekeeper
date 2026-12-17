@@ -308,6 +308,7 @@ export default defineSchema({
     stop: nullable(v.object({ reason: v.string(), observedAt: v.number() })),
     // Length is the committed ordinal. Append once per operation, at most five times.
     commits: v.array(v.number()),
+    signedCommits: v.array(v.number()), // signed at for each corresponding server observation
     receipt: nullable(v.string()),
     attempt: nullable(v.object({ key: v.string(), bestScore: v.number(), occurredAt: v.number() })),
   }).index("by_slot", ["slot"]),

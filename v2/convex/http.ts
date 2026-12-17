@@ -7,7 +7,7 @@ import { embeddingFromBase64 } from "../face/web/math";
 import { internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { auth } from "./auth";
-import { enabled, operations } from "./bench";
+import { enabled, operations, syntheticRuntime } from "./bench";
 import type { HttpResult } from "./kioskApi";
 
 const http = httpRouter();
@@ -77,8 +77,12 @@ for (const op of operations) {
     method: "POST", path,
     handler: httpAction(async (ctx, req) => {
       const url = new URL(req.url);
-      const denied = () => error(403, "BENCH_DENIED", "Bench request denied.");
-      if (!enabled(url.origin)) return error(404, "NOT_FOUND", "Not found.");
+      const hidden = () => error(404, "NOT_FOUND", "Not found.");
+      if (!syntheticRuntime(url.origin)) return hidden();
+      // Latch before the first await. Even if restored during verification, a
+      // disabled request can only seal a valid current grant, never advance it.
+      const gateClosed = !enabled(url.origin);
+      const denied = () => gateClosed ? hidden() : error(403, "BENCH_DENIED", "Bench request denied.");
       if (url.href !== url.origin + path || req.headers.has("authorization") ||
           req.headers.get("content-type") !== "application/json" ||
           Number(req.headers.get("content-length")) > 4096) return denied();
@@ -97,11 +101,11 @@ for (const op of operations) {
         const message = new TextEncoder().encode(`fwg-bench-v2\nPOST\n${url.origin}\n${path}\n${raw}`);
         if (!(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey,
           sig as BufferSource, message))) return denied();
-        const signed = { origin: url.origin, device, raw };
+        const signed = { gateClosed, origin: url.origin, device, raw };
         const reply = op === "preflight" || op === "status"
           ? await ctx.runMutation(internal.bench.observe, { ...signed, op })
           : await ctx.runMutation(internal.bench.advance, { ...signed, op });
-        return reply === null ? denied() : json(200, reply);
+        return gateClosed || reply === null ? denied() : json(200, reply);
       } catch {
         // A missing reply can also follow a commit. Reconcile instead of retrying.
         return denied();

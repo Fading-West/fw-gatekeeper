@@ -18,6 +18,23 @@ Ordinary handlers reject the two reserved signature headers before `begin`.
 A bench request rejects any Authorization header. No ordinary bearer is
 needed or accepted.
 
+The runtime marker and exact synthetic request origin are hard boundaries.
+Outside them the action returns 404 without touching the grant. Inside them,
+if the switch, site URL or staging origin is missing or wrong at HTTP entry,
+the action still returns the same 404 for every request. It verifies the
+signature and envelope solely to allow a terminal binding stop. Only a
+current preflight, current owner/step/ticket or valid signed status can
+trigger that stop. The action remembers the closure through asynchronous
+verification. Restoring a setting cannot turn that request into a success.
+An initially open request still checks the gates in its transaction.
+A committed stop survives restoration, restart and replay.
+
+A 404 alone proves no cancellation. A change between observations, a
+request outside the simulator, an invalid request or a failed transaction
+can leave a ticket outstanding. Quiesce writers, seal and confirm the
+terminal evidence before changing or restoring configuration. Never resume
+a run. The server has no independent configuration history.
+
 A future authorized staging setup needs all of the following.
 
 * Verify the deployment independently. The operator-approved HTTPS origin
@@ -136,10 +153,22 @@ The server checks its transaction time and signed `at` against the
 exclusive deadline and grant expiry. Neither clock may move backwards
 relative to its last accepted sample. The rejection's integer `occurredAt`
 must be at or after both cache confirmation times (server and signed),
-at or before both rejection times, and at most five seconds old. The
-server never clamps a supplied timestamp. The `commits` array records
-server time sampled by each successful step transaction. It excludes
-authorization, reservation and stop. Those samples cannot establish
+at or before both rejection times, and no more than 5,000 ms old on
+**each** clock. For each clock independently require
+`confirmation <= occurredAt <= rejection` and
+`rejection - occurredAt <= 5000`. The 5,000 ms skew allowance does
+not extend either age limit. A payload violation seals without an attempt
+or finish ticket. The server never clamps a supplied timestamp.
+
+Each successful effect atomically appends its server observation to
+`commits` and the verified request's `at` to `signedCommits`. Both
+arrays exclude authorization, reservation, status and stop. Use zero-based
+indices 2 and 3 for confirmation and rejection respectively, even after
+finish changes `lastSignedAt`. Signed status and privileged reconciliation
+return both arrays. These values are persisted observations. They do not
+include raw signatures or tickets. Prior private grants lack the required
+signed history and cannot be reused. No migration or inference from server
+time is supported. These samples cannot establish
 physical commit, delivery or image capture times. The client must enforce
 its own monotonic deadline even while waiting for a reply.
 
@@ -178,8 +207,10 @@ Preserve the private journal, cache and SQLite sidecars. Stop writers,
 seal the grant and re-read authoritative evidence after quiescence.
 An in-flight transaction can win before sealing. Check `owner`,
 `reservedAt`, `issuedAt`, `expiresAt`, `deadline`, `lastSignedAt`,
-`stop`, grant ID, manifest and each step's timestamp against local
-intent. Zero steps can mean a reserved owner with a lost reply. Match
+`stop`, grant ID, manifest and both timestamps for every step against
+local intent and the independently retained journal. Verify matching
+array lengths, monotonicity, skew, deadlines and both event windows.
+Zero steps can mean a reserved owner with a lost reply. Match
 the receipt, acknowledgement, exact `attemptKey`, `occurredAt`,
 `bestScore` and finish flag. The three attempt fields are null before
 rejection. `snapshotMatchesNow` and `ordinaryUnchanged` describe current
@@ -214,7 +245,10 @@ The bench tests sign ephemeral synthetic requests and use `convex-test`
 through the actual HTTP router, schema and registered functions. They
 exercise competing calls and rebuild a fresh in-memory database from
 committed synthetic documents after each deliberately lost reply.
-The simulator serializes top-level transactions and reconstructs selected
+The independent regression driver in `convex/bench.hold.test.ts` uses a
+different roster, signer and canonical serializer. It compares all ordinary
+schema tables and scheduled jobs against their pre-authorization contents.
+The simulator serializes top-level transactions and reconstructs synthetic
 rows under deterministic IDs. This checks dependence on persisted state.
 Cloud transaction scheduling, actual commit timing, clock behavior,
 physical durability, backup restoration, TLS, hardware identity and the

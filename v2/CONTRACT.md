@@ -501,9 +501,14 @@ by target table in creation order. Neither change adds fields to ordinary respon
 
 The new `benchGrants` table has one permanent slot indexed by `by_slot`. It holds
 a pinned authority, a one-time reservation, up to five ordered private steps and an
-optional first terminal stop. Signed status seals unfinished grants. Privileged
-`bench.reconcile` reads persisted evidence without a clock. This revision accepts only the synthetic Vitest
-origin and protocol `fwg-bench-v2`. Earlier grants and clients are incompatible.
+optional first terminal stop. Each effect pairs server `commits` with
+`signedCommits`. Event age is at most 5,000 ms on each clock. Signed status
+seals unfinished grants. Privileged `bench.reconcile` reads persisted evidence
+without a clock. Both return the signed history. This revision accepts only
+the synthetic Vitest origin and protocol `fwg-bench-v2`. Earlier private
+grants lack required evidence and cannot be reused. In the simulator an
+authenticated current request at a disabled switch, site or staging origin
+can only seal the grant and receives 404. Verify the stop before restoration.
 Only internal authorization can create the row. No ordinary kiosk, health, receipt, purge, attendance, supervisor,
 alert or audit write is allowed through these handlers. No public grant management,
 reset, legacy fallback or background work is part of this protocol.

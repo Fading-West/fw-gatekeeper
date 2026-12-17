@@ -178,10 +178,13 @@ test.each(["FWG_BENCH_STAGING_ORIGIN", "CONVEX_SITE_URL", "FWG_BENCH_KIOSK_ID",
   const r = await rig();
   const grant = await r.record();
   vi.stubEnv(name, "other");
+  const status = ["FWG_BENCH_KIOSK_ID", "FWG_BENCH_DEVICE_SHA256"].includes(name) ? 403 : 404;
   for (const op of ["preflight", "open", "status"]) {
-    expect((await r.post(op, op === "open" ? r.payloads[0] : {})).status).toBeGreaterThanOrEqual(400);
+    expect((await r.post(op, op === "open" ? r.payloads[0] : {})).status).toBe(status);
   }
-  expect(await r.record()).toEqual(["FWG_BENCH_KIOSK_ID", "FWG_BENCH_DEVICE_SHA256"].includes(name) ? { ...grant, stop: { reason: "binding", observedAt: start } } : grant);
+  r.enable();
+  expect((await r.post("open", r.payloads[0])).status).toBe(403);
+  expect(await r.record()).toEqual({ ...grant, stop: { reason: "binding", observedAt: start } });
   expect(await ordinary(r.t)).toEqual(r.before);
 });
 
@@ -383,7 +386,7 @@ for (const [i, op] of steps.entries()) {
     expect(state).not.toHaveProperty("nextTicket");
     expect(state).not.toHaveProperty("ticket");
     expect(state).toMatchObject({ grant: r.grant, owner, commits: Array(i + 1).fill(start), ordinaryUnchanged: true,
-      acknowledged: i >= 2, finished: i === 4, attemptKey: i >= 3 ? attemptKey : null });
+      signedCommits: Array(i + 1).fill(start), acknowledged: i >= 2, finished: i === 4, attemptKey: i >= 3 ? attemptKey : null });
     if (i >= 1) expect(state.receipt).toBeTruthy();
     if (i >= 2) expect(state.receipt).toBe(r.payloads[2].receipt);
     expect((await r.post(op, r.payloads[i], owner, fresh)).status).toBe(403);
