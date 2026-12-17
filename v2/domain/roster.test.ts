@@ -152,6 +152,12 @@ describe("columns", () => {
     expect(rowsOf(grid)[4]).not.toHaveProperty("original");
     // First and last name columns lose their tags too.
     expect(rowsOf([["First", "Last"], ["Ana", "Ruiz (SL)"]])).toEqual([{ line: 2, name: "Ana Ruiz", original: "Ana Ruiz (SL)", employeeId: null, department: "" }]);
+    // A nickname in the first-name column stays inside the full name (and matches a worker stored that way).
+    expect(rowsOf([["First", "Last"], ["Ana (Annie)", "Ruiz"], ["Ana (SL)", "Ruiz"]])).toEqual([
+      { line: 2, name: "Ana (Annie) Ruiz", employeeId: null, department: "" },
+      { line: 3, name: "Ana Ruiz", original: "Ana (SL) Ruiz", employeeId: null, department: "" },
+    ]);
+    expect(planImport(rowsOf([["First", "Last"], ["Ana (Annie)", "Ruiz"]]), [W("n1", "Ana (Annie) Ruiz", null, "Paint")], OPTS).rows[0]).toMatchObject({ kind: "unchanged", workerId: "n1" });
   });
 
   test("a mapping override changes which columns are read", () => {

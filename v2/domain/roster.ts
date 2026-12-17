@@ -41,6 +41,7 @@ const SUFFIX = /^(jr|sr|ii|iii|iv|v)\.?$/i;
 const ROLE_TAGS = /(\s*\([^()]*\))+\s*$/;
 /** An all-capitals tag ("(TL)", "(CEO)") and whatever follows it ("(TL) Plumbing": the role's trade, not the name). */
 const ABBREVIATION_TAG = /\s*\((?=[^()\p{Ll}]*\p{Lu})[^()\p{Ll}]*\).*$/u;
+const ABBREVIATION_TAGS = /\((?=[^()\p{Ll}]*\p{Lu})[^()\p{Ll}]*\)/gu;
 
 /**
  * Role tags in parentheses come off a name: trailing groups ("Quentin Harlow (SL)" -> "Quentin Harlow", "A B (CEO) (Yard)"
@@ -239,10 +240,13 @@ export function extractRows(grid: Grid, m: Mapping): SheetRow[] {
     const rawFull = at(cells, m.columns.name);
     const rawParts = clean(`${at(cells, m.columns.first)} ${at(cells, m.columns.last)}`);
     const full = flipName(stripRoleTags(rawFull));
-    const parts = clean(`${stripRoleTags(at(cells, m.columns.first))} ${stripRoleTags(at(cells, m.columns.last))}`);
+    // Separate columns: the first name loses only all-capitals tags ("Ana (SL)"), so a nickname ("Ana (Annie)") stays
+    // inside the full name; the last name loses tags as a full name does.
+    const first = clean(at(cells, m.columns.first).replace(ABBREVIATION_TAGS, " "));
+    const parts = clean(`${first} ${stripRoleTags(at(cells, m.columns.last))}`);
     const name = full || parts;
     const raw = full ? rawFull : parts ? rawParts : rawFull || rawParts;
-    const tagged = raw !== "" && stripRoleTags(raw) !== raw;
+    const tagged = full ? stripRoleTags(rawFull) !== rawFull : parts ? parts !== rawParts : raw !== "";
     out.push({
       line: r + 1, name, ...(tagged ? { original: raw } : {}),
       employeeId: employeeIdOf(at(cells, m.columns.employeeId)), department: at(cells, m.columns.department),
