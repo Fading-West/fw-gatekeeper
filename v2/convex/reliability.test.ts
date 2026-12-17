@@ -179,14 +179,33 @@ describe("restarting stopped recomputes (R-SYS-01)", () => {
     const scheduled = await pendingSteps(t);
     expect(scheduled.length).toBe(C.engine.retryBatchJobs + 1);
     expect(scheduled.filter((f) => f.name === "jobs:retryRest")).toHaveLength(1);
-    expect(await w.sup.as.query(api.jobs.status, {})).toMatchObject({ running: C.engine.retryBatchJobs, stopped: n - C.engine.retryBatchJobs });
+    // The chains still queued for the continuation hold up closeout like the restarted ones (R-CLOSE-04).
+    expect(await w.sup.as.query(api.jobs.status, {})).toEqual({ running: n, stopped: 0, stoppedSince: null });
+    await expectCode(w.complete(), "INVALID_ARGUMENT");
     vi.runOnlyPendingTimers();
     await t.finishInProgressScheduledFunctions(); // the first restarts and the next chunk
     expect((await pendingSteps(t)).length).toBe(C.engine.retryBatchJobs + 1);
+    expect(await w.sup.as.query(api.jobs.status, {})).toMatchObject({ running: n - C.engine.retryBatchJobs, stopped: 0 });
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     expect(await w.sup.as.query(api.jobs.status, {})).toEqual({ running: 0, stopped: 0, stoppedSince: null });
     expect(await t.run((ctx) => ctx.db.query("recomputeJobs").collect())).toEqual([]);
     expect((await retryAudits(t)).map((a) => [a.action, JSON.parse(a.details as string).restarted])).toEqual([["recompute.retry", n]]);
+    expect((await w.complete()).status).toBe("completed");
+  });
+
+  test("chains queued for a retry continuation that fails show as stopped again", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T14:00:00Z");
+    const n = C.engine.retryBatchJobs + 3;
+    await stoppedJobs(t, await addWorker(t), n);
+    await w.admin.as.mutation(api.jobs.retry, {});
+    const rest = (await pendingSteps(t)).find((f) => f.name === "jobs:retryRest")!;
+    await t.run((ctx) => ctx.scheduler.cancel(rest._id));
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await w.sup.as.query(api.jobs.status, {})).toMatchObject({ running: 0, stopped: 3 });
+    expect(await w.admin.as.mutation(api.jobs.retry, {})).toEqual({ restarted: 3 });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await w.sup.as.query(api.jobs.status, {})).toEqual({ running: 0, stopped: 0, stoppedSince: null });
   });
 
   test("a stopped recompute is the first of Today's attention items, however many others there are", async () => {

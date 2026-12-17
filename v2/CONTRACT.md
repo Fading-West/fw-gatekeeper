@@ -151,7 +151,7 @@ Sign-in uses `useAuthActions()` from `@convex-dev/auth/react`:
 | `settings.get` | query | A S V | `{}` | `FactorySettingsView` |
 | `settings.update` | mutation | A | `{ factoryName?, timezone? }` | `null` (`TIMEZONE_LOCKED`) |
 | `jobs.status` | query | A S V | `{}` | `RecomputeStatusView` (`running`, `stopped`, `stoppedSince`; R-SYS-01) |
-| `jobs.retry` | mutation | A | `{}` | `{ restarted }` (restarts every stopped chain at its stopped step, `engine.retryBatchJobs` per transaction, the rest via `jobs.retryRest`; audited `recompute.retry` unless nothing was stopped) |
+| `jobs.retry` | mutation | A | `{}` | `{ restarted }` (restarts up to 1000 stopped chains at their stopped step, `engine.retryBatchJobs` per transaction; the rest wait on the scheduled `jobs.retryRest` (their `scheduledId`), so they count as running; audited `recompute.retry` unless nothing was stopped) |
 
 Password rule: `accounts.minPasswordLength` + `accounts.passwordRule`; **10** failed current-password
 checks per hour (R-AUTH-*). Disabling a member or changing/resetting a password sets
