@@ -112,3 +112,9 @@ def test_build_release_contents(tmp_path):
                  "face/python/pyproject.toml", "spec/constants.json", "kiosk/deploy/update.sh"):
         assert f"fwg-kiosk-9.9.9/{need}" in names
     assert not [n for n in names if "/.venv" in n or "/tests/" in n or "__pycache__" in n]
+
+
+def test_kiosk_service_never_writes_core_dumps():
+    """A crash must not put a held supervisor PIN or face data on disk (review P3-7)."""
+    unit = (DEPLOY / "fwg-kiosk.service").read_text().splitlines()
+    assert "LimitCORE=0" in unit and unit.index("LimitCORE=0") > unit.index("[Service]")

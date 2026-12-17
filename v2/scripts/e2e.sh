@@ -171,7 +171,7 @@ manual() { # TYPE PIN -> the row's status or rejection code
   local key at row seal
   key="$(node -e 'console.log(crypto.randomUUID())')"
   at="$(node -e 'console.log(Date.now()-1000)')"
-  row="{\"kioskId\":\"$KIOSK_ID\",\"key\":\"$key\",\"workerId\":\"$WORKER_ID\",\"type\":\"$1\",\"occurredAt\":$at,\"supervisorId\":\"$SUP_ID\"}"
+  row="{\"kioskId\":\"$KIOSK_ID\",\"key\":\"$key\",\"workerId\":\"$WORKER_ID\",\"type\":\"$1\",\"occurredAt\":$at,\"supervisorId\":\"$SUP_ID\",\"clockSynced\":true}"
   seal="$(json 'r=>JSON.stringify(r.sealingKey)' <<<"$SUPS" | npm run --silent pin-sealing-key -- seal "$2" "$row")"
   post punches "{\"punches\":[{\"key\":\"$key\",\"workerId\":\"$WORKER_ID\",\"type\":\"$1\",\"occurredAt\":$at,\"source\":\"manual\",\"score\":null,\"margin\":null,\"liveness\":\"not_checked\",\"clockSynced\":true,\"modelVersion\":null,\"supervisorId\":\"$SUP_ID\",\"pinSeal\":$seal}]}" \
     | json 'r=>r.results ? (r.results[0].code ?? r.results[0].status) : JSON.stringify(r)'

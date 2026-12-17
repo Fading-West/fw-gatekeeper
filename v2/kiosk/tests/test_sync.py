@@ -258,3 +258,27 @@ def test_enroll_errors_surface_code(fake, api):
         assert e.status == 409 and e.code == "RECEIPT_UNKNOWN"
     else:
         raise AssertionError("expected ApiError")
+
+
+def test_retry_results_park_the_row_without_a_loop_and_attempts_still_upload(fake, store, api, wall):
+    """CONTRACT 6.4 "retry": one request, the row waits for its retry_at, and nothing else waits for it."""
+    from test_store import roster_row
+    store.apply_roster("full", [roster_row("w1", unit(1))])
+    manual = store.record_manual_punch(worker_id="w1", supervisor_id="m1", direction="in", type="in",
+                                       occurred_at=T0, clock_synced=True, seal=sealer()).key
+    fake.workers = {"w1": worker("w1", "Ana", unit(1))}
+    fake.supervisors = [supervisor()]
+    face(store, "w1", T0 + 3_600_000)
+    fake.retry[manual] = {"code": "PIN_LOCKED", "retryAfterMs": 600_000}
+    s = make_sync(store, api)
+    assert s.cycle() is True
+    assert paths(fake).count("/punches") == 1 and "/attempts" in paths(fake)
+    assert len(fake.punches) == 1 and len(fake.attempts) == 1  # the face punch and its attempt
+    assert store.counts()["queuedPunches"] == 1 and store.rejected_groups() == []
+    fake.requests.clear()
+    s.cycle()  # not due yet: not sent again
+    assert "/punches" not in paths(fake)
+    del fake.retry[manual]
+    wall.ms += 600_000
+    s.cycle()
+    assert manual in fake.punches and store.counts()["queuedPunches"] == 0

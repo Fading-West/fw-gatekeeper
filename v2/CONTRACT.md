@@ -86,8 +86,8 @@ handoff, and keep every other builder compiling.
 
 | Table | One row per | Key invariants |
 |---|---|---|
-| `members` | portal account (+ `users`/auth tables from Convex Auth) | role ∈ admin/supervisor/viewer; ≥1 active admin always; `kioskPin` is a PBKDF2 hash, never plaintext, plus the kiosk `verifier` (§6.7; absent → "PIN must be set again"); `kioskPinPrevious` = the replaced PIN with `replacedAt` (cleared with the PIN); `kioskRightsEndedAt` = when the member last stopped being an active admin/supervisor (null while one) |
-| `kioskPinFailures` | (kiosk, member) with server-checked wrong PINs | unique (`kioskId`, `memberId`); checks reserved before they run; deleted by the right current PIN or a PIN change (R-PIN-02) |
+| `members` | portal account (+ `users`/auth tables from Convex Auth) | role ∈ admin/supervisor/viewer; ≥1 active admin always; `kioskPin` is a PBKDF2 hash, never plaintext, plus the kiosk `verifier` (§6.7; absent → "PIN must be set again"); `kioskPinPrevious` = the replaced PIN with `replacedAt` (cleared with the PIN); `kioskRightsSince` = when the member last became an active admin/supervisor (null while not one; absent = since creation), `kioskRightsEndedFrom`..`kioskRightsEndedAt` = their last period of rights that ended (deactivated or made a viewer; kept after reactivation) (§6.4) |
+| `kioskPinFailures` | (kiosk, member) with server-checked wrong PINs | unique (`kioskId`, `memberId`); checks reserved before they run and given back when the PIN proves right; deleted by the right current PIN or a PIN change (R-PIN-02) |
 | `settings` | singleton `key:"factory"` | timezone editable only while `punches` is empty (R-TZ-02) |
 | `rosterCounter` | singleton `key:"roster"` | +1 in the same mutation as every worker write; `lastPurgeSequence` set on purge |
 | `pendingEnrollments` | kiosk enrollment awaiting approval (R-PIN-04) | unique (`kioskId`, `requestKey`); `template` non-null iff `status` is `pending`; never read by the roster |
@@ -244,7 +244,7 @@ for that cycle, shows "Kiosk not authorized" on its local admin page, tries agai
 
 Status codes: 200 ok · 400 `INVALID_REQUEST` (envelope/schema) · 401 `UNAUTHORIZED` · 403
 `PIN_INVALID` (enroll) · 409 `RECEIPT_UNKNOWN` / `MODEL_VERSION_MISMATCH` / `EMPLOYEE_ID_TAKEN` · 413
-`TOO_LARGE` (>100 rows or >1 MB) · 422 `QUALITY_REJECTED` / `CONSENT_STALE` · 429 `PIN_LOCKED` · 5xx
+`TOO_LARGE` (>100 rows or >1 MB) · 422 `QUALITY_REJECTED` / `CONSENT_STALE` · 429 `PIN_LOCKED` (enroll) · 5xx
 retry with backoff 5 s → 5 min (×2, jitter ±20%).
 
 **Clock (every request).** `offsetMs = X-Kiosk-Clock-Ms − serverNow`. Stored on the kiosk
@@ -341,32 +341,49 @@ canonical JSON of `{ sealingKey, supervisors }` (supervisors sorted by memberId)
   { "key": "5b1e…", "status": "rejected", "code": "UNKNOWN_SUPERVISOR", "message": "Supervisor is not known." } ] }
 ```
 `status`: `created` | `duplicate` (same key, identical worker/type/occurredAt/source → returns existing
-`punchId`) | `rejected`. Row codes: `UNKNOWN_WORKER`, `UNKNOWN_SUPERVISOR`, `KEY_CONFLICT` (same key,
-different content), `IMPLAUSIBLE_TIME` (R-CLOCK-03), `INVALID_ROW`, and for manual rows
+`punchId`) | `rejected` (permanent) | `retry` (transient: send the row again later; optional
+`retryAfterMs`, never sooner). Rejection codes: `UNKNOWN_WORKER`, `UNKNOWN_SUPERVISOR`, `KEY_CONFLICT`
+(same key, different content), `IMPLAUSIBLE_TIME` (R-CLOCK-03), `INVALID_ROW`, and for manual rows
 `SUPERVISOR_NOT_ALLOWED`, `PIN_REQUIRED` (no `pinSeal`), `PIN_SEAL_INVALID` (unknown key, does not open,
-or bound to another row/kiosk), `PIN_INVALID`, `PIN_LOCKED`, `PIN_CHECK_UNAVAILABLE` (server key unset).
+or bound to another row/kiosk), `PIN_INVALID`. Retry codes (manual rows only): `PIN_LOCKED` (with
+`retryAfterMs` = the rest of the lockout), `PIN_CHECK_UNAVAILABLE` (server key unset or invalid),
+`PIN_CHECK_DEFERRED` (more sealed PINs in the request than the server opens at once).
 `source` ∈ face/manual (import is server-only); face requires `score` and `supervisorId: null`; manual
-requires `supervisorId` and `pinSeal` (R-PUNCH-04):
-- the member must be an active admin/supervisor, or have `kioskRightsEndedAt > occurredAt` (deactivated
-  or made a viewer after an offline punch: kept);
+requires `supervisorId` and `pinSeal` (R-PUNCH-04), and is stored with `score`/`margin`/`modelVersion`
+null and `liveness: "not_checked"` whatever the row says:
+- the member must have been an admin/supervisor at `occurredAt`: an active one since their rights last
+  began (`kioskRightsSince`; absent = since the account was created), or within their last period of
+  rights (`kioskRightsEndedFrom` ≤ `occurredAt` < `kioskRightsEndedAt`) for `pin.previousPinGraceDays`
+  (**30**) after it ended (deactivated or made a viewer after an offline punch: kept). Older periods are
+  not kept and fail closed;
 - `pinSeal` = RSA-OAEP-256 (SHA-256, MGF1-SHA-256, no label) under `sealingKey` of the canonical JSON
   `{"bind": <hex>, "pin": "<digits>"}`, where `bind` = SHA-256 hex of the canonical JSON of
-  `{ kioskId, key, workerId, type, occurredAt, supervisorId }` (kioskId from the heartbeat), so a seal
-  copied from an outbox vouches for no other row and no other kiosk;
-- the server (http action: open seals → `kioskApi.punchPinBegin` reserves checks → PBKDF2 → the writing
-  mutation decides each row) accepts the current PIN, or the replaced one (`kioskPinPrevious`) for
+  `{ kioskId, key, workerId, type, occurredAt, supervisorId, clockSynced }` (kioskId from the heartbeat),
+  so a seal copied from an outbox vouches for no other row and no other kiosk, and `clockSynced` cannot
+  be flipped to hide a `suspect` clock;
+- the server (http action: `kioskApi.punchPinCandidates` authenticates the kiosk and lists the sealed
+  rows the PIN decides, so no seal is opened for an invalid credential or for a row refused anyway (bad
+  shape, duplicate, unknown worker, supervisor without a PIN or not allowed then) → open at most
+  `pin.sealing.maxOpensPerRequest` (**25**) seals with the key imported once, the rest `PIN_CHECK_DEFERRED`
+  → `kioskApi.punchPinBegin` reserves checks → PBKDF2 → the writing mutation decides each row and settles
+  the checks) accepts the current PIN, or the replaced one (`kioskPinPrevious`) for
   `occurredAt < replacedAt` within `pin.previousPinGraceDays` (**30**) of the change;
 - checks count per (kiosk, supervisor) (R-PIN-02, `kioskPinFailures`): each distinct (supervisor, PIN)
   guess in a request reserves one check before PBKDF2 runs, at most `maxFailedAttempts` (**5**) before
   a lockout of `lockoutSeconds` × 2^(lockouts in a row), capped at `maxLockoutSeconds` (**86400**);
-  rows past the limit are `PIN_LOCKED` unchecked; only an accepted *current* PIN clears the row. A
-  backlog of offline punches with one PIN costs one check.
+  rows past the limit, or for a supervisor already locked at this kiosk, are `PIN_LOCKED` unchecked.
+  Every reserved check whose PIN proves right is settled whatever happens to its rows: the *current*
+  PIN clears the row; the replaced PIN gives back its own check (and undoes a lockout that check
+  started) but never ends an earlier lockout. A backlog of offline punches with one PIN costs one check.
 
 Duplicates are answered before any PIN work. Server sets `receivedAt`,
 `factoryDate`, `clockTrust` (R-CLOCK-02), opens R-EXC-INACTIVE/R-EXC-CLOCK, and recomputes.
 Kiosk: created/duplicate → synced; rejected → quarantined with code (kept **90** days, counted in
-health, never retried automatically); missing result or non-200 → retry the whole batch later. One
-bad row never blocks the queue (this replaces v1's bisection, `pi-kiosk/sync.py:160-204`).
+health, never retried automatically); retry → stays queued with its code and is not sent again before
+`retry_at` = now + max(`retryAfterMs`, `kioskProtocol.retryBaseSeconds` (**60**) × 2^(retries so far),
+capped at `retryMaxSeconds` (**3600**), +0-20% jitter); it counts in `queuedPunches`, never in
+`quarantinedPunches`/`rejectedPunches`, and holds back no attempts. Missing result or non-200 → retry the
+whole batch later. One bad row never blocks the queue (this replaces v1's bisection, `pi-kiosk/sync.py:160-204`).
 
 ### 6.5 `POST /attempts`
 
@@ -407,12 +424,17 @@ Kiosk verifier (`pin.verifierAlgorithm` `pbkdf2-sha256-trunc`, R-PIN-01): `verif
 `pin.verifierBits` (**12**) bits, big-endian, of `PBKDF2-HMAC-SHA256(pin, its own 16-byte salt, 60000, dkLen = 4)`.
 It turns away ~4095/4096 typos offline; an offline search of a stolen kiosk ends with ~10^6/4096 ≈ 244
 (6-digit) to ~27 000 (6-8 digits) candidates, which only the throttled server checks (§6.4) can tell
-apart. Several supervisors may fit one PIN: the kiosk asks who it is (`POST /pin` with `memberId`).
+apart. Several supervisors may fit one PIN: the kiosk asks who it is. Its page gets the names and a
+one-use `choice` token (`POST /pin` `{ choice, memberId }`), never the PIN, which the kiosk holds in
+memory for at most 30 s.
 Kiosk: `hashlib.pbkdf2_hmac`; pad lockout **5** failures → **300 s** per kiosk (R-PIN-02).
 
 Sealing: `KIOSK_PIN_SEALING_KEY` (Convex env, a private RSA JWK of ≥ `pin.sealing.minModulusBits`
 **3072** bits; `npm run pin-sealing-key`, docs/CUTOVER.md). Kiosk: Python `cryptography` (pinned);
-server: WebCrypto `RSA-OAEP`/`SHA-256` with the JWK. `spec/fixtures/pin.json` holds the shared vectors:
+server: WebCrypto `RSA-OAEP`/`SHA-256` with the JWK. The server checks the whole private key before
+using it (n = p·q, e·d ≡ 1 mod p−1 and q−1, and the CRT values), and the http action and
+`pin-sealing-key check` also seal and open a test PIN with it; a key that fails is "invalid" (no
+`sealingKey` for kiosks, `PIN_CHECK_UNAVAILABLE`). `spec/fixtures/pin.json` holds the shared vectors:
 hash, verifier, key id, `bind`, plaintext, and a ciphertext both sides must open (a public TEST key).
 
 ### 6.8 Activity feed for Command Center (not a kiosk route)
@@ -601,10 +623,12 @@ Direction for `auto` kiosks is decided in that same transaction (R-PUNCH-05).
 
 **SQLite (WAL)**: `roster(worker_id PK, name, employee_id, department, active, sequence, model_version,
 embedding BLOB)`, `supervisors(member_id PK, name, role, salt, iterations, bits, verifier)`,
-`outbox_punches(key PK, payload JSON, status pending|synced|quarantined, code, created_at, synced_at)`,
-`outbox_attempts(...same)`, `meta(key PK, value)`. Synced rows deleted after **30** days, quarantined
+`outbox_punches(key PK, payload JSON, status pending|synced|quarantined, code, created_at, synced_at,
+retries, retry_at)` (`retry_at`: a §6.4 `retry` row waits until then; added to older databases at start),
+`outbox_attempts(key PK, payload JSON, status, code, created_at, synced_at)`, `meta(key PK, value)`. Synced rows deleted after **30** days, quarantined
 after **90**. A punch row is written before the success screen is shown. `supervisors` holds verifiers
-only; an older table with a `hash` column is dropped at start. No PIN is ever written: a manual punch row carries only its `pinSeal`; the PIN is
+only; an older table with a `hash` column is dropped at start, followed by one `VACUUM` so free pages
+written before `secure_delete` (old hashes, old templates) are scrubbed. No PIN is ever written: a manual punch row carries only its `pinSeal`; the PIN is
 kept in memory for the supervisor session. `PRAGMA secure_delete=ON`, and every roster or supervisor
 apply ends with `wal_checkpoint(TRUNCATE)`, so a purged template is overwritten on disk (R-BIO-04).
 
@@ -765,8 +789,9 @@ test in the repo that fails if the rule is broken.
 
 **C (kiosk).** `uv run pytest` in `kiosk/`.
 - State machine table above, row by row (pure).
-- Outbox: punch persisted before success screen; per-row results (created/duplicate/rejected) update
-  status; missing result keeps row pending; quarantine retention.
+- Outbox: punch persisted before success screen; per-row results (created/duplicate/rejected/retry) update
+  status; retry waits for `retry_at` with backoff and is never quarantined; missing result keeps row pending;
+  quarantine retention.
 - Roster apply: delta, full (deletes absent), inactive drops template, ack only after reload, 409 restart.
 - PIN vectors shared with A (`spec/fixtures/pin.json`: hash, verifier, sealing key id / bind /
   plaintext / ciphertext), lockout timing, a PIN fitting two supervisors, manual punch carries

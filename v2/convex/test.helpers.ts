@@ -130,6 +130,6 @@ export async function manualRow(
   kioskId: string, workerId: string, type: "in" | "out", occurredAt: number, supervisorId: string, pin = TEST_PIN, extra: Record<string, unknown> = {},
 ) {
   const row = punchRow(workerId, type, occurredAt, { source: "manual", score: null, margin: null, modelVersion: null, supervisorId, ...extra });
-  const bind = sealBinding({ kioskId, key: row.key, workerId, type, occurredAt, supervisorId });
+  const bind = sealBinding({ kioskId, key: row.key, workerId, type, occurredAt, supervisorId, clockSynced: row.clockSynced as boolean });
   return { ...row, pinSeal: await sealPin(TEST_SEALING_PUBLIC, pin, bind) };
 }

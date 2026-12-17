@@ -2,7 +2,7 @@
 
 The kiosk never stores a supervisor PIN. For a manual punch it encrypts {bind, pin} to the server's
 RSA-OAEP-256 public key (from /supervisors) and queues only the ciphertext. `bind` is SHA-256 of the
-canonical JSON of the punch row's fields on this kiosk, so a ciphertext copied out of the outbox
+canonical JSON of the punch row's fields on this kiosk (including clockSynced), so a ciphertext copied out of the outbox
 cannot vouch for any other punch. The server opens it at upload and checks its full PIN hash.
 Same encoding as domain/sealing.ts; spec/fixtures/pin.json keeps the two in lockstep.
 """
@@ -47,9 +47,12 @@ def public_key(d: dict | None) -> rsa.RSAPublicKey | None:
     return key if key.key_size >= S["minModulusBits"] else None
 
 
-def binding(*, kiosk_id: str, key: str, worker_id: str, type: str, occurred_at: int, supervisor_id: str) -> str:
+def binding(*, kiosk_id: str, key: str, worker_id: str, type: str, occurred_at: int, supervisor_id: str,
+            clock_synced: bool) -> str:
+    """`clockSynced` is bound too, so an outbox holder cannot flip it to hide a clock_suspect punch."""
     return hashlib.sha256(canonical({"kioskId": kiosk_id, "key": key, "workerId": worker_id, "type": type,
-                                     "occurredAt": occurred_at, "supervisorId": supervisor_id}).encode()).hexdigest()
+                                     "occurredAt": occurred_at, "supervisorId": supervisor_id,
+                                     "clockSynced": bool(clock_synced)}).encode()).hexdigest()
 
 
 def plaintext(pin: str, bind: str) -> str:

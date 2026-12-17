@@ -2,12 +2,12 @@
 import { httpRouter, type FunctionReference } from "convex/server";
 import { C } from "../domain/constants";
 import { isValidPin, pbkdf2Pin, sha256HexSync, verifyPin } from "../domain/digest";
-import { openSeal } from "../domain/sealing";
+import { openSeal, sealingKeyWorks } from "../domain/sealing";
 import { embeddingFromBase64 } from "../face/web/math";
 import { internal } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import { auth } from "./auth";
-import { convexErrorResult, isSeal, type HttpResult, type PinCheck } from "./kioskApi";
+import { convexErrorResult, isSeal, type HttpResult, type PinCheck, type PinSettle } from "./kioskApi";
 import { sealingKey } from "./pinSealing";
 
 const http = httpRouter();
@@ -59,45 +59,56 @@ route("/roster/ack", internal.kioskApi.rosterAck);
 route("/supervisors", internal.kioskApi.supervisors);
 
 /**
- * Manual-punch PINs (CONTRACT 6.4, R-PUNCH-04): open each sealed PIN, reserve checks per (kiosk, supervisor)
- * in a mutation, run PBKDF2 here (too slow for a mutation), and hand the results to the writing mutation,
- * which decides every row. Rows without a result there are rejected, never trusted.
+ * Manual-punch PINs (CONTRACT 6.4, R-PUNCH-04). A query authenticates the kiosk and names the sealed rows
+ * the PIN decides (nothing is decrypted before that); this action opens at most pin.sealing.maxOpensPerRequest
+ * of their seals with the key imported once, a mutation reserves checks per (kiosk, supervisor), PBKDF2 runs
+ * here (too slow for a mutation), and the writing mutation decides every row and settles the checks.
+ * Rows without a result there are never trusted.
  */
-async function manualPinChecks(ctx: ActionCtx, env: Envelope): Promise<PinCheck[]> {
+async function manualPinChecks(ctx: ActionCtx, env: Envelope): Promise<{ pinChecks: PinCheck[]; pinSettle: PinSettle[] }> {
+  const none = { pinChecks: [], pinSettle: [] };
   const rows = env.body.punches;
-  if (!Array.isArray(rows) || rows.length > C.kioskProtocol.maxBatch) return [];
+  if (!Array.isArray(rows) || rows.length > C.kioskProtocol.maxBatch || !rows.some((r) => r?.source === "manual" && isSeal(r.pinSeal))) return none;
+  const plan0 = await ctx.runQuery(internal.kioskApi.punchPinCandidates, { tokenHash: env.tokenHash, body: env.body });
+  if (!plan0) return none; // unauthorized: the writing mutation answers 401
+  const checks: PinCheck[] = plan0.locked.map((index) => ({ index, result: "locked" }));
+  if (!plan0.candidates.length) return { pinChecks: checks, pinSettle: [] };
   const key = sealingKey();
-  const checks: PinCheck[] = [];
+  if (!key.ok || !(await sealingKeyWorks(key))) {
+    return { pinChecks: [...checks, ...plan0.candidates.map(({ index }) => ({ index, result: "unavailable" as const }))], pinSettle: [] };
+  }
   const seals: { index: number; guess: number; bind: string }[] = [];
   const guesses = new Map<string, number>();
   const pins: string[] = [];
-  for (const [index, r] of rows.entries()) {
-    if (r?.source !== "manual" || typeof r.supervisorId !== "string" || !isSeal(r.pinSeal)) continue;
-    if (!key.ok) { checks.push({ index, result: "unavailable" }); continue; }
+  for (const [n, { index, bind }] of plan0.candidates.entries()) {
+    if (n >= C.pin.sealing.maxOpensPerRequest) { checks.push({ index, result: "deferred" }); continue; }
+    const r = rows[index];
     const opened = await openSeal(key, r.pinSeal);
-    if (!opened) { checks.push({ index, result: "unreadable" }); continue; }
+    if (!opened || opened.bind !== bind) { checks.push({ index, result: "unreadable" }); continue; }
     if (!isValidPin(opened.pin)) { checks.push({ index, result: "wrong" }); continue; } // never a PIN: nothing to count
     const id = `${r.supervisorId}\u0000${opened.pin}`;
     let guess = guesses.get(id);
     if (guess === undefined) guesses.set(id, (guess = pins.push(opened.pin) - 1));
     seals.push({ index, guess, bind: opened.bind });
   }
-  if (!seals.length) return checks;
+  if (!seals.length) return { pinChecks: checks, pinSettle: [] };
   const plan = await ctx.runMutation(internal.kioskApi.punchPinBegin, { tokenHash: env.tokenHash, body: env.body, seals });
-  if (!plan) return checks; // unauthorized: the writing mutation answers 401
+  if (!plan) return none;
   const matched = new Map<number, string | null>();
-  for (const { guess, pins: stored } of plan.verify) {
+  const pinSettle: PinSettle[] = [];
+  for (const { guess, memberId, startedLock, pins: stored } of plan.verify) {
     let salt: string | null = null;
     for (const p of stored) {
       if (await verifyPin(pins[guess], { algorithm: "pbkdf2-sha256", ...p })) { salt = p.salt; break; }
     }
     matched.set(guess, salt);
+    if (salt) pinSettle.push({ memberId, salt, startedLock });
   }
   for (const { index, status, guess } of plan.rows) {
     const salt = matched.get(guess);
     checks.push(status !== "verify" ? { index, result: status } : salt ? { index, result: "ok", salt } : { index, result: "wrong" });
   }
-  return checks;
+  return { pinChecks: checks, pinSettle };
 }
 
 http.route({
@@ -105,8 +116,8 @@ http.route({
   handler: httpAction(async (ctx, req) => {
     const env = await envelope(req);
     if (env instanceof Response) return env;
-    const pinChecks = await manualPinChecks(ctx, env);
-    const r = await ctx.runMutation(internal.kioskApi.punches, { ...env, pinChecks });
+    const pin = await manualPinChecks(ctx, env);
+    const r = await ctx.runMutation(internal.kioskApi.punches, { ...env, ...pin });
     return json(r.status, r.body);
   }),
 });

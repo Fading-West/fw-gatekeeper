@@ -67,9 +67,12 @@ Do steps 1–6 for staging first, then for production.
      npx convex env set KIOSK_PIN_SEALING_KEY -- "$(npm run --silent pin-sealing-key)"
      npx convex env get KIOSK_PIN_SEALING_KEY | npm run --silent pin-sealing-key -- check   # prints the key id
      ```
+     `check` verifies every private component and seals and opens a test PIN with the key; the server
+     runs the same checks, so a damaged value shows as invalid instead of breaking manual punches.
      It is a private key (3072-bit RSA, JWK): keep it only in the Convex env (no copies in files,
-     tickets or chat). Unset or invalid, manual punches fail closed: kiosks refuse them and the Kiosks
-     page shows a red notice. Rotating it invalidates manual punches still queued on offline kiosks
+     tickets or chat). Unset or invalid, manual punches fail closed: kiosks refuse new ones, the Kiosks
+     page shows a red notice, and manual punches already queued wait on the kiosk (`PIN_CHECK_UNAVAILABLE`)
+     and upload once the key is fixed. Rotating it invalidates manual punches still queued on offline kiosks
      (they are rejected `PIN_SEAL_INVALID`), so rotate only when every kiosk shows nothing waiting to upload.
    - Alerts: `RESEND_API_KEY`, `ALERT_EMAIL_FROM` (on a domain verified in Resend), and
      `ALERT_EMAIL_TO` (comma-separated). Unset means the alerts are logged only.
@@ -263,13 +266,18 @@ v1 intact: its deployment, kiosks, env and accounts.
       import sqlite3, sys
       db = sqlite3.connect(sys.argv[1])
       print("pending:", db.execute("select count(*) from outbox_punches where status = 'pending'").fetchone()[0])
+      for row in db.execute("select key, code from outbox_punches where status = 'pending' and code is not null"):
+          print("waiting:", row)
       for row in db.execute("select key, code, occurred_at, payload from outbox_punches"
                             " where status = 'quarantined' order by occurred_at"):
           print("quarantined:", row)
       EOF
       ```
       `pending` must be 0. If it is not, the kiosk has scans it has not uploaded yet: leave it powered
-      and online, wait a minute, and run the check again.
+      and online, wait a minute, and run the check again. A pending row with a `code` is a manual punch
+      the server asked the kiosk to send again later (`PIN_LOCKED`: the supervisor is locked out at this
+      kiosk, up to 24 h; `PIN_CHECK_UNAVAILABLE`: the sealing key is unset or invalid); it shows as
+      "Waiting to upload" on the kiosk's admin screen. Fix the cause or treat it like a refused scan below.
    4. **Reconcile refused scans.** Each `quarantined` row is a scan the server rejected (`code` says
       why), so it is not in v2 and not in the importer report. Decide each one with the owner: replay
       a genuine punch in v1 as an add correction in step 3, or write down why it is dropped.

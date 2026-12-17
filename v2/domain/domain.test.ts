@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { validateCorrection } from "./corrections";
 import { csvCell } from "./csv";
 import { canonicalJson, hashPin, isValidPin, makeKioskPin, pbkdf2Pin, pinVerifierValue, sha256HexSync, verifyPin } from "./digest";
-import { openSeal, parseSealingKey, sealBinding, sealingKeyId, sealPin, sealPlaintext } from "./sealing";
+import { checkSealingKey, openSeal, parseSealingKey, sealBinding, sealingKeyId, sealPin, sealPlaintext } from "./sealing";
 import { judgePunchTime, kioskState } from "./kiosk";
 import { addDays, factoryDateOf, wallTimeToInstant, weekday } from "./time";
 import { C } from "./constants";
@@ -107,6 +107,26 @@ describe("PIN hashing (CONTRACT 6.7)", () => {
     const small = (await crypto.subtle.exportKey("jwk", ((await crypto.subtle.generateKey(
       { name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["encrypt", "decrypt"])) as CryptoKeyPair).privateKey));
     expect(parseSealingKey(JSON.stringify(small))).toEqual({ ok: false, problem: "too_small" });
+    // clockSynced is part of the binding
+    expect(sealBinding({ ...s.row, clockSynced: !s.row.clockSynced })).not.toBe(s.bind);
+  });
+  test("a corrupted sealing key is invalid, never a crash (review P2-3)", async () => {
+    const jwk = JSON.parse(readFileSync(new URL("../spec/fixtures/pin.json", import.meta.url), "utf8")).sealing.privateJwk;
+    expect((await checkSealingKey(JSON.stringify(jwk))).ok).toBe(true);
+    // base64url of length % 4 === 1 is not base64 at all: atob would throw
+    for (const f of ["n", "d", "qi"]) {
+      const v = jwk[f] as string;
+      const bad = JSON.stringify({ ...jwk, [f]: v.slice(0, v.length - ((v.length - 1) % 4)) });
+      expect(() => parseSealingKey(bad)).not.toThrow();
+      expect(parseSealingKey(bad)).toEqual({ ok: false, problem: "invalid" });
+    }
+    const flip = (v: string, i: number) => v.slice(0, i) + (v[i] === "A" ? "B" : "A") + v.slice(i + 1);
+    for (const f of ["d", "p", "q", "dp", "dq", "qi"]) {
+      const bad = JSON.stringify({ ...jwk, [f]: flip(jwk[f], 17) });
+      expect(parseSealingKey(bad)).toEqual({ ok: false, problem: "invalid" });
+      expect(await checkSealingKey(bad)).toEqual({ ok: false, problem: "invalid" });
+    }
+    expect(parseSealingKey(JSON.stringify({ ...jwk, e: "Aw" }))).toEqual({ ok: false, problem: "invalid" }); // e no longer inverts d
   });
   test("PIN format", () => {
     expect(isValidPin("123456")).toBe(true);

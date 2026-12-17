@@ -52,13 +52,14 @@
       "workerId": "j3kaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "type": "out",
       "occurredAt": 1765389995000,
-      "supervisorId": "m12aaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      "supervisorId": "m12aaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "clockSynced": true
     },
-    "bind": "b1d712f6068d6fc2dec8b60486b791e3089e0bedd2d339665de3e202f096627d",
-    "plaintext": "{\"bind\":\"b1d712f6068d6fc2dec8b60486b791e3089e0bedd2d339665de3e202f096627d\",\"pin\":\"482913\"}",
+    "bind": "fe5a8b87344af67f3d7f9304a8936f699106d0f13e726405712b2c770476f806",
+    "plaintext": "{\"bind\":\"fe5a8b87344af67f3d7f9304a8936f699106d0f13e726405712b2c770476f806\",\"pin\":\"482913\"}",
     "seal": {
       "keyId": "9a77ed8047c2a3f8d5038f43ef9e08b123cd056cd14e7adf12aab785ffeffd06",
-      "ciphertext": "lh7TzQ9bAmacy2s99kiLmP9Gz/QCO3T5h4irNnTAMjXUV9EOvdrTnvhVxoWp1BVlta6CxkpFySyNw1S3CaQsxosCgCK1p8FndJw0b9jqv+4uPTS8vmJV7m3WL4jgNy68+rvYFSnrVteus9qXHfsCPy/lLGbTU+6+EDqfV8/SkZG30hC+6/HZjDmIJJGESCPcbx1ZLEvxAx+BkSrr/PcilXzj4zziraqDVSbJ3h/vrtHtLWywDjR7I1UH16lUdARVHyh8SFAg054ClstWfjaU+hLbi4pB+FAUpeKJlKzeC6TprCwj/9fLjQmM+6KLv3f39NxwY7lDMDm+q0zA8+kQwRz6FnkaJJjgWfZTVZnFCxnBzhXdJbnvzdktcaxGjf/4D5Cjm4xH2XcZDuWxD+pt7+krUddf7SomR9Pzgl9gdkJtrPcDfHqLoaQ7O+/+fzUL+u7Lvcmq4p27Tfdgira5BQR6yos38+u5N+fOT2+ReAQe6pmOR8kaDyKCxQCCHH05"
+      "ciphertext": "NEScE7kr0ThT7uDmYH2NSPqgITapQ81Iku43oNAWkS/Z92OLfCkWQPiACqrMs4hoONR/gYLx31rMXl2IYw7/hjc7O3FY9lk0Mt3m+ONJjgM73FxkIkJikgck4dmdVe7pzJ3boEwJJKoHfE3Wl5IhmDDnH3hlPscLXB0i/LNPJDdMUvtW8sRAvXAeoAtB5B3YX/8iHqaz/ZYFOQR0gnyeNSwPhpmhTEkwJJhoTt60C4nWuoJO6DlQloFFAma6yRbLdKjIkUM4C/LBnPBuGaGzUQ1c6+BkK7NT+uDEfCtqJM5qlnd1IJPKUsJ/s8gG8im0kMoyO+SLpHd68wTsXvz2QktbLTUDUMxoJoUjXJJyzQXVmW4QrSEvRxz9EmMQ46a7gKHv2YLpgeHSnFecJN97vCyrQjiv2HdzEDoHMGCMXcrWQKZsCtYR6fda4vQy7ACVNlU9an9u6PWrn5GbSCPgjql2c2g9xNRzjFRfJZ0l6iTbav+eQ7Zd65NrI7j3oiNB"
     }
   }
 }

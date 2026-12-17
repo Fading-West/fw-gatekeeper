@@ -77,7 +77,9 @@ class Sync:
                 # The heartbeat above counted punches that are now uploaded; without a fresh one the
                 # dashboard shows "punches waiting to upload" until the next cycle after every scan.
                 self.api.post("/heartbeat", {"ntpSynced": self.ntp_synced(), "health": self.health()})
-            if not queued:  # the server links an attempt's punchKey only if that punch is already there
+            # The server links an attempt's punchKey only if that punch is already there. A manual punch
+            # waiting for a retry has no attempt, so it never holds attempts back.
+            if not self.store.due_punches():
                 self.upload("outbox_attempts", "/attempts", "attempts")
             self.store.prune()
         except ApiError as e:

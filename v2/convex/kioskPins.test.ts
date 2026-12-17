@@ -1,5 +1,5 @@
 // Manual-punch PIN proof and per-kiosk PIN lockouts (CONTRACT 6.3/6.4/6.7, R-PUNCH-04, R-PIN-01/02).
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { C } from "../domain/constants";
 import { pinVerifierValue } from "../domain/digest";
 import { factoryDateOf } from "../domain/time";
@@ -8,6 +8,7 @@ import { api } from "./_generated/api";
 import {
   addKiosk, addMember, addWorker, kioskFetch, manualRow, punchRow, setPin, setup, TEST_PIN, TEST_SEALING_PUBLIC, unit, useSealingKey, type T,
 } from "./test.helpers";
+import pinFixture from "../spec/fixtures/pin.json";
 
 const HEALTH = {
   cameraOk: true, modelOk: true, livenessAvailable: false, rosterSize: 1, queuedPunches: 0, queuedAttempts: 0, quarantinedPunches: 0,
@@ -68,11 +69,11 @@ describe("who may record a manual punch (R-PUNCH-04)", () => {
     expect(endedAt).toBeGreaterThan(before.occurredAt);
     const after = await manualRow(w.kioskId, w.workerId, "out", endedAt + 1, w.sup.memberId);
     expect(await w.outcome(before, after)).toEqual(["created", "SUPERVISOR_NOT_ALLOWED"]);
-    // made a viewer counts the same way; reactivating as a supervisor restores the rights
+    // made a viewer counts the same way; reactivating as a supervisor starts a new period and keeps the old one
     await w.admin.as.mutation(api.members.update, { memberId: w.sup.memberId, active: true, role: "viewer" });
     expect((await t.run((ctx) => ctx.db.get(w.sup.memberId)))!.kioskRightsEndedAt).toBe(endedAt);
     await w.admin.as.mutation(api.members.update, { memberId: w.sup.memberId, role: "supervisor" });
-    expect((await t.run((ctx) => ctx.db.get(w.sup.memberId)))!.kioskRightsEndedAt).toBeNull();
+    expect(await t.run((ctx) => ctx.db.get(w.sup.memberId))).toMatchObject({ kioskRightsEndedAt: endedAt, kioskRightsSince: expect.any(Number) });
     expect(await w.outcome(await manualRow(w.kioskId, w.workerId, "out", Date.now(), w.sup.memberId))).toEqual(["created"]);
   });
 
@@ -173,11 +174,12 @@ describe("server PIN lockout per (kiosk, supervisor) (R-PIN-02)", () => {
     // a legitimate offline backlog: 20 punches with the same (right) PIN cost one check
     const backlog = await Promise.all(Array.from({ length: 20 }, (_, i) => manualRow(w.kioskId, w.workerId, i % 2 ? "out" : "in", now - 3_600_000 + i * 60_000, w.sup.memberId)));
     expect(new Set(await w.outcome(...backlog))).toEqual(new Set(["created"]));
-    // a guessing batch: 30 distinct PINs, only 5 are ever checked
+    // a guessing batch: 30 distinct PINs, only 5 are ever checked (and only 25 seals opened)
     const guesses = await Promise.all(Array.from({ length: 30 }, (_, i) => manualRow(w.kioskId, w.workerId, "in", now - 1_000_000 + i, w.sup.memberId, String(300000 + i)))) ;
     const out = await w.outcome(...guesses);
     expect(out.filter((c) => c === "PIN_INVALID")).toHaveLength(5);
-    expect(out.filter((c) => c === "PIN_LOCKED")).toHaveLength(25);
+    expect(out.filter((c) => c === "PIN_LOCKED")).toHaveLength(C.pin.sealing.maxOpensPerRequest - 5);
+    expect(out.filter((c) => c === "PIN_CHECK_DEFERRED")).toHaveLength(30 - C.pin.sealing.maxOpensPerRequest);
     // a correct *previous* PIN proves an old punch but does not clear the lockout
     const [row] = await failures(t);
     await t.run((ctx) => ctx.db.patch(row._id, { lockedUntil: Date.now() - 1 }));
@@ -186,7 +188,8 @@ describe("server PIN lockout per (kiosk, supervisor) (R-PIN-02)", () => {
     const wrong = await Promise.all(["400001", "400002"].map((p, i) => manualRow(w.kioskId, w.workerId, "in", now - 500_000 + i, w.sup.memberId, p)));
     const oldPinOldPunch = await manualRow(w.kioskId, w.workerId, "in", now - 400_000, w.sup.memberId, TEST_PIN);
     expect(await w.outcome(...wrong, oldPinOldPunch)).toEqual(["PIN_INVALID", "PIN_INVALID", "created"]);
-    expect((await failures(t))[0]).toMatchObject({ count: 3 });
+    // the old PIN's own reserved check is given back; the two wrong guesses still count
+    expect((await failures(t))[0]).toMatchObject({ count: 2, lockedUntil: null });
   });
 });
 
@@ -239,5 +242,189 @@ describe("kiosk supervisor data (CONTRACT 6.3, 6.7)", () => {
     expect(today.kiosks[0].rejectedPunches).toEqual(rejectedPunches);
     expect((await w.post("/heartbeat", { ntpSynced: true, health: { ...HEALTH, rejectedPunches: [{ code: "X", source: "other", count: 1, lastAt: null }] } })).status).toBe(400);
     expect((await w.post("/heartbeat", { ntpSynced: true, health: HEALTH })).status).toBe(200); // older kiosks omit it
+  });
+});
+
+// ------------------------------------------------------------------ security review fixes (PR #399)
+
+const DAY = 86_400_000;
+const results = async (w: Awaited<ReturnType<typeof world>>, ...rows: unknown[]) =>
+  (await w.post("/punches", { punches: rows })).body.results as { status: string; code?: string; retryAfterMs?: number }[];
+const backlog = (w: Awaited<ReturnType<typeof world>>, n: number, at: number, pin = TEST_PIN) =>
+  Promise.all(Array.from({ length: n }, (_, i) => manualRow(w.kioskId, w.workerId, i % 2 ? "out" : "in", at + i * 60_000, w.sup.memberId, pin)));
+
+describe("RSA work happens only for an authenticated kiosk, and is bounded (review P1-1)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  test("an unknown or revoked credential gets 401 without a single seal opened", async () => {
+    const t = setup();
+    const w = await world(t);
+    expect(await w.outcome(await manualRow(w.kioskId, w.workerId, "in", Date.now() - 1000, w.sup.memberId))).toEqual(["created"]); // warms the key
+    const rows = await backlog(w, C.kioskProtocol.maxBatch, Date.now() - 10 * 3_600_000);
+    const decrypt = vi.spyOn(crypto.subtle, "decrypt");
+    const importKey = vi.spyOn(crypto.subtle, "importKey");
+    const stranger = kioskFetch(t, `${C.kioskProtocol.credentialPrefix}${"B".repeat(43)}`);
+    expect((await stranger("/punches", { punches: rows })).status).toBe(401);
+    await t.run((ctx) => ctx.db.patch(w.kioskId as never, { active: false }));
+    expect((await w.post("/punches", { punches: rows })).status).toBe(401);
+    expect(decrypt).not.toHaveBeenCalled();
+    expect(importKey).not.toHaveBeenCalled();
+  });
+
+  test("at most pin.sealing.maxOpensPerRequest seals are opened per upload, with one key import; the rest wait", async () => {
+    const t = setup();
+    const w = await world(t);
+    const max = C.pin.sealing.maxOpensPerRequest;
+    const rows = await backlog(w, max + 5, Date.now() - 10 * 3_600_000);
+    const decrypt = vi.spyOn(crypto.subtle, "decrypt");
+    const importKey = vi.spyOn(crypto.subtle, "importKey");
+    const first = await results(w, ...rows);
+    expect(first.slice(0, max).map((r) => r.status)).toEqual(Array(max).fill("created"));
+    expect(first.slice(max)).toEqual(Array(5).fill(expect.objectContaining({ status: "retry", code: "PIN_CHECK_DEFERRED" })));
+    expect(decrypt.mock.calls.length).toBeLessThanOrEqual(max + 1); // + one key round trip the first time
+    expect(importKey.mock.calls.length).toBeLessThanOrEqual(2); // private key once (+ the round trip's public key)
+    decrypt.mockClear();
+    // a resend: the uploaded rows are duplicates and are not opened again; the deferred ones go through now
+    const second = await results(w, ...rows);
+    expect(second.map((r) => r.status)).toEqual([...Array(max).fill("duplicate"), ...Array(5).fill("created")]);
+    expect(decrypt).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("PIN check reservations are always settled (review P1-2)", () => {
+  test("rows refused for another reason (unknown worker, invalid row, not allowed) never reserve a check", async () => {
+    const t = setup();
+    const w = await world(t);
+    const viewer = await addMember(t, "viewer");
+    for (let i = 0; i < C.pin.maxFailedAttempts + 1; i++) {
+      const at = Date.now() - 60_000 - i;
+      const unknownWorker = await manualRow(w.kioskId, "jd7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "in", at, w.sup.memberId);
+      const invalid = await manualRow(w.kioskId, w.workerId, "in", at - 100, w.sup.memberId, TEST_PIN, { liveness: "bogus" });
+      const notAllowed = await manualRow(w.kioskId, w.workerId, "in", at - 200, viewer.memberId);
+      expect(await w.outcome(unknownWorker, invalid, notAllowed)).toEqual(["UNKNOWN_WORKER", "INVALID_ROW", "SUPERVISOR_NOT_ALLOWED"]);
+    }
+    expect(await failures(t)).toEqual([]);
+    expect(await w.outcome(await manualRow(w.kioskId, w.workerId, "in", Date.now() - 1000, w.sup.memberId))).toEqual(["created"]);
+  });
+
+  test("a backlog proven by the previous PIN, uploaded over many requests, never locks the supervisor out", async () => {
+    const t = setup();
+    const w = await world(t);
+    const rows = await backlog(w, C.pin.maxFailedAttempts + 2, Date.now() - 5 * 3_600_000);
+    await setPin(w.sup, OTHER_PIN);
+    for (const r of rows) expect(await w.outcome(r)).toEqual(["created"]);
+    expect(await failures(t)).toEqual([]);
+  });
+
+  test("the previous PIN never ends a lockout, but takes back one that its own check started", async () => {
+    const t = setup();
+    const w = await world(t);
+    const now = Date.now();
+    const old = await backlog(w, 3, now - 5 * 3_600_000);
+    await setPin(w.sup, OTHER_PIN);
+    const wrong = (n: number, base: number) => Promise.all(Array.from({ length: n }, (_, i) => manualRow(w.kioskId, w.workerId, "in", now - 60_000 + base + i, w.sup.memberId, String(500000 + base + i))));
+    // 4 wrong guesses and the right old PIN in one upload: the 5th reserved check was right, so no lockout
+    expect(await w.outcome(...(await wrong(4, 0)), old[0])).toEqual([...Array(4).fill("PIN_INVALID"), "created"]);
+    expect((await failures(t))[0]).toMatchObject({ count: 4, lockedUntil: null, lockouts: 0 });
+    // one more wrong guess locks; the old PIN is then not even checked and does not end the lockout
+    expect(await w.outcome(...(await wrong(1, 10)))).toEqual(["PIN_INVALID"]);
+    const [locked] = await failures(t);
+    expect(locked.lockedUntil).toBeGreaterThan(Date.now());
+    const [r] = await results(w, old[1]);
+    expect(r).toMatchObject({ status: "retry", code: "PIN_LOCKED" });
+    expect(r.retryAfterMs).toBeGreaterThan(C.pin.lockoutSeconds * 1000 - 5000);
+    expect(await failures(t)).toEqual([locked]);
+  });
+});
+
+describe("the sealing key is checked whole and never breaks the kiosk API (review P2-3)", () => {
+  const jwk = pinFixture.sealing.privateJwk;
+  const flip = (s: string, i: number) => s.slice(0, i) + (s[i] === "A" ? "B" : "A") + s.slice(i + 1);
+
+  test("a truncated modulus fails closed: heartbeat and /supervisors still answer, status says invalid", async () => {
+    const t = setup();
+    const w = await world(t);
+    process.env[C.pin.sealing.envVar] = JSON.stringify({ ...jwk, n: jwk.n.slice(0, jwk.n.length - (jwk.n.length % 4) - 3) });
+    expect((await w.post("/heartbeat", { ntpSynced: true, health: HEALTH })).status).toBe(200);
+    const sups = await w.post("/supervisors", {});
+    expect(sups.status).toBe(200);
+    expect(sups.body.sealingKey).toBeNull();
+    expect(await w.admin.as.query(api.pinSealing.status, {})).toEqual({ configured: false, problem: "invalid" });
+  });
+
+  test("a corrupted private component is invalid, so kiosks are not offered a key that cannot open seals", async () => {
+    const t = setup();
+    const w = await world(t);
+    const row = await manualRow(w.kioskId, w.workerId, "in", Date.now() - 60_000, w.sup.memberId);
+    for (const f of ["d", "p", "q", "dp", "dq", "qi"] as const) {
+      process.env[C.pin.sealing.envVar] = JSON.stringify({ ...jwk, [f]: flip(jwk[f], 40) });
+      expect(await w.admin.as.query(api.pinSealing.status, {})).toEqual({ configured: false, problem: "invalid" });
+      expect((await w.post("/supervisors", {})).body.sealingKey).toBeNull();
+    }
+    const [r] = await results(w, row);
+    expect(r).toMatchObject({ status: "retry", code: "PIN_CHECK_UNAVAILABLE" });
+    expect(await failures(t)).toEqual([]);
+    useSealingKey();
+    expect(await w.outcome(row)).toEqual(["created"]); // the same row goes through once the key is fixed
+  });
+});
+
+describe("kiosk rights periods bound manual punches (review P2-4)", () => {
+  test("a deactivated supervisor's earlier punches count only for pin.previousPinGraceDays after the change", async () => {
+    const t = setup();
+    const w = await world(t);
+    await w.admin.as.mutation(api.members.update, { memberId: w.sup.memberId, active: false });
+    const endedAt = Date.now() - C.pin.previousPinGraceDays * DAY - 60_000;
+    await t.run((ctx) => ctx.db.patch(w.sup.memberId, { kioskRightsEndedAt: endedAt }));
+    const tooLate = await manualRow(w.kioskId, w.workerId, "in", endedAt - 60_000, w.sup.memberId);
+    expect(await w.outcome(tooLate)).toEqual(["SUPERVISOR_NOT_ALLOWED"]);
+    await t.run((ctx) => ctx.db.patch(w.sup.memberId, { kioskRightsEndedAt: Date.now() - DAY }));
+    const inTime = await manualRow(w.kioskId, w.workerId, "in", Date.now() - DAY - 60_000, w.sup.memberId);
+    expect(await w.outcome(inTime)).toEqual(["created"]);
+    expect(await failures(t)).toEqual([]);
+  });
+
+  test("after reactivation, punches dated while the member had no rights are refused", async () => {
+    const t = setup();
+    const w = await world(t);
+    await w.admin.as.mutation(api.members.update, { memberId: w.sup.memberId, active: false });
+    expect(await t.run((ctx) => ctx.db.get(w.sup.memberId))).toMatchObject({ kioskRightsSince: null, kioskRightsEndedFrom: null, kioskRightsEndedAt: expect.any(Number) });
+    await w.admin.as.mutation(api.members.update, { memberId: w.sup.memberId, active: true });
+    const now = Date.now();
+    // the inactive period: 2 h ago until 1 h ago
+    await t.run((ctx) => ctx.db.patch(w.sup.memberId, { kioskRightsEndedAt: now - 2 * 3_600_000, kioskRightsSince: now - 3_600_000 }));
+    const row = (h: number) => manualRow(w.kioskId, w.workerId, "in", now - h * 3_600_000, w.sup.memberId);
+    expect(await w.outcome(await row(3), await row(1.5), await row(0.5))).toEqual(["created", "SUPERVISOR_NOT_ALLOWED", "created"]);
+    // deactivated again: only the period that just ended counts, not the older one
+    await w.admin.as.mutation(api.members.update, { memberId: w.sup.memberId, active: false });
+    expect(await t.run((ctx) => ctx.db.get(w.sup.memberId))).toMatchObject({ kioskRightsEndedFrom: now - 3_600_000, kioskRightsSince: null });
+    expect(await w.outcome(await row(4), await row(0.25))).toEqual(["SUPERVISOR_NOT_ALLOWED", "created"]);
+  });
+});
+
+describe("transient PIN failures are retried, not refused (review P2-5)", () => {
+  test("no sealing key: status retry PIN_CHECK_UNAVAILABLE; a wrong PIN stays a permanent rejection", async () => {
+    const t = setup();
+    const w = await world(t);
+    const right = await manualRow(w.kioskId, w.workerId, "in", Date.now() - 60_000, w.sup.memberId);
+    const wrong = await manualRow(w.kioskId, w.workerId, "out", Date.now() - 50_000, w.sup.memberId, OTHER_PIN);
+    useSealingKey(false);
+    expect(await results(w, right)).toEqual([expect.objectContaining({ status: "retry", code: "PIN_CHECK_UNAVAILABLE" })]);
+    useSealingKey();
+    expect(await results(w, right, wrong)).toEqual([
+      expect.objectContaining({ status: "created" }), expect.objectContaining({ status: "rejected", code: "PIN_INVALID" }),
+    ]);
+  });
+});
+
+describe("the seal covers clockSynced, and manual rows carry no recognition evidence (review P3-6)", () => {
+  test("flipping clockSynced breaks the seal; liveness and modelVersion are not taken from a manual row", async () => {
+    const t = setup();
+    const w = await world(t);
+    const unsynced = await manualRow(w.kioskId, w.workerId, "in", Date.now() - 60_000, w.sup.memberId, TEST_PIN, { clockSynced: false });
+    expect(await w.outcome({ ...unsynced, clockSynced: true })).toEqual(["PIN_SEAL_INVALID"]);
+    const dressed = await manualRow(w.kioskId, w.workerId, "out", Date.now() - 50_000, w.sup.memberId, TEST_PIN, { liveness: "passed", modelVersion: "x" });
+    expect(await w.outcome(dressed)).toEqual(["created"]);
+    expect(await manualPunches(t)).toEqual([expect.objectContaining({ liveness: "not_checked", modelVersion: null })]);
   });
 });

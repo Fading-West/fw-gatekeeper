@@ -321,7 +321,7 @@ function Manage({ m, onClose }: { m: MemberRow; onClose: () => void }) {
         open={confirm === "disable"}
         onClose={() => setConfirm(null)}
         title={`Disable ${m.name}?`}
-        body="They're signed out everywhere and can't sign in or use their kiosk PIN. Their past actions stay in the records."
+        body={`They're signed out everywhere and can't sign in. Their kiosk PIN stops working for anything new; manual punches they recorded before now on a kiosk that was offline are still accepted if the kiosk uploads them within ${C.pin.previousPinGraceDays} days. Their past actions stay in the records.`}
         confirmLabel="Disable account"
         danger
         onConfirm={async () => {

@@ -160,7 +160,9 @@
     "httpTimeoutSeconds": 15,
     "localHistoryRetentionDays": 30,
     "quarantineRetentionDays": 90,
-    "healthRejectedGroups": 8
+    "healthRejectedGroups": 8,
+    "retryBaseSeconds": 60,
+    "retryMaxSeconds": 3600
   },
   "clock": {
     "maxSkewMs": 120000,
@@ -199,7 +201,8 @@
     "sealing": {
       "algorithm": "RSA-OAEP-256",
       "minModulusBits": 3072,
-      "envVar": "KIOSK_PIN_SEALING_KEY"
+      "envVar": "KIOSK_PIN_SEALING_KEY",
+    "maxOpensPerRequest": 25
     }
   },
   "accounts": {

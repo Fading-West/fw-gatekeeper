@@ -160,8 +160,12 @@ export const update = mutation({
       const admins = await ctx.db.query("members").withIndex("by_active_and_role", (q) => q.eq("active", true).eq("role", "admin")).take(2);
       if (admins.length < 2) fail("LAST_ADMIN", "At least one active administrator is required.");
     }
-    // R-PUNCH-04: manual punches made before this moment stay provable after the member loses kiosk rights.
-    const rights = hasKioskRights(target) === hasKioskRights(next) ? {} : { kioskRightsEndedAt: hasKioskRights(next) ? null : Date.now() };
+    // R-PUNCH-04: manual punches made in the period that ends now stay provable for a while after it; a
+    // new period starts now, so punches dated while the member had no rights never count.
+    const now = Date.now();
+    const rights = hasKioskRights(target) === hasKioskRights(next) ? {}
+      : hasKioskRights(next) ? { kioskRightsSince: now }
+      : { kioskRightsSince: null, kioskRightsEndedFrom: target.kioskRightsSince ?? null, kioskRightsEndedAt: now };
     await ctx.db.patch(target._id, { ...next, ...rights });
     if (target.active && !next.active) await revokeSessions(ctx, target._id);
     await audit(ctx, {

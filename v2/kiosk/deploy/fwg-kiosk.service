@@ -16,6 +16,8 @@ ProtectSystem=strict
 ReadWritePaths=/var/lib/fwg-kiosk
 PrivateTmp=true
 UMask=0077
+# No core dumps: a crash must not write a held supervisor PIN or face data to disk.
+LimitCORE=0
 
 [Install]
 WantedBy=multi-user.target

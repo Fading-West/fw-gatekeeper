@@ -16,7 +16,12 @@ def test_vector_key_id_binding_and_plaintext_match_the_backend():
     assert sealing.key_id(PUB["n"], PUB["e"]) == PUB["keyId"]
     r = S["row"]
     assert sealing.binding(kiosk_id=r["kioskId"], key=r["key"], worker_id=r["workerId"], type=r["type"],
-                           occurred_at=r["occurredAt"], supervisor_id=r["supervisorId"]) == S["bind"]
+                           occurred_at=r["occurredAt"], supervisor_id=r["supervisorId"],
+                           clock_synced=r["clockSynced"]) == S["bind"]
+    # clockSynced is bound: flipping it (to hide a clock_suspect punch) changes the binding
+    assert sealing.binding(kiosk_id=r["kioskId"], key=r["key"], worker_id=r["workerId"], type=r["type"],
+                           occurred_at=r["occurredAt"], supervisor_id=r["supervisorId"],
+                           clock_synced=not r["clockSynced"]) != S["bind"]
     assert sealing.plaintext("482913", S["bind"]) == S["plaintext"]
     # the fixture ciphertext (opened by domain/sealing.ts in the TS tests) opens to the same plaintext
     assert sealing.open_seal(sealing_private_key(), S["seal"]["ciphertext"]) == {"bind": S["bind"], "pin": "482913"}

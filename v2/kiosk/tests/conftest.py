@@ -35,7 +35,8 @@ def sealer(pin: str = PIN_FIXTURE["pin"], kiosk_id: str = "k1"):
     """What app.manual_punch passes to the store: seal `pin` for exactly this row on this kiosk."""
     def seal(row: dict) -> dict:
         bind = sealing.binding(kiosk_id=kiosk_id, key=row["key"], worker_id=row["workerId"], type=row["type"],
-                               occurred_at=row["occurredAt"], supervisor_id=row["supervisorId"])
+                               occurred_at=row["occurredAt"], supervisor_id=row["supervisorId"],
+                               clock_synced=row["clockSynced"])
         return sealing.seal(SEALING_PUBLIC, pin, bind)
     return seal
 

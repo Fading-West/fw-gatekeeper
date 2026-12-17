@@ -2,11 +2,13 @@
 //
 //   npm run pin-sealing-key                      # print a new private key (one-line JSON JWK) for
 //                                                #   npx convex env set KIOSK_PIN_SEALING_KEY -- "$(npm run --silent pin-sealing-key)"
-//   npm run pin-sealing-key -- check             # read the key from stdin; print its key id, or fail
-//   npm run pin-sealing-key -- seal PIN ROWJSON  # e2e: seal PIN for a punch row with the public key from stdin
+//   npm run pin-sealing-key -- check             # read the key from stdin; check it all (and seal/open a test
+//                                                #   PIN with it); print its key id, or fail
+//   npm run pin-sealing-key -- seal PIN ROWJSON  # e2e: seal PIN for a punch row ({kioskId, key, workerId, type,
+//                                                #   occurredAt, supervisorId, clockSynced}) with the public key from stdin
 //                                                #   (the /supervisors `sealingKey`); prints the pinSeal JSON
 import { C } from "../domain/constants";
-import { parseSealingKey, sealBinding, sealPin, type SealingPublicKey } from "../domain/sealing";
+import { checkSealingKey, sealBinding, sealPin, type SealingPublicKey } from "../domain/sealing";
 
 const stdin = async () => {
   let s = "";
@@ -22,10 +24,11 @@ if (cmd === "generate") {
   )) as CryptoKeyPair;
   const { kty, n, e, d, p, q, dp, dq, qi } = await crypto.subtle.exportKey("jwk", pair.privateKey);
   const raw = JSON.stringify({ kty, n, e, d, p, q, dp, dq, qi });
-  if (!parseSealingKey(raw).ok) throw new Error("generated key does not parse");
+  if (!(await checkSealingKey(raw)).ok) throw new Error("generated key does not work");
   console.log(raw);
 } else if (cmd === "check") {
-  const k = parseSealingKey(await stdin());
+  // Every private component is checked, and a test PIN is sealed and opened with it.
+  const k = await checkSealingKey(await stdin());
   if (!k.ok) {
     console.error(`${C.pin.sealing.envVar}: ${k.problem}`);
     process.exit(1);

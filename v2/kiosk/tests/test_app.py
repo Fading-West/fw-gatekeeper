@@ -367,3 +367,51 @@ def test_refused_punches_are_reported_in_health_with_reasons(tmp_path, fake, fac
     assert (g["code"], g["source"], g["count"]) == ("PIN_INVALID", "manual", 3) and g["lastAt"]
     assert "upload_quarantine" in fake.health["degraded"]
     assert "3 manual: wrong PIN" in k.display()["rejected"]
+
+
+def test_tap_your_name_holds_the_pin_in_the_kiosk_only_and_drops_it_when_idle(tmp_path, fake, face_png):
+    """Review P3-7: the page gets a one-use token, and the held PIN goes after CHOICE_IDLE_S."""
+    from fwg_kiosk.app import CHOICE_IDLE_S
+    from fwg_kiosk.ui import PAGE
+    seed(fake, face_png)
+    fake.supervisors.append(supervisor("m2", "Bea Twin", pin=PIN))
+    clock = Clock()
+    k = Kiosk(make_cfg(tmp_path, fake, face_png), clock=clock,
+              camera=FileCamera(str(face_png), still=True, clock=clock, sleep=clock.sleep))
+    k.load_kit()
+    k.sync.cycle()
+    r = k.pin(PIN)
+    assert r["choice"] and PIN not in json.dumps(r) and "heldPin" not in PAGE
+    assert k.choose("not-the-token", "m2")["ok"] is False and k.choice is None  # one try only
+    r = k.pin(PIN)
+    assert k.choose(r["choice"], "m9")["ok"] is False and k.choice is None  # not an offered name
+    r = k.pin(PIN)
+    clock.t += CHOICE_IDLE_S
+    k.step_once()  # the main loop drops it on time, whether or not anyone taps
+    assert k.choice is None and k.choose(r["choice"], "m2") == {"ok": False, "message": "Enter your PIN again."}
+    r = k.pin(PIN)
+    clock.t += CHOICE_IDLE_S - 1
+    ok = k.choose(r["choice"], "m2")
+    assert ok["ok"] and ok["name"] == "Bea Twin" and k.session["id"] == "m2" and k.choice is None
+
+
+def test_tap_your_name_over_the_local_page(tmp_path, fake, face_png):
+    seed(fake, face_png)
+    fake.supervisors.append(supervisor("m2", "Bea Twin", pin=PIN))
+    k = Kiosk(make_cfg(tmp_path, fake, face_png), camera=FileCamera(str(face_png), still=True))
+    k.load_kit()
+    k.sync.cycle()
+    server = serve(k, 0)
+    try:
+        port = server.server_address[1]
+
+        def post(body):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/pin", data=json.dumps(body).encode(), method="POST",
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return json.loads(resp.read())
+        r = post({"pin": PIN})
+        assert r["choose"] and PIN not in json.dumps(r)
+        assert post({"choice": r["choice"], "memberId": "m1"})["ok"] is True
+    finally:
+        server.shutdown()

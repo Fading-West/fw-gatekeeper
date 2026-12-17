@@ -79,6 +79,7 @@ class FakeConvex:
         self.fail: dict[str, list[int]] = {}  # path -> statuses to return next (one per request)
         self.drop_results: set[str] = set()  # keys whose result row is omitted
         self.reject: dict[str, str] = {}  # key -> code
+        self.retry: dict[str, dict] = {}  # key -> {"code", "retryAfterMs"?}: CONTRACT 6.4 "retry"
         self.health: dict | None = None  # last heartbeat health
         self.known_pins: dict[str, str] = {}
         self.on_request = None
@@ -134,7 +135,8 @@ class FakeConvex:
         except Exception:
             return "PIN_SEAL_INVALID"
         bind = sealing.binding(kiosk_id=self.kiosk["id"], key=row["key"], worker_id=row["workerId"], type=row["type"],
-                               occurred_at=row["occurredAt"], supervisor_id=row["supervisorId"])
+                               occurred_at=row["occurredAt"], supervisor_id=row["supervisorId"],
+                               clock_synced=row["clockSynced"])
         if opened.get("bind") != bind:
             return "PIN_SEAL_INVALID"
         return None if opened.get("pin") == self.known_pins[row["supervisorId"]] else "PIN_INVALID"
@@ -170,6 +172,8 @@ class FakeConvex:
                 continue
             if k in self.reject:
                 results.append({"key": k, "status": "rejected", "code": self.reject[k], "message": "test"})
+            elif k in self.retry:
+                results.append({"key": k, "status": "retry", "message": "test", **self.retry[k]})
             elif content_keys and row.get("workerId") not in self.workers:
                 results.append({"key": k, "status": "rejected", "code": "UNKNOWN_WORKER", "message": "unknown"})
             elif content_keys and row.get("source") == "manual" and k not in store and (code := self.manual_pin_code(row)):

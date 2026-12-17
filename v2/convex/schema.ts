@@ -123,7 +123,13 @@ export default defineSchema({
       setAt: v.number(),
       replacedAt: v.number(),
     }))),
-    /** When this member last stopped being an active admin/supervisor (deactivated or made a viewer); null while they are one. */
+    /**
+     * Kiosk rights periods (R-PUNCH-04): when the member last became an active admin/supervisor (null while
+     * not one; absent = since the account was created), and the last period that ended: from
+     * `kioskRightsEndedFrom` (absent/null = account creation) to `kioskRightsEndedAt` (deactivated or made a viewer).
+     */
+    kioskRightsSince: v.optional(nullable(v.number())),
+    kioskRightsEndedFrom: v.optional(nullable(v.number())),
     kioskRightsEndedAt: v.optional(nullable(v.number())),
     /** Unused since kiosk PIN lockouts became per kiosk (`kioskPinFailures`); kept for existing rows. */
     pinFailures: nullable(v.object({ count: v.number(), lockedUntil: nullable(v.number()) })),

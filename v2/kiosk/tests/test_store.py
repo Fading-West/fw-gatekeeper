@@ -243,3 +243,72 @@ def test_rejected_groups_count_refused_punches_by_reason(store, wall):
         {"code": "IMPLAUSIBLE_TIME", "source": "face", "count": 1, "lastAt": wall.ms},
         {"code": "PIN_INVALID", "source": "manual", "count": 3, "lastAt": wall.ms - 1000},
     ]
+
+
+# ------------------------------------------------------------------ security review fixes (PR #399)
+def test_retry_rows_wait_with_backoff_and_are_never_counted_as_refused(store, wall):
+    """CONTRACT 6.4 "retry" (PIN_LOCKED, PIN_CHECK_UNAVAILABLE): kept and sent again later, never quarantined."""
+    K = C["kioskProtocol"]
+    store.apply_roster("full", [roster_row("w1", unit(1))])
+    key = store.record_manual_punch(worker_id="w1", supervisor_id="m1", direction="in", type="in",
+                                    occurred_at=T0, clock_synced=True, seal=sealer()).key
+    lock_ms = 10 * MIN
+    store.apply_results("outbox_punches", [{"key": key, "status": "retry", "code": "PIN_LOCKED", "retryAfterMs": lock_ms}])
+    assert store.pending("outbox_punches", 9) == [] and store.due_punches() == 0  # not before the lockout ends
+    assert store.counts() == {"queuedPunches": 1, "queuedAttempts": 0, "quarantinedPunches": 0}
+    assert store.rejected_groups() == [] and store.waiting_groups() == [{"code": "PIN_LOCKED", "count": 1}]
+    wall.ms += lock_ms - 1
+    assert store.pending("outbox_punches", 9) == []
+    wall.ms += 1
+    assert [p["key"] for p in store.pending("outbox_punches", 9)] == [key]
+    # each further retry waits longer: retryBaseSeconds doubling (with up to 20% jitter), capped
+    store.apply_results("outbox_punches", [{"key": key, "status": "retry", "code": "PIN_CHECK_UNAVAILABLE"}])
+    wall.ms += 2 * K["retryBaseSeconds"] * 1000 - 1
+    assert store.pending("outbox_punches", 9) == []
+    wall.ms += int(0.2 * 2 * K["retryBaseSeconds"] * 1000) + 1
+    assert len(store.pending("outbox_punches", 9)) == 1
+    assert store.retry_delay_ms(50, None) <= K["retryMaxSeconds"] * 1200
+    # a permanent answer later quarantines it once
+    store.apply_results("outbox_punches", [{"key": key, "status": "rejected", "code": "PIN_INVALID"}])
+    assert store.waiting_groups() == [] and [g["count"] for g in store.rejected_groups()] == [1]
+
+
+def test_an_outbox_from_before_retries_is_migrated(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "kiosk.db"
+    db = sqlite3.connect(path)
+    db.executescript("CREATE TABLE outbox_punches(key TEXT PRIMARY KEY, worker_id TEXT NOT NULL,"
+                     " occurred_at INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL,"
+                     " code TEXT, created_at INTEGER NOT NULL, synced_at INTEGER);")
+    db.execute("""INSERT INTO outbox_punches VALUES ('k1','w1',1,'in','{"key":"k1"}','pending',NULL,1,NULL)""")
+    db.commit()
+    db.close()
+    store = Store(path)
+    assert [p["key"] for p in store.pending("outbox_punches", 9)] == ["k1"]
+    store.apply_results("outbox_punches", [{"key": "k1", "status": "retry", "code": "PIN_LOCKED"}])
+    assert store.pending("outbox_punches", 9) == [] and store.counts()["queuedPunches"] == 1
+
+
+def test_leaving_the_hash_table_vacuums_old_free_pages(tmp_path):
+    """Pages freed before secure_delete existed (old templates, old hashes) are scrubbed by a one-time VACUUM."""
+    import sqlite3
+
+    path = tmp_path / "kiosk.db"
+    old_template = bytes(range(256)) * 8
+    db = sqlite3.connect(path)
+    db.executescript("CREATE TABLE supervisors(member_id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL,"
+                     " salt TEXT NOT NULL, hash TEXT NOT NULL, iterations INTEGER NOT NULL);"
+                     "CREATE TABLE roster(worker_id TEXT PRIMARY KEY, name TEXT NOT NULL, employee_id TEXT,"
+                     " department TEXT NOT NULL, active INTEGER NOT NULL, sequence INTEGER NOT NULL, model_version TEXT,"
+                     " embedding BLOB);"
+                     "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+    db.executemany("INSERT INTO roster VALUES (?, 'x', NULL, 'Paint', 1, 1, 'm', ?)",
+                   [(f"w{i}", old_template) for i in range(60)])
+    db.commit()
+    db.execute("DELETE FROM roster")  # an old kiosk's purge: without secure_delete the bytes stay in free pages
+    db.commit()
+    db.close()
+    assert old_template[:64] in disk_bytes(path)
+    Store(path)
+    assert old_template[:64] not in disk_bytes(path)

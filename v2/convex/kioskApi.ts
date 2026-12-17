@@ -10,7 +10,7 @@ import { addDays, factoryDateOf } from "../domain/time";
 import type { AttemptDecision, DegradedReason } from "../domain/types";
 import { embeddingToBase64 } from "../face/web/math";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { reconcileExceptions, recomputeWorker } from "./engine";
 import { refreshKiosk } from "./kiosks";
 import { sealingKey } from "./pinSealing";
@@ -208,8 +208,11 @@ export const supervisors = internalMutation({
 // ------------------------------------------------------------------ 6.4 punches
 
 type RowResult = { key: string; status: "created" | "duplicate"; punchId?: Id<"punches">; clockTrust?: string } |
-  { key: string; status: "rejected"; code: string; message: string };
+  { key: string; status: "rejected" | "retry"; code: string; message: string; retryAfterMs?: number };
 const reject = (key: string, code: string, message: string): RowResult => ({ key, status: "rejected", code, message });
+/** CONTRACT 6.4: the kiosk keeps the row and sends it again later (not before `retryAfterMs`); never quarantined. */
+const retry = (key: string, code: string, message: string, retryAfterMs?: number): RowResult =>
+  ({ key, status: "retry", code, message, ...(retryAfterMs && retryAfterMs > 0 ? { retryAfterMs: Math.ceil(retryAfterMs) } : {}) });
 
 async function activeSupervisor(ctx: QueryCtx, id: unknown) {
   const sid = typeof id === "string" ? ctx.db.normalizeId("members", id) : null;
@@ -217,23 +220,58 @@ async function activeSupervisor(ctx: QueryCtx, id: unknown) {
   return m && m.active && (m.role === "admin" || m.role === "supervisor") ? m : null;
 }
 
-/** Read-only twin of begin()'s credential check, for the PIN step that runs before the writing mutation. */
+/** Read-only twin of begin()'s credential check, for the PIN steps that run before the writing mutation. */
 async function kioskForToken(ctx: QueryCtx, tokenHash: string) {
   const k = await ctx.db.query("kiosks").withIndex("by_credential_hash", (q) => q.eq("credentialHash", tokenHash)).unique();
   return k && k.active && k.credentialHash ? k : null;
 }
 
-/** R-PUNCH-04: an admin/supervisor now, or one whose rights ended after the punch (an offline punch uploaded late). */
-export function mayManualPunch(m: Doc<"members">, occurredAt: number): boolean {
-  if (m.active && (m.role === "admin" || m.role === "supervisor")) return true;
-  return typeof m.kioskRightsEndedAt === "number" && occurredAt < m.kioskRightsEndedAt;
+const GRACE_MS = C.pin.previousPinGraceDays * 86_400_000;
+
+/**
+ * R-PUNCH-04: an admin/supervisor at `occurredAt`. Now one: since their rights last began (a punch dated while
+ * they were a viewer or deactivated never counts). Their last period of rights (an offline punch made before
+ * they were deactivated or made a viewer) counts for pin.previousPinGraceDays after it ended. Earlier
+ * periods are not kept and fail closed.
+ */
+export function mayManualPunch(m: Doc<"members">, occurredAt: number, now: number): boolean {
+  if (m.active && (m.role === "admin" || m.role === "supervisor") && occurredAt >= (m.kioskRightsSince ?? -Infinity)) return true;
+  const end = m.kioskRightsEndedAt;
+  return typeof end === "number" && occurredAt < end && occurredAt >= (m.kioskRightsEndedFrom ?? -Infinity) && now - end <= GRACE_MS;
 }
 
 const previousPinUsable = (p: Doc<"members">["kioskPinPrevious"], now: number): p is NonNullable<Doc<"members">["kioskPinPrevious"]> =>
-  !!p && now - p.replacedAt <= C.pin.previousPinGraceDays * 86_400_000;
+  !!p && now - p.replacedAt <= GRACE_MS;
 
 export const isSeal = (x: any): x is { keyId: string; ciphertext: string } =>
   !!x && typeof x === "object" && isStr(x.keyId, 128) && isStr(x.ciphertext, 4096);
+
+/** CONTRACT 6.4 row shape, shared by the PIN steps and the writing mutation so they agree on which rows count. */
+const punchRowOk = (r: any) => !!r && typeof r === "object" && isStr(r.key) && isStr(r.workerId) && (r.type === "in" || r.type === "out") &&
+  isNum(r.occurredAt) && (r.source === "face" || r.source === "manual") && isNumOrNull(r.score) && isNumOrNull(r.margin) &&
+  (r.liveness === "passed" || r.liveness === "not_checked") && isBool(r.clockSynced) &&
+  (r.modelVersion === null || isStr(r.modelVersion)) && (r.pinSeal === undefined || r.pinSeal === null || isSeal(r.pinSeal)) &&
+  (r.source === "face" ? isNum(r.score) && r.supervisorId === null : isStr(r.supervisorId));
+
+const rowBinding = (kioskId: Id<"kiosks">, r: any) => sealBinding({
+  kioskId, key: r.key, workerId: r.workerId, type: r.type, occurredAt: r.occurredAt, supervisorId: r.supervisorId, clockSynced: r.clockSynced,
+});
+
+/**
+ * A sealed manual row whose fate the PIN decides: well formed, new, a known worker, and a supervisor with a PIN
+ * who may punch then. Any other row is answered by the writing mutation without a PIN check, so it never
+ * reserves one (R-PIN-02) and the server never opens its seal.
+ */
+async function pinCandidate(ctx: QueryCtx, kioskId: Id<"kiosks">, r: any, now: number) {
+  if (!punchRowOk(r) || r.source !== "manual" || !isSeal(r.pinSeal)) return null;
+  if (await ctx.db.query("punches").withIndex("by_kiosk_key", (q) => q.eq("kioskId", kioskId).eq("idempotencyKey", r.key)).unique()) return null;
+  const workerId = ctx.db.normalizeId("workers", r.workerId);
+  if (!workerId || !(await ctx.db.get(workerId))) return null;
+  const sid = ctx.db.normalizeId("members", r.supervisorId);
+  const member = sid ? await ctx.db.get(sid) : null;
+  if (!member || !member.kioskPin || !mayManualPunch(member, r.occurredAt, now)) return null;
+  return { member, bind: rowBinding(kioskId, r) };
+}
 
 // ---- per (kiosk, supervisor) PIN lockout (R-PIN-02); used by manual punches and enrollment
 
@@ -245,12 +283,13 @@ const lockedErr = (until: number, now: number) =>
 
 /**
  * Reserves up to `want` server-side PIN checks for one supervisor at one kiosk. Each reserved check counts
- * as a failure until a correct current PIN clears the row, so parallel requests can't exceed the limit;
- * reaching it starts a lockout that doubles each time in a row (pin.lockoutSeconds .. pin.maxLockoutSeconds).
+ * as a failure until it is settled (settlePinCheck), so parallel requests can't exceed the limit; reaching it
+ * starts a lockout that doubles each time in a row (pin.lockoutSeconds .. pin.maxLockoutSeconds).
+ * `startedLock` is the lockout this call started, if any, so a settled check can take it back.
  */
 async function reservePinChecks(ctx: MutationCtx, kioskId: Id<"kiosks">, memberId: Id<"members">, want: number, now: number) {
   const row = await pinFailureRow(ctx, kioskId, memberId);
-  if (row && (row.lockedUntil ?? 0) > now) return { allowed: 0, lockedUntil: row.lockedUntil! };
+  if (row && (row.lockedUntil ?? 0) > now) return { allowed: 0, lockedUntil: row.lockedUntil!, startedLock: null };
   const count = row?.count ?? 0;
   const allowed = Math.max(0, Math.min(want, C.pin.maxFailedAttempts - count));
   const lockouts = row?.lockouts ?? 0;
@@ -259,7 +298,7 @@ async function reservePinChecks(ctx: MutationCtx, kioskId: Id<"kiosks">, memberI
     : { count: count + allowed, lockedUntil: null, lockouts, updatedAt: now };
   if (row) await ctx.db.patch(row._id, next);
   else await ctx.db.insert("kioskPinFailures", { kioskId, memberId, ...next });
-  return { allowed, lockedUntil: next.lockedUntil };
+  return { allowed, lockedUntil: next.lockedUntil, startedLock: allowed > 0 ? next.lockedUntil : null };
 }
 
 async function clearPinFailures(ctx: MutationCtx, kioskId: Id<"kiosks">, memberId: Id<"members">) {
@@ -267,18 +306,71 @@ async function clearPinFailures(ctx: MutationCtx, kioskId: Id<"kiosks">, memberI
   if (row) await ctx.db.delete(row._id);
 }
 
+/**
+ * Settles one reserved check whose PIN proved right. The current PIN clears the row (R-PIN-02). The replaced
+ * one (proving an older punch) only gives its own check back: it never ends a lockout it did not start, so a
+ * leaked old PIN cannot reset the count for guessing the new one.
+ */
+async function settlePinCheck(ctx: MutationCtx, kioskId: Id<"kiosks">, member: Doc<"members">, salt: string, startedLock: number | null, now: number) {
+  if (member.kioskPin?.salt === salt) return clearPinFailures(ctx, kioskId, member._id);
+  const row = await pinFailureRow(ctx, kioskId, member._id);
+  if (!row) return;
+  if (startedLock !== null && row.lockedUntil === startedLock) {
+    // This request's reservations started the lockout, and one of them was right after all: undo it.
+    await ctx.db.patch(row._id, { count: C.pin.maxFailedAttempts - 1, lockedUntil: null, lockouts: Math.max(0, row.lockouts - 1), updatedAt: now });
+  } else if (!row.lockedUntil || row.lockedUntil <= now) {
+    const count = Math.max(0, row.count - 1);
+    if (count === 0 && row.lockouts === 0) await ctx.db.delete(row._id); // back to a clean slate
+    else await ctx.db.patch(row._id, { count, updatedAt: now });
+  }
+}
+
 /** A stored PIN hash the PIN step checks a guess against; `salt` identifies it when the result comes back. */
 export type PinRecord = { iterations: number; salt: string; hash: string };
-export type PinCheck = { index: number; result: "ok"; salt: string } | { index: number; result: "wrong" | "locked" | "unreadable" | "unavailable" };
+export type PinCheck = { index: number; result: "ok"; salt: string } |
+  { index: number; result: "wrong" | "locked" | "unreadable" | "unavailable" | "deferred" };
 export const pinCheck = v.union(
   v.object({ index: v.number(), result: v.literal("ok"), salt: v.string() }),
-  v.object({ index: v.number(), result: v.union(v.literal("wrong"), v.literal("locked"), v.literal("unreadable"), v.literal("unavailable")) }),
+  v.object({ index: v.number(), result: v.union(v.literal("wrong"), v.literal("locked"), v.literal("unreadable"), v.literal("unavailable"), v.literal("deferred")) }),
 );
+/** A reserved check whose guess matched a stored PIN (`salt`); the writing mutation settles it. */
+export type PinSettle = { memberId: Id<"members">; salt: string; startedLock: number | null };
+const pinSettle = v.object({ memberId: v.id("members"), salt: v.string(), startedLock: v.union(v.number(), v.null()) });
 
 /**
- * Manual-punch PIN step 1 (http.ts opened the seals). For each sealed row that is new, bound to this row on
- * this kiosk, and names a member allowed to punch then: reserve one check per distinct PIN guess per
- * supervisor and return the hashes to check. Rows whose guess got no reservation are "locked".
+ * Manual-punch PIN step 0 (before any seal is opened): authenticate the kiosk and list the sealed rows whose
+ * fate the PIN decides, each with the binding its seal must carry. Rows for a supervisor locked at this kiosk
+ * are "locked" without opening anything. Null when the credential is not valid (nothing is decrypted).
+ */
+export const punchPinCandidates = internalQuery({
+  args: { tokenHash: v.string(), body: v.any() },
+  handler: async (ctx, a) => {
+    const k = await kioskForToken(ctx, a.tokenHash);
+    const rows = a.body?.punches;
+    if (!k || !Array.isArray(rows) || rows.length > C.kioskProtocol.maxBatch) return null;
+    const now = Date.now();
+    const candidates: { index: number; bind: string }[] = [];
+    const locked: number[] = [];
+    const lockedFor = new Map<Id<"members">, boolean>();
+    for (const [index, r] of rows.entries()) {
+      const c = await pinCandidate(ctx, k._id, r, now);
+      if (!c) continue;
+      let isLocked = lockedFor.get(c.member._id);
+      if (isLocked === undefined) {
+        const f = await pinFailureRow(ctx, k._id, c.member._id);
+        lockedFor.set(c.member._id, (isLocked = (f?.lockedUntil ?? 0) > now));
+      }
+      if (isLocked) locked.push(index);
+      else candidates.push({ index, bind: c.bind });
+    }
+    return { candidates, locked };
+  },
+});
+
+/**
+ * Manual-punch PIN step 1 (http.ts opened the candidates' seals). For each row that is still a candidate and
+ * whose seal is bound to it: reserve one check per distinct PIN guess per supervisor and return the hashes
+ * to check. Rows whose guess got no reservation are "locked".
  */
 export const punchPinBegin = internalMutation({
   args: { tokenHash: v.string(), body: v.any(), seals: v.array(v.object({ index: v.number(), guess: v.number(), bind: v.string() })) },
@@ -290,55 +382,66 @@ export const punchPinBegin = internalMutation({
     const out: { index: number; status: "verify" | "locked" | "unreadable"; guess: number }[] = [];
     const bySupervisor = new Map<Id<"members">, { member: Doc<"members">; guesses: number[]; seals: typeof a.seals }>();
     for (const s of a.seals) {
-      const r = rows[s.index];
-      const sid = typeof r?.supervisorId === "string" ? ctx.db.normalizeId("members", r.supervisorId) : null;
-      if (!sid || !isStr(r.key) || !isNum(r.occurredAt)) continue; // the writing mutation rejects the row
-      if (await ctx.db.query("punches").withIndex("by_kiosk_key", (q) => q.eq("kioskId", k._id).eq("idempotencyKey", r.key)).unique()) continue;
-      const bind = sealBinding({ kioskId: k._id, key: r.key, workerId: r.workerId, type: r.type, occurredAt: r.occurredAt, supervisorId: r.supervisorId });
-      if (s.bind !== bind) {
+      const c = await pinCandidate(ctx, k._id, rows[s.index], now);
+      if (!c) continue; // the writing mutation answers the row
+      if (s.bind !== c.bind) {
         out.push({ index: s.index, status: "unreadable", guess: s.guess });
         continue;
       }
-      const member = bySupervisor.get(sid)?.member ?? (await ctx.db.get(sid));
-      if (!member || !member.kioskPin || !mayManualPunch(member, r.occurredAt)) continue;
-      const e = bySupervisor.get(sid) ?? { member, guesses: [], seals: [] };
+      const e = bySupervisor.get(c.member._id) ?? { member: c.member, guesses: [], seals: [] };
       if (!e.guesses.includes(s.guess)) e.guesses.push(s.guess);
       e.seals.push(s);
-      bySupervisor.set(sid, e);
+      bySupervisor.set(c.member._id, e);
     }
-    const verify: { guess: number; pins: PinRecord[] }[] = [];
+    const verify: { guess: number; memberId: Id<"members">; startedLock: number | null; pins: PinRecord[] }[] = [];
     for (const [sid, e] of bySupervisor) {
-      const { allowed } = await reservePinChecks(ctx, k._id, sid, e.guesses.length, now);
+      const { allowed, startedLock } = await reservePinChecks(ctx, k._id, sid, e.guesses.length, now);
       const granted = new Set(e.guesses.slice(0, allowed));
       for (const s of e.seals) out.push({ index: s.index, status: granted.has(s.guess) ? "verify" : "locked", guess: s.guess });
       const cur = e.member.kioskPin!;
       const prev = e.member.kioskPinPrevious;
       const pins: PinRecord[] = [{ iterations: cur.iterations, salt: cur.salt, hash: cur.hash }];
       if (previousPinUsable(prev, now)) pins.push({ iterations: prev.iterations, salt: prev.salt, hash: prev.hash });
-      for (const g of granted) verify.push({ guess: g, pins });
+      for (const g of granted) verify.push({ guess: g, memberId: sid, startedLock, pins });
     }
     return { rows: out, verify };
   },
 });
 
 const PIN_REJECTIONS = {
-  unavailable: ["PIN_CHECK_UNAVAILABLE", "The server has no PIN sealing key, so it cannot check manual punches."],
   unreadable: ["PIN_SEAL_INVALID", "The sealed PIN could not be opened or belongs to another punch."],
-  locked: ["PIN_LOCKED", "Too many wrong PINs for this supervisor at this kiosk."],
   wrong: ["PIN_INVALID", "Supervisor PIN is not correct."],
 } as const;
+const PIN_RETRIES = {
+  unavailable: ["PIN_CHECK_UNAVAILABLE", "The server has no usable PIN sealing key, so it cannot check manual punches yet."],
+  locked: ["PIN_LOCKED", "Too many wrong PINs for this supervisor at this kiosk."],
+  deferred: ["PIN_CHECK_DEFERRED", "Too many sealed PINs in one upload; the rest are checked on the next one."],
+} as const;
 
-/** R-PUNCH-04 for one manual row: "current"/"previous" PIN accepted, or the rejection. */
-function manualPin(m: Doc<"members">, r: any, check: PinCheck | undefined, now: number): "current" | "previous" | RowResult {
+/** R-PUNCH-04 for one manual row: "current"/"previous" PIN accepted, or the rejection / retry. */
+async function manualPin(ctx: QueryCtx, kioskId: Id<"kiosks">, m: Doc<"members">, r: any, check: PinCheck | undefined, now: number): Promise<"current" | "previous" | RowResult> {
   const key: string = r.key;
-  if (!mayManualPunch(m, r.occurredAt)) {
+  if (!mayManualPunch(m, r.occurredAt, now)) {
     return reject(key, "SUPERVISOR_NOT_ALLOWED", "Only an admin or supervisor who was active at that time can record a manual punch.");
   }
   if (!check) {
-    return r.pinSeal == null ? reject(key, "PIN_REQUIRED", "A manual punch needs the supervisor's sealed PIN (update the kiosk).")
-      : reject(key, "PIN_INVALID", "The supervisor PIN could not be checked.");
+    if (r.pinSeal == null) return reject(key, "PIN_REQUIRED", "A manual punch needs the supervisor's sealed PIN (update the kiosk).");
+    if (!m.kioskPin) return reject(key, "PIN_INVALID", "This supervisor has no kiosk PIN.");
+    // A candidate the PIN step did not reach (it changed while the request ran): check it next time.
+    return retry(key, ...PIN_RETRIES.deferred);
   }
-  if (check.result !== "ok") return reject(key, PIN_REJECTIONS[check.result][0], PIN_REJECTIONS[check.result][1]);
+  if (check.result === "locked") {
+    const f = await pinFailureRow(ctx, kioskId, m._id);
+    return retry(key, ...PIN_RETRIES.locked, (f?.lockedUntil ?? now) - now);
+  }
+  if (check.result === "unavailable" || check.result === "deferred") {
+    const [code, message] = PIN_RETRIES[check.result];
+    return retry(key, code, message);
+  }
+  if (check.result !== "ok") {
+    const [code, message] = PIN_REJECTIONS[check.result];
+    return reject(key, code, message);
+  }
   if (m.kioskPin?.salt === check.salt) return "current";
   const p = m.kioskPinPrevious;
   if (previousPinUsable(p, now) && p.salt === check.salt && r.occurredAt < p.replacedAt) return "previous";
@@ -346,26 +449,25 @@ function manualPin(m: Doc<"members">, r: any, check: PinCheck | undefined, now: 
 }
 
 export const punches = internalMutation({
-  args: { ...routeArgs, pinChecks: v.optional(v.array(pinCheck)) },
+  args: { ...routeArgs, pinChecks: v.optional(v.array(pinCheck)), pinSettle: v.optional(v.array(pinSettle)) },
   handler: async (ctx, a): Promise<HttpResult> => {
     const s = await begin(ctx, a);
     if (!s) return UNAUTHORIZED;
+    // Every reserved check whose PIN proved right is settled here, whatever its rows' outcome (R-PIN-02).
+    for (const st of a.pinSettle ?? []) {
+      const m = await ctx.db.get(st.memberId);
+      if (m) await settlePinCheck(ctx, s.kiosk._id, m, st.salt, st.startedLock, s.now);
+    }
     const rows = a.body?.punches;
     if (!Array.isArray(rows)) return INVALID("punches must be a list");
     if (rows.length > C.kioskProtocol.maxBatch) return err(413, "TOO_LARGE", "Send at most 100 rows.");
     const { timezone } = await getSettings(ctx);
     const checks = new Map((a.pinChecks ?? []).map((c) => [c.index, c]));
     const touched = new Map<Id<"workers">, Set<string>>();
-    const proven = new Set<Id<"members">>();
     const results: RowResult[] = [];
     for (const [i, r] of rows.entries()) {
       const key = typeof r?.key === "string" ? r.key : "";
-      const shapeOk = isStr(key) && isStr(r.workerId) && (r.type === "in" || r.type === "out") && isNum(r.occurredAt) &&
-        (r.source === "face" || r.source === "manual") && isNumOrNull(r.score) && isNumOrNull(r.margin) &&
-        (r.liveness === "passed" || r.liveness === "not_checked") && isBool(r.clockSynced) &&
-        (r.modelVersion === null || isStr(r.modelVersion)) && (r.pinSeal === undefined || r.pinSeal === null || isSeal(r.pinSeal)) &&
-        (r.source === "face" ? isNum(r.score) && r.supervisorId === null : isStr(r.supervisorId));
-      if (!shapeOk) { results.push(reject(key, "INVALID_ROW", "Punch row is not valid.")); continue; }
+      if (!punchRowOk(r)) { results.push(reject(key, "INVALID_ROW", "Punch row is not valid.")); continue; }
       const existing = await ctx.db.query("punches").withIndex("by_kiosk_key", (q) => q.eq("kioskId", s.kiosk._id).eq("idempotencyKey", key)).unique();
       if (existing) {
         const same = existing.workerId === r.workerId && existing.type === r.type && existing.occurredAt === r.occurredAt && existing.source === r.source;
@@ -376,31 +478,31 @@ export const punches = internalMutation({
       const workerId = ctx.db.normalizeId("workers", r.workerId);
       if (!workerId || !(await ctx.db.get(workerId))) { results.push(reject(key, "UNKNOWN_WORKER", "Worker is not known.")); continue; }
       let supervisorId: Id<"members"> | null = null;
-      if (r.source === "manual") {
+      const manual = r.source === "manual";
+      if (manual) {
         // The supervisor must have been allowed to punch at occurredAt and the server checks their PIN:
         // an offline punch stays valid if they were deactivated (or the PIN changed) before it uploaded.
         supervisorId = ctx.db.normalizeId("members", r.supervisorId);
         const m = supervisorId ? await ctx.db.get(supervisorId) : null;
         if (!m) { results.push(reject(key, "UNKNOWN_SUPERVISOR", "Supervisor is not known.")); continue; }
-        const pin = manualPin(m, r, checks.get(i), s.now);
+        const pin = await manualPin(ctx, s.kiosk._id, m, r, checks.get(i), s.now);
         if (typeof pin !== "string") { results.push(pin); continue; }
-        if (pin === "current") proven.add(m._id);
       }
       const verdict = judgePunchTime(r.occurredAt, s.now, s.offsetMs, r.clockSynced);
       if (!verdict.ok) { results.push(reject(key, "IMPLAUSIBLE_TIME", "Punch time is impossible.")); continue; }
       const factoryDate = factoryDateOf(r.occurredAt, timezone);
+      // A manual row has no recognition evidence, whatever the kiosk sent (its seal does not cover these fields).
       const punchId = await ctx.db.insert("punches", {
         workerId, kioskId: s.kiosk._id, type: r.type, source: r.source, occurredAt: r.occurredAt, receivedAt: s.now, factoryDate,
-        idempotencyKey: key, score: r.source === "manual" ? null : r.score, margin: r.source === "manual" ? null : r.margin,
-        liveness: r.liveness, supervisorId, clockTrust: verdict.clockTrust, modelVersion: r.modelVersion, legacyId: null,
+        idempotencyKey: key, score: manual ? null : r.score, margin: manual ? null : r.margin,
+        liveness: manual ? "not_checked" : r.liveness, supervisorId, clockTrust: verdict.clockTrust,
+        modelVersion: manual ? null : r.modelVersion, legacyId: null,
       });
       results.push({ key, status: "created", punchId, clockTrust: verdict.clockTrust });
       const dates = touched.get(workerId) ?? new Set<string>();
       for (const d of [addDays(factoryDate, -1), factoryDate, addDays(factoryDate, 1)]) dates.add(d);
       touched.set(workerId, dates);
     }
-    // Only the current PIN clears the lockout: a guessed or leaked old PIN never resets the count.
-    for (const memberId of proven) await clearPinFailures(ctx, s.kiosk._id, memberId);
     for (const [workerId, dates] of touched) await recomputeWorker(ctx, workerId, [...dates], s.now);
     return ok({ results });
   },
