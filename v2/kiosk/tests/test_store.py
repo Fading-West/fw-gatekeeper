@@ -297,6 +297,7 @@ def test_leaving_the_hash_table_vacuums_old_free_pages(tmp_path):
     path = tmp_path / "kiosk.db"
     old_template = bytes(range(256)) * 8
     db = sqlite3.connect(path)
+    db.execute("PRAGMA secure_delete=OFF")  # as the old kiosk software ran (some SQLite builds default to ON)
     db.executescript("CREATE TABLE supervisors(member_id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL,"
                      " salt TEXT NOT NULL, hash TEXT NOT NULL, iterations INTEGER NOT NULL);"
                      "CREATE TABLE roster(worker_id TEXT PRIMARY KEY, name TEXT NOT NULL, employee_id TEXT,"
