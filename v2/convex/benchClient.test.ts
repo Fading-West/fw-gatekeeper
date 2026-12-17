@@ -871,4 +871,113 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
       };
       expect(await runLocal(r.run)).toBe("hold-divergent");
     });
+
+  test("a clock replacing itself at startup blocks before creating the claim", async () => {
+    const r = await rig();
+    r.run.ntp = challenge => {
+      r.run.ntp = clock;
+      return clock(challenge);
+    };
+    expect(await runLocal(r.run)).toBe("blocked");
+    expect(existsSync(r.path)).toBe(false);
+    expect(r.calls).toEqual([]);
+    expect((await r.status())!.reservedAt).toBeNull();
+  });
+
+  test("restoring a detected clock swap before reconciliation never unlocks status", async () => {
+    const r = await rig();
+    const observe = r.run.observe;
+    const original = r.run.ntp;
+    let restored = false;
+    r.run.observe = challenge => {
+      if (existsSync(join(r.path, "open.proof"))) {
+        r.run.ntp = c => clock(c);
+        queueMicrotask(() => { r.run.ntp = original; restored = true; });
+      }
+      return observe(challenge);
+    };
+    expect(await runLocal(r.run)).toBe("hold-incomplete");
+    expect(restored).toBe(true);
+    expect(r.calls).toEqual(["preflight"]);
+    expect(r.read("outcome").signedStatus).toBe(false);
+    expect(r.read("seal.intent")).toBe(true);
+    expect(await r.status()).toMatchObject({ commits: [], stop: { reason: "operator" } });
+    expect(await recover(r.run)).toBe("claimed");
+    expect(r.calls).toEqual(["preflight"]);
+  });
+
+  test.each(["signing", "observation"])("a clock swap inside the final %s callback vetoes open", async fault => {
+    const r = await rig();
+    const observe = r.run.observe;
+    let swapped = false;
+    const change = () => {
+      if (!swapped && existsSync(join(r.path, "open.proof"))) {
+        swapped = true;
+        r.run.ntp = challenge => clock(challenge);
+      }
+    };
+    r.run.ntp = challenge => {
+      if (fault === "signing") change();
+      return clock(challenge);
+    };
+    r.run.observe = challenge => {
+      if (fault === "observation") change();
+      return observe(challenge);
+    };
+    expect(await runLocal(r.run)).toMatch(/^hold-/);
+    expect(swapped).toBe(true);
+    expect(r.calls).toEqual(["preflight"]);
+    expect(await r.status()).toMatchObject({ commits: [], stop: { reason: "operator" } });
+  });
+
+  test("a signing clock replacing itself after terminal signing cannot authorize status", async () => {
+    const r = await rig();
+    let signed = false;
+    const sign = r.device.sign;
+    r.run.signer = { ...r.device, async sign(path, body, origin) {
+      const headers = await sign(path, body, origin);
+      if (path.endsWith("/status")) signed = true;
+      return headers;
+    } };
+    r.run.ntp = challenge => {
+      if (signed) r.run.ntp = clock;
+      return clock(challenge);
+    };
+    r.hooks.after = async (op, res) => {
+      if (op === "preflight") throw Error("lost");
+      return res;
+    };
+    expect(await runLocal(r.run)).toBe("hold-lost-reply");
+    expect(signed).toBe(true);
+    expect(r.calls).toEqual(["preflight"]);
+    expect(await r.status()).toMatchObject({ commits: [], stop: { reason: "operator" } });
+  });
+
+  test("cold recovery pins the signing clock across asynchronous signing", async () => {
+    const r = await rig();
+    const backup = root();
+    r.hooks.after = async (op, res) => {
+      if (op === "preflight") {
+        crashCopy(r.path, join(backup, r.grant));
+        throw Error("lost");
+      }
+      return res;
+    };
+    r.hooks.before = async op => { if (op === "status") throw Error("offline"); };
+    const operator = r.run.operator;
+    r.run.operator = async () => { throw Error("offline"); };
+    expect(await runLocal(r.run)).toBe("hold-unresolved");
+    const cold = { ...r.run, root: backup, operator };
+    const sign = r.device.sign;
+    cold.signer = { ...r.device, async sign(path, body, origin) {
+      const headers = await sign(path, body, origin);
+      cold.ntp = challenge => clock(challenge);
+      return headers;
+    } };
+    r.calls.length = 0;
+    r.hooks.before = async () => {};
+    expect(await recover(cold)).toBe("hold-lost-reply");
+    expect(r.calls).toEqual([]);
+    expect(await r.status()).toMatchObject({ commits: [], stop: { reason: "operator" } });
+  });
 });

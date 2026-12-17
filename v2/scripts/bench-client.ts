@@ -116,15 +116,37 @@ function checkClock(clock: ClockReading, challenge: string, after: number, throu
     Number.isFinite(clock.at) && clock.at > after && clock.at <= through);
 }
 
-// The signing clock is checked even for terminal status, which may need to
-// seal a grant after the simulated V1 source has failed.
-function signingClock(r: LocalRun) {
-  const challenge = randomBytes(16).toString("hex");
-  const after = performance.now();
-  const clock = r.ntp(challenge);
-  const now = performance.now();
-  requireSafe(now - after < 1000);
-  checkClock(clock, challenge, after, now);
+// Pin once per invocation, including recovery. The original run remains the
+// authority for callback identity even when terminal device pins are copied.
+// A V1 failure can still allow status. A clock substitution permanently vetoes it.
+class SigningClock {
+  private readonly source: LocalRun["ntp"];
+  private replaced = false;
+
+  constructor(private readonly run: LocalRun) {
+    this.source = run.ntp;
+    requireSafe(typeof this.source === "function");
+  }
+
+  assertPinned() {
+    if (this.run.ntp !== this.source) this.replaced = true;
+    requireSafe(!this.replaced);
+  }
+
+  sample() {
+    fixtureOnly(this.run);
+    this.assertPinned();
+    const challenge = randomBytes(16).toString("hex");
+    const after = performance.now();
+    try {
+      const clock = this.source.call(this.run, challenge);
+      const now = performance.now();
+      requireSafe(now - after < 1000);
+      checkClock(clock, challenge, after, now);
+    } finally {
+      this.assertPinned();
+    }
+  }
 }
 
 class Watch {
@@ -138,7 +160,6 @@ class Watch {
   private previousWall = this.wall;
   private previousMono = this.started;
   private readonly binding: string;
-  private readonly signingSource: LocalRun["ntp"];
   private readonly monitor: Monitor;
   private readonly fingerprint: string;
   private readonly attestSource: Monitor["attest"];
@@ -146,9 +167,8 @@ class Watch {
   private leaseMono = Infinity;
   private lastProof = 0;
   private digests = new Set<string>();
-  constructor(private r: LocalRun) {
+  constructor(private r: LocalRun, readonly clock: SigningClock) {
     this.binding = canonicalJson(r.pins);
-    this.signingSource = r.ntp;
     this.monitor = r.monitor;
     this.fingerprint = r.monitor.fingerprint;
     this.attestSource = r.monitor.attest;
@@ -190,12 +210,12 @@ class Watch {
     try {
       fixtureOnly(this.r);
       requireSafe(!this.failed && this.r.monitor === this.monitor && this.monitor.failed === false &&
-        this.monitor.fingerprint === this.fingerprint && this.monitor.attest === this.attestSource &&
-        this.r.ntp === this.signingSource);
+        this.monitor.fingerprint === this.fingerprint && this.monitor.attest === this.attestSource);
       const challenge = randomBytes(16).toString("hex");
       const after = performance.now();
-      signingClock(this.r);
+      this.clock.sample();
       const s = this.r.observe(challenge);
+      this.clock.assertPinned();
       const now = performance.now();
       const wall = Date.now();
       // A fresh envelope around cached queue counts or an unknown V1 clock
@@ -220,6 +240,7 @@ class Watch {
       this.last = s.at;
       this.previousWall = wall;
       this.previousMono = now;
+      this.clock.assertPinned();
       return { ntp: true, v1: true } as const;
     } catch (e) { this.failed = true; throw e; }
   }
@@ -248,14 +269,18 @@ async function bounded<A>(promise: Promise<A>, ms = 3000) {
 }
 
 // Only the in-process convex-test router receives signed bytes. No global fetch.
-async function wire(r: LocalRun, owner: string, op: string, payload: Json, at: number, watch?: Watch) {
+async function wire(r: LocalRun, owner: string, op: string, payload: Json, at: number, guard: Watch | SigningClock) {
+  const watch = guard instanceof Watch ? guard : undefined;
+  const clock = guard instanceof Watch ? guard.clock : guard;
   fixtureOnly(r);
   requireSafe([...sequence, "status", "preflight"].includes(op));
   const path = "/kiosk/v1/bench/" + op;
   const body = canonicalJson({ at, grant: fixed.grant, kioskId: fixed.kioskId, owner, payload });
   requireSafe(Buffer.byteLength(body) <= 4096);
   const signing = watch?.remaining(3000);
+  clock.assertPinned();
   const headers = await bounded(r.signer.sign(path, body, fixed.origin), signing);
+  clock.assertPinned();
   // Neither a new proof header nor bearer fallback may silently change this protocol.
   equal(Object.keys(headers).sort(), ["content-type", "x-bench-key", "x-bench-signature"]);
   requireSafe(headers["content-type"] === "application/json" &&
@@ -274,10 +299,14 @@ async function wire(r: LocalRun, owner: string, op: string, payload: Json, at: n
   // Signing, monitor IPC and durable journal writes all consume freshness.
   const budget = watch?.remaining(3000);
   if (observation) watch!.beforeDispatch(observation.at, observation.digest);
-  if (!watch) signingClock(r);
+  if (!watch) clock.sample();
   requireSafe(Date.now() >= at && Date.now() - at <= 5000);
   fixtureOnly(r);
-  const call = r.t.fetch(path, { method: "POST", headers, body, redirect: "error" });
+  // Nothing that samples health or awaits work between this veto and dispatch.
+  const router = r.t;
+  const dispatch = router.fetch.bind(router);
+  clock.assertPinned();
+  const call = dispatch(path, { method: "POST", headers, body, redirect: "error" });
   const reply = await bounded(track(owner, call), budget);
   requireSafe(reply.status === 200 && !reply.redirected && !reply.headers.has("location") &&
     reply.headers.get("content-type") === "application/json" && reply.headers.get("cache-control") === "no-store");
@@ -662,7 +691,7 @@ async function quiet(owner: string) {
 
 // Terminal-only. The device signs status once. A distinct synthetic operator
 // independently checks persisted evidence and can seal only this owner's run.
-async function reconcile(r: LocalRun, path: string, watch?: Watch): Promise<Outcome> {
+async function reconcile(r: LocalRun, path: string, clock: SigningClock, watch?: Watch): Promise<Outcome> {
   try {
     const claim = object(read(path, "claim"));
     const { owner } = claim;
@@ -680,8 +709,8 @@ async function reconcile(r: LocalRun, path: string, watch?: Watch): Promise<Outc
       const at = Date.now();
       mark(path, "status.intent", { at });
       try {
-        signingClock(r);
-        signed = await wire(r, owner, "status", {}, at);
+        clock.sample();
+        signed = await wire(r, owner, "status", {}, at, clock);
       } catch { /* Lost terminal reply. No second signed status. */ }
     }
     await quiet(owner);
@@ -736,8 +765,12 @@ async function locked(path: string, run: () => Promise<Outcome>, file = "supervi
 
 export async function recover(r: LocalRun): Promise<Outcome> {
   let path: string;
-  try { path = checkRoot(r); } catch { return "blocked"; }
-  return locked(path, () => locked(path, () => reconcile(r, path), "worker.db"));
+  let clock: SigningClock;
+  try {
+    clock = new SigningClock(r);
+    path = checkRoot(r);
+  } catch { return "blocked"; }
+  return locked(path, () => locked(path, () => reconcile(r, path, clock), "worker.db"));
 }
 
 export async function runLocal(r: LocalRun): Promise<Outcome> {
@@ -746,19 +779,13 @@ export async function runLocal(r: LocalRun): Promise<Outcome> {
   try {
     path = checkRoot(r);
     if (existsSync(path)) return recover(r);
-    watch = new Watch(r);
+    watch = new Watch(r, new SigningClock(r));
     watch.check();
     mkdirSync(path, { mode: 0o700 });
   } catch (error) { return (error as NodeJS.ErrnoException).code === "EEXIST" ? "claimed" : "blocked"; }
   // If a caller changes the binding mid-run, freeze effects and use the original
   // local authority for terminal reconciliation. Never adopt the new identity.
-  const source = r.ntp;
-  const evidence: LocalRun = { ...r, pins: { ...r.pins }, ntp(challenge) {
-    // A swapped clock must also block terminal signing on the frozen authority.
-    fixtureOnly(r);
-    requireSafe(r.ntp === source);
-    return r.ntp(challenge);
-  } };
+  const evidence: LocalRun = { ...r, pins: { ...r.pins } };
   return locked(path, async () => {
     const owner = randomBytes(16).toString("hex");
     try {
@@ -768,6 +795,6 @@ export async function runLocal(r: LocalRun): Promise<Outcome> {
     } catch {
       watch.failed = true;
     }
-    return reconcile(evidence, path, watch);
+    return reconcile(evidence, path, watch.clock, watch);
   });
 }
