@@ -8,6 +8,7 @@ import { parseArgs } from "node:util";
 import {
   aliasKey, cleanText, LEGACY_SHIFTBOARD_SIZE, PACKET_VERSION, SHIFTBOARD_MAX_ROWS, SHIFTBOARD_MAX_SOURCE_ROW,
   structuralProblem, validSheet, type ReviewedDirectory, type WorkbookSource,
+  locatorProblem,
 } from "../domain/shiftBoardImport";
 import { planDirectory } from "./import-directory";
 
@@ -55,8 +56,7 @@ function sourceRow(value: unknown): number {
 // A source ID written as a sheet reference must be the canonical reference for its own row.
 // This catches "Sheet 1!02" style renumbering that the fold below treats as distinct.
 function sheetReference(sourceId: string, row: number, source: WorkbookSource) {
-  // Same grammar as structuralProblem: opaque without "!", or exactly "<sheet>!<row>".
-  requireThat(!sourceId.includes("!") || sourceId === `${source.sheet}!${row}`, "source-reference-mismatch");
+  requireThat(!locatorProblem(sourceId, source.sheet, row), "source-reference-mismatch");
 }
 
 export function reviewedBatch(input: string, review: string, asOf: string) {

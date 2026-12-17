@@ -100,6 +100,10 @@ test.each([
   // Every other row stays canonical for sheet "Roster", so only the alias can cause the refusal.
   ["Roster!02 beside Roster!2", (b: ReviewedDirectory) => { roster(b); b.rows[3].sourceId = "Roster!02"; }],
   ["Roster! 02 beside Roster!2", (b: ReviewedDirectory) => { roster(b); b.rows[3].sourceId = "Roster! 02"; }],
+  // Reviewer's exact case on a54f57d: full-width separator U+FF01, plus other look-alike separators.
+  ["Roster\uff0102 beside Roster!2", (b: ReviewedDirectory) => { roster(b); b.rows[3].sourceId = "Roster\uff0102"; }],
+  ["Roster\ufe5702 beside Roster!2", (b: ReviewedDirectory) => { roster(b); b.rows[3].sourceId = "Roster\ufe5702"; }],
+  ["Roster\u01c302 beside Roster!2", (b: ReviewedDirectory) => { roster(b); b.rows[3].sourceId = "Roster\u01c302"; }],
   ["count above rows", (b: ReviewedDirectory) => { b.count = b.rows.length + 1; }],
   ["count above capacity", (b: ReviewedDirectory) => { b.count = SHIFTBOARD_MAX_ROWS + 1; }],
 ])("%s is rejected with no writes", async (_name, change) => {

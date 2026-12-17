@@ -310,6 +310,7 @@ test("a 160-row v3 rehearsal resumes after a crash and completes at the reviewed
 test.each([
   ["case alias", "sheet 1!2", 3], ["leading zero", "Sheet 1!02", 3], ["spacing alias", "Sheet  1!2", 3],
   ["leading zero on same row", "Sheet 1!02", 2], ["other sheet", "Sheet 2!3", 3], ["opaque case alias", "SHEET 1!2", 3],
+  ["full-width separator", "Sheet 1\uff0102", 3], ["full-width separator on same row", "Sheet 1\uff012", 2],
 ])("source ID %s (%s at row %i) is blocked", (_, alias, row) => {
   const p = packet(20, { synthetic: false, edit: ({ source, decisions }) => {
     source[1] = { ...source[1], sourceId: alias, sourceRow: row };

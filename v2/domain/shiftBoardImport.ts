@@ -76,6 +76,17 @@ export const cleanText = (s: unknown): s is string =>
 export const validSheet = (s: unknown): s is string =>
   cleanText(s) && s.length <= 31 && s === s.trim() && !/[[\]:*?/\\]/.test(s) && !s.startsWith("'") && !s.endsWith("'");
 
+// Exclamation look-alikes, checked after NFKC (which already folds full-width and small forms to "!").
+const BANG = /[!\u01c3\u203c\u2049\u2755\u2757\ufe15\ufe57\uff01]/u;
+/**
+ * Locator grammar, shared by the compiler, the dashboard reader and the server: a source ID is either opaque,
+ * with no "!" or look-alike in any normalization form, or exactly "<sheet>!<sourceRow>" for its own row.
+ * Quoted, absolute, A1-style, padded, spaced, full-width or case-variant references are refused, not interpreted.
+ */
+export function locatorProblem(sourceId: string, sheet: string, sourceRow: number): boolean {
+  return BANG.test(sourceId.normalize("NFKC")) && sourceId !== `${sheet}!${sourceRow}`;
+}
+
 /** Shared structural checks for header + rows. Returns a reason or null. Used offline, in the UI and on the server. */
 export function structuralProblem(b: ReviewedDirectory): string | null {
   if (b.version !== PACKET_VERSION) return "version";
@@ -89,9 +100,7 @@ export function structuralProblem(b: ReviewedDirectory): string | null {
     if (!Number.isSafeInteger(r.sourceRow) || r.sourceRow <= last || r.sourceRow > SHIFTBOARD_MAX_SOURCE_ROW) return "source-row";
     last = r.sourceRow;
     if (!cleanText(r.sourceId) || r.sourceId !== r.sourceId.trim()) return "source-id";
-    // Locator grammar: a source ID is either an opaque ID without "!" or exactly "<sheet>!<sourceRow>".
-    // Quoted, absolute, A1-style, padded or case-variant references are refused rather than interpreted.
-    if (r.sourceId.includes("!") && r.sourceId !== `${b.source.sheet}!${r.sourceRow}`) return "source-reference";
+    if (locatorProblem(r.sourceId, b.source.sheet, r.sourceRow)) return "source-reference";
     const k = aliasKey(r.sourceId);
     if (!k || ids.has(k)) return "source-id";
     ids.add(k);
