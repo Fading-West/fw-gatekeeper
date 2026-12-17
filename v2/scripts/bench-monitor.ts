@@ -17,8 +17,9 @@ export async function offlineMonitor(scenario: Scenario = "clean") {
   let onLoss: ((owner: string) => Promise<unknown>) | undefined;
   let active: string | undefined;
   // The synthetic operator owns this hook, independently of device status.
+  let notification: Promise<unknown> | undefined;
   function lost() {
-    if (active && onLoss) void onLoss(active).catch(() => { /* admission lease remains */ });
+    if (active && onLoss) notification = onLoss(active).catch(() => { /* admission lease remains */ });
     active = undefined;
     failed = true;
   }
@@ -44,7 +45,7 @@ export async function offlineMonitor(scenario: Scenario = "clean") {
     if (!/^[a-f0-9]{64}$/.test(fingerprint)) throw Error("monitor pin");
     return {
       fingerprint: String(fingerprint), get failed() { return failed; },
-      interrupt, async close() { active = undefined; interrupt(); await closed; },
+      interrupt, async close() { interrupt(); await closed; await notification; },
       bindOperator(notify: (owner: string) => Promise<unknown>) {
         if (onLoss || claimed) throw Error("already bound");
         onLoss = notify;

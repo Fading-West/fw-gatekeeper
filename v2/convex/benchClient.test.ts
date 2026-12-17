@@ -840,12 +840,13 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     expect((await r.status())!.acknowledged).toBe(false);
   });
 
-  test("loss seals via the operator while the signed client call is still suspended", async () => {
+  test.each(["interrupt", "close"] as const)(
+    "%s seals via the operator while the signed client call is still suspended", async mode => {
     const r = await rig();
     let beforeStatus: unknown;
     r.hooks.after = async (op, res) => {
       if (op === "open") {
-        r.run.monitor.interrupt();
+        await r.run.monitor[mode]();
         await new Promise(done => setTimeout(done, 300));
         beforeStatus = await r.status();
       }

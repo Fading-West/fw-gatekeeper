@@ -856,3 +856,11 @@ for (const [i, op] of steps.entries()) {
     expect(await ordinary(r.t)).toEqual(r.before);
   });
 }
+
+test("the offline cron registers the same private expiry mutation tested on restart", async () => {
+  const { default: jobs } = await import("./crons");
+  const definitions = JSON.parse((jobs as unknown as { export(): string }).export());
+  expect(definitions["expire isolated bench"]).toMatchObject({
+    name: "bench:expire", schedule: { type: "interval", seconds: 5 },
+  });
+});
