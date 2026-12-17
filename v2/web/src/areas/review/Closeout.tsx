@@ -24,7 +24,7 @@ function statusLine(v: CloseoutView, tz: string): { text: string; tone: string }
 /** Compact bar above the queue. */
 export function CloseoutSummary({ date, active }: { date: FactoryDate; active: boolean }) {
   const v = useQuery(api.closeouts.get, { date });
-  const { tz } = useSession();
+  const { tz, canEdit } = useSession();
   const { path, query } = useLocation();
   if (v === undefined) return <Loading rows={1} label="Loading sign-off" />;
   const s = statusLine(v, tz);
@@ -42,7 +42,7 @@ export function CloseoutSummary({ date, active }: { date: FactoryDate; active: b
         <p className="font-semibold">Sign off {formatDate(date)}</p>
         <p className={cx("text-[13px]", s.tone)}>
           {s.text}
-          {v.status !== "completed" && (open ? `. ${plural(open, "thing")} to check first.` : ". Ready to sign off.")}
+          {v.status !== "completed" && (open ? `. ${plural(open, "thing")} to check first.` : canEdit && !v.reviewDigest ? ". Verification unavailable." : ". Ready to sign off.")}
           {v.status === "completed" && v.evidence.status === "changed" && ". Records changed since."}
           {v.status === "completed" && evidenceNotice(v.evidence) && ". Hours verification unavailable."}
         </p>
@@ -55,12 +55,16 @@ export function CloseoutSummary({ date, active }: { date: FactoryDate; active: b
 export function CloseoutPanel({ date }: { date: FactoryDate }) {
   const v = useQuery(api.closeouts.get, { date });
   if (v === undefined) return <Loading rows={4} label="Loading sign-off" />;
-  return <Panel v={v} />;
+  return <Panel key={v.date + (v.status === "completed" ? ":signed" : ":edit")} v={v} />;
 }
 
 function Panel({ v }: { v: CloseoutView }) {
   const { tz, canEdit } = useSession();
   const save = useMutation(api.closeouts.save);
+  // A live query update must not silently replace the evidence the signer reviewed.
+  const [reviewed, setReviewed] = useState(v.reviewDigest);
+  if (reviewed && reviewed !== v.reviewDigest) setReviewed(undefined);
+  const changed = reviewed !== v.reviewDigest;
   const [notes, setNotes] = useState(v.notes ?? "");
   // A new revision (saved here or elsewhere) or another day starts from the server's note, not a stale draft.
   const [noteFor, setNoteFor] = useState(`${v.date}:${v.revision}`);
@@ -70,7 +74,7 @@ function Panel({ v }: { v: CloseoutView }) {
   }
   // The digest of the blockers the user saw when ticking; a different live digest clears the tick.
   const [ackDigest, setAckDigest] = useState<string | null>(null);
-  if (ackDigest !== null && ackDigest !== v.blockerDigest) setAckDigest(null);
+  if (ackDigest !== null && (changed || ackDigest !== v.blockerDigest)) setAckDigest(null);
   const ack = ackDigest !== null;
   const [reopen, setReopen] = useState(false);
   const { run, busy, error } = useRun();
@@ -87,6 +91,7 @@ function Panel({ v }: { v: CloseoutView }) {
       await save({
         date: v.date,
         expectedRevision: v.revision,
+        ...(action === "complete" && { expectedReviewDigest: reviewed }),
         action,
         notes: notes.trim().slice(0, NOTE_MAX), // "" clears the note
         acknowledge: action === "complete" && needsAck ? ack : undefined,
@@ -174,7 +179,16 @@ function Panel({ v }: { v: CloseoutView }) {
             hint={completed ? "Reopen the day to change the note." : "Handoff details for the next shift or payroll."}
             onChange={(e) => setNotes(e.target.value)}
           />
-          {!completed && needsAck && (
+          {!completed && !v.reviewDigest && (
+            <Notice tone="crit">Sign-off verification is unavailable. Reload the dashboard or check the day's scan limit.</Notice>
+          )}
+          {!completed && v.reviewDigest && changed && (
+            <Notice tone="crit">
+              Attendance or open items changed. Review the updated day and hours before signing.
+              <Button variant="quiet" disabled={busy} onClick={() => setReviewed(v.reviewDigest)}>I've reviewed the changes</Button>
+            </Notice>
+          )}
+          {!completed && needsAck && !changed && (
             <Checkbox
               checked={ack}
               onChange={(c) => setAckDigest(c ? v.blockerDigest : null)}
@@ -189,7 +203,7 @@ function Panel({ v }: { v: CloseoutView }) {
               <Button onClick={() => setReopen(true)}>Reopen day</Button>
             ) : (
               <>
-                <Button variant="primary" busy={busy} disabled={needsAck && (!ack || !notes.trim())} onClick={() => submit("complete")}>
+                <Button variant="primary" busy={busy} disabled={!reviewed || changed || (needsAck && (!ack || !notes.trim()))} onClick={() => submit("complete")}>
                   Sign off day
                 </Button>
                 <Button variant="quiet" busy={busy} onClick={() => submit("save")}>

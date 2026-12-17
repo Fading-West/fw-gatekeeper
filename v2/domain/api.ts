@@ -51,6 +51,7 @@ export type ApiErrorCode =
   | "CORRECTION_CONFLICT"
   | "CLOSEOUT_REVISION_CONFLICT"
   | "CLOSEOUT_BLOCKERS_CHANGED"
+  | "CLOSEOUT_REVIEW_CHANGED"
   | "CLOSEOUT_ACK_REQUIRED"
   | "EMPLOYEE_ID_TAKEN"
   | "QUALITY_REJECTED"
@@ -268,6 +269,8 @@ export interface CloseoutView {
   acknowledgementStale: boolean;
   blockers: BlockerView[];
   blockerDigest: string;
+  /** Present only for editable days within the evidence limit. Never stored. */
+  reviewDigest?: string;
   canComplete: boolean;
   current: CloseoutSnapshot;
   signed: CloseoutSnapshot | null;

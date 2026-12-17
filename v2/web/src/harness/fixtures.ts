@@ -258,7 +258,7 @@ function closeout(date: FactoryDate): CloseoutView {
         { id: "recognition_reviews", count: 1, acknowledged: false, href: "/review?exception=x4" },
         { id: "schedule_coverage", count: 1, acknowledged: false, href: "/review?exception=x5" },
       ],
-      blockerDigest: "d1", canComplete: false, current: SNAP, signed: null, evidence: { status: "not_applicable" }, completedAt: null, completedByName: null, history: [],
+      blockerDigest: "d1", reviewDigest: "fixture-review", canComplete: false, current: SNAP, signed: null, evidence: { status: "not_applicable" }, completedAt: null, completedByName: null, history: [],
     };
   const changed = date === YDAY;
   const count = punchRows(date).length;

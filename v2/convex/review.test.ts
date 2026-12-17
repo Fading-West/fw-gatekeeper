@@ -142,7 +142,7 @@ describe("closeout (R-CLOSE-*)", () => {
     const stale = await w.sup.as.query(api.closeouts.get, { date: D });
     expect(stale).toMatchObject({ acknowledgementStale: true, canComplete: false, blockers: [expect.objectContaining({ id: "critical_exceptions", count: 2, acknowledged: false })] });
     await expectCode(w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: 1, action: "complete", blockerDigest: view.blockerDigest }), "CLOSEOUT_BLOCKERS_CHANGED");
-    expect(await w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: 1, action: "complete", acknowledge: true, blockerDigest: stale.blockerDigest }))
+    expect(await w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: 1, action: "complete", expectedReviewDigest: stale.reviewDigest, acknowledge: true, blockerDigest: stale.blockerDigest }))
       .toEqual({ revision: 2, status: "completed" });
     const done = await w.admin.as.query(api.closeouts.get, { date: D });
     expect(done).toMatchObject({ status: "completed", signed: { missing: 2 }, evidence: { status: "unchanged" }, history: [expect.objectContaining({ action: "complete", notes: "Ana is sick" })] });
@@ -159,7 +159,7 @@ describe("closeout (R-CLOSE-*)", () => {
     const complete = async () => {
       const view = await w.sup.as.query(api.closeouts.get, { date: D });
       return w.sup.as.mutation(api.closeouts.save, {
-        date: D, expectedRevision: view.revision, action: "complete", notes: "signed early", acknowledge: true, blockerDigest: view.blockerDigest,
+        date: D, expectedRevision: view.revision, action: "complete", expectedReviewDigest: view.reviewDigest, notes: "signed early", acknowledge: true, blockerDigest: view.blockerDigest,
       });
     };
     await expectCode(complete(), "INVALID_ARGUMENT");
@@ -177,7 +177,7 @@ describe("closeout (R-CLOSE-*)", () => {
     const complete = async () => {
       const view = await w.sup.as.query(api.closeouts.get, { date: D });
       return w.sup.as.mutation(api.closeouts.save, {
-        date: D, expectedRevision: view.revision, action: "complete", notes: "", acknowledge: true, blockerDigest: view.blockerDigest,
+        date: D, expectedRevision: view.revision, action: "complete", expectedReviewDigest: view.reviewDigest, notes: "", acknowledge: true, blockerDigest: view.blockerDigest,
       });
     };
     await expectCode(complete(), "INVALID_ARGUMENT"); // the new schedule's missing arrivals are not stored yet
@@ -198,7 +198,7 @@ describe("closeout (R-CLOSE-*)", () => {
     const complete = async (date: string) => {
       const view = await w.sup.as.query(api.closeouts.get, { date });
       return w.sup.as.mutation(api.closeouts.save, {
-        date, expectedRevision: view.revision, action: "complete", notes: "late start reviewed", acknowledge: true, blockerDigest: view.blockerDigest,
+        date, expectedRevision: view.revision, action: "complete", expectedReviewDigest: view.reviewDigest, notes: "late start reviewed", acknowledge: true, blockerDigest: view.blockerDigest,
       });
     };
     vi.runOnlyPendingTimers();
@@ -222,7 +222,7 @@ describe("closeout (R-CLOSE-*)", () => {
     await t.finishInProgressScheduledFunctions();
     const view = await w.sup.as.query(api.closeouts.get, { date: "2026-12-10" });
     await expectCode(w.sup.as.mutation(api.closeouts.save, {
-      date: "2026-12-10", expectedRevision: view.revision, action: "complete", notes: "reviewed", acknowledge: true, blockerDigest: view.blockerDigest,
+      date: "2026-12-10", expectedRevision: view.revision, action: "complete", expectedReviewDigest: view.reviewDigest, notes: "reviewed", acknowledge: true, blockerDigest: view.blockerDigest,
     }), "INVALID_ARGUMENT");
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     const shift = await t.run(async (ctx) => ctx.db.query("shifts").withIndex("by_worker_date", (q) => q.eq("workerId", workerId).eq("factoryDate", "2026-12-10")).unique());
@@ -236,7 +236,7 @@ describe("closeout (R-CLOSE-*)", () => {
     await t.mutation(internal.engine.recomputeBatch, { dates: [D], cursor: null });
     const view = await w.sup.as.query(api.closeouts.get, { date: D });
     const first = await w.sup.as.mutation(api.closeouts.save, {
-      date: D, expectedRevision: view.revision, action: "complete", notes: "ok", acknowledge: true, blockerDigest: view.blockerDigest,
+      date: D, expectedRevision: view.revision, action: "complete", expectedReviewDigest: view.reviewDigest, notes: "ok", acknowledge: true, blockerDigest: view.blockerDigest,
     });
     await w.admin.as.mutation(api.schedules.create, { name: "Day", days: [0, 1, 2, 3, 4, 5, 6], start: "07:00", end: "15:30" });
     const again = await w.sup.as.mutation(api.closeouts.save, {
@@ -253,7 +253,7 @@ describe("closeout (R-CLOSE-*)", () => {
     vi.setSystemTime(at("2026-12-09T13:02:00Z")); // 07:02, no cron tick since the worker was created
     const view = await w.sup.as.query(api.closeouts.get, { date: D });
     await expectCode(w.sup.as.mutation(api.closeouts.save, {
-      date: D, expectedRevision: view.revision, action: "complete", notes: "signed early", acknowledge: true, blockerDigest: view.blockerDigest,
+      date: D, expectedRevision: view.revision, action: "complete", expectedReviewDigest: view.reviewDigest, notes: "signed early", acknowledge: true, blockerDigest: view.blockerDigest,
     }), "INVALID_ARGUMENT");
   });
 
@@ -268,7 +268,7 @@ describe("closeout (R-CLOSE-*)", () => {
     vi.setSystemTime(at("2026-12-09T22:00:00Z")); // 16:00, after the 15:30 end; no cron tick yet
     const complete = async () => {
       const view = await w.sup.as.query(api.closeouts.get, { date: D });
-      return w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: view.revision, action: "complete" });
+      return w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: view.revision, action: "complete", expectedReviewDigest: view.reviewDigest });
     };
     await expectCode(complete(), "INVALID_ARGUMENT");
     await t.mutation(internal.engine.tick, {});
@@ -289,7 +289,7 @@ describe("closeout (R-CLOSE-*)", () => {
     const outId = await w.punch(workerId, "out", "2026-12-10T12:00:00Z"); // Dec 10 06:00
     const before = await w.sup.as.query(api.closeouts.get, { date: D });
     expect(before).toMatchObject({ blockers: [], canComplete: true });
-    await w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: null, action: "complete" });
+    await w.sup.as.mutation(api.closeouts.save, { date: D, expectedRevision: null, action: "complete", expectedReviewDigest: before.reviewDigest });
     const signed = await w.sup.as.query(api.closeouts.get, { date: D });
     expect(signed.evidence).toMatchObject({ status: "unchanged", signed: { punches: 1, corrections: 0, crossDay: 1 } });
     const hours = await w.sup.as.query(api.records.hours, { from: D, to: "2026-12-10" });
@@ -420,5 +420,56 @@ describe("recompute rules (R-SCHED-04, R-EXC-02)", () => {
     await w.post("/heartbeat", { ntpSynced: true, health: HEALTH });
     await t.mutation(internal.alerts.check, {});
     expect((await t.run((ctx) => ctx.db.query("alertEpisodes").collect()))[0].resolvedAt).not.toBeNull();
+  });
+});
+
+describe("signing the reviewed state", () => {
+  test.each(["cleared", "same"] as const)("refuses stale hours when blockers are %s, then signs only a fresh review", async (kind) => {
+    const t = setup();
+    const w = await world(t, "2026-12-10T01:00:00Z");
+    await addSchedule(t, { start: "09:00", end: "17:00" });
+    const worker = await addWorker(t);
+    const get = () => w.sup.as.query(api.closeouts.get, { date: D });
+    const hours = async () => (await w.sup.as.query(api.records.hours, { from: D, to: D }))[0].hoursMs;
+    const stored = () => t.run(async ctx => ({
+      days: await ctx.db.query("closeouts").collect(), history: await ctx.db.query("closeoutHistory").collect(),
+      audit: await ctx.db.query("auditLog").collect(),
+    }));
+    if (kind === "cleared") await w.punch(worker, "out", "2026-12-09T11:00:00Z");
+    await w.punch(worker, "in", "2026-12-09T15:00:00Z");
+    await w.punch(worker, "out", "2026-12-09T23:00:00Z");
+    const seen = await get();
+    expect(seen.reviewDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(await hours()).toBe(kind === "cleared" ? null : 28_800_000);
+    if (kind === "cleared") {
+      expect(seen.blockers).toHaveLength(1);
+      await w.punch(worker, "in", "2026-12-09T04:00:00Z"); // Previous factory date.
+    } else {
+      await w.punch(worker, "out", "2026-12-09T14:00:00Z");
+      await w.punch(worker, "in", "2026-12-09T13:00:00Z");
+    }
+    const fresh = await get();
+    expect(fresh.blockers).toEqual([]);
+    expect(fresh.blockerDigest === seen.blockerDigest).toBe(kind === "same");
+    expect(fresh.reviewDigest).not.toBe(seen.reviewDigest);
+    expect(await hours()).toBe(kind === "cleared" ? 28_800_000 : 32_400_000);
+    const submit = (review: typeof seen) => w.sup.as.mutation(api.closeouts.save, {
+      date: D, action: "complete", expectedRevision: review.revision, acknowledge: true, notes: "Reviewed",
+      blockerDigest: review.blockerDigest, expectedReviewDigest: review.reviewDigest,
+    });
+    const before = await stored();
+    for (const form of [seen, { ...fresh, reviewDigest: undefined }, { ...fresh, reviewDigest: "wrong" }]) {
+      await expectCode(submit(form), "CLOSEOUT_REVIEW_CHANGED");
+    }
+    expect(await stored()).toEqual(before);
+    const attempts = await Promise.allSettled([submit(fresh), submit(fresh)]);
+    expect(attempts.filter(a => a.status === "fulfilled")).toHaveLength(1);
+    const signed = await stored();
+    expect(signed.history).toHaveLength(1);
+    expect(signed.history[0].evidence?.version).toBe(3);
+    expect(signed.days[0].evidence).toEqual(signed.history[0].evidence);
+    expect((await get()).reviewDigest).toBeUndefined();
+    await submit({ ...seen, revision: 1 });
+    expect(await stored()).toEqual(signed);
   });
 });

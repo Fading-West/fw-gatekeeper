@@ -111,7 +111,7 @@ export function PairContext({ token, date, workerId, rows, children }: {
 
 function Pairs({ date }: { date: string }) {
   const { tz } = useSession();
-  const [page, setPage] = useState<{ offset: number; revision?: string }>({ offset: 0 });
+  const [page, setPage] = useState<{ offset: number; revision?: string; invalid?: boolean }>({ offset: 0 });
   const data = useQuery(api.records.reviewWarnings, { date, offset: page.offset });
   if (!data) return <p role="status">Checking scans across kiosks…</p>;
   if (data.status !== "ready") return <p className="mb-3 text-warn" role="status">
@@ -120,7 +120,11 @@ function Pairs({ date }: { date: string }) {
   // Pin multi-page results, including live updates while still on page one.
   if (!data.revision) return <p role="status">Could not verify the warning list. Check the scan log manually.</p>;
   if (!page.revision && data.total > data.size) setPage({ offset: 0, revision: data.revision });
-  if (page.revision && page.revision !== data.revision) return (
+  // A void followed by a reversal can restore the original hash. Once a mismatch
+  // has been observed, only a restart or a different date may discard it.
+  const mismatch = page.revision && page.revision !== data.revision;
+  if (mismatch && !page.invalid) setPage({ ...page, invalid: true });
+  if (page.invalid || mismatch) return (
     <div className="mb-4 text-warn" role="status">
       <p>Scans changed during review. Start again to check every pair.</p>
       <Button onClick={() => setPage({ offset: 0 })}>Restart review</Button>

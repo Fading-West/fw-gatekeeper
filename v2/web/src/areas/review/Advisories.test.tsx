@@ -96,6 +96,10 @@ it.each(["first", "next"])("requires a restart when the ordered result changes o
       else button("Next").props.onClick();
     });
     expect(tree.root.findAllByType("li")).toHaveLength(0);
+    // Restoring the original list after a void must not resume the invalid review.
+    revision = "before";
+    await act(async () => tree.update(view()));
+    expect(tree.root.findAllByType("li")).toHaveLength(0);
     await act(async () => button("Restart review").props.onClick());
     expect(button("Previous").props.disabled).toBe(true);
     expect(tree.root.findAllByType("li")).toHaveLength(1);

@@ -3,6 +3,7 @@ import { v } from "convex/values";
 import type { BlockerView, CloseoutListRow, CloseoutView, EvidenceComparison } from "../domain/api";
 import { closeoutBlockers, decideCloseout, signedEvidence } from "../domain/closeout";
 import { C } from "../domain/constants";
+import { canonicalJson, sha256HexSync } from "../domain/digest";
 import { EXPECTED_ARRIVALS } from "../domain/engine";
 import { addDays, daySpan, factoryDateOf, wallTimeToInstant } from "../domain/time";
 import type { BlockerId, CloseoutSnapshot, SignedEvidence } from "../domain/types";
@@ -43,17 +44,31 @@ export async function closeoutState(ctx: QueryCtx, date: string) {
 }
 
 /** R-CLOSE-06 evidence fingerprint for a date. */
-export async function currentEvidence(
-  ctx: QueryCtx, date: string, state?: Awaited<ReturnType<typeof closeoutState>>, version: SignedEvidence["version"] = 3,
-): Promise<SignedEvidence> {
-  const s = state ?? await closeoutState(ctx, date);
+async function readEvidence(
+  ctx: QueryCtx, date: string, state: Awaited<ReturnType<typeof closeoutState>>, version: SignedEvidence["version"] = 3,
+): Promise<SignedEvidence | null> {
   const punches = await ctx.db.query("punches").withIndex("by_date", (q) => q.eq("factoryDate", date)).take(C.closeout.maxEvidenceRows + 1);
-  if (punches.length > C.closeout.maxEvidenceRows) fail("INVALID_ARGUMENT", "This day has too many punches to sign.");
+  if (punches.length > C.closeout.maxEvidenceRows) return null;
   const { timezone } = await getSettings(ctx);
-  const crossDay = s.shifts.flatMap((sh) => sh.intervals
+  const crossDay = state.shifts.flatMap((sh) => sh.intervals
     .filter((iv) => factoryDateOf(iv.outAt, timezone) > date)
     .map((iv) => ({ workerId: sh.workerId, inRef: iv.inRef, outRef: iv.outRef, outAt: iv.outAt })));
-  return signedEvidence({ punches, corrections: s.corrections, crossDay }, version === 2 ? "legacy" : s.shifts);
+  return signedEvidence({ punches, corrections: state.corrections, crossDay }, version === 2 ? "legacy" : state.shifts);
+}
+
+type DayState = Awaited<ReturnType<typeof closeoutState>>;
+
+export async function currentEvidence(ctx: QueryCtx, date: string, state?: DayState, version: SignedEvidence["version"] = 3) {
+  const evidence = await readEvidence(ctx, date, state ?? await closeoutState(ctx, date), version);
+  if (!evidence) fail("INVALID_ARGUMENT", "This day has too many punches to sign.");
+  return evidence;
+}
+
+// Transient compare-and-set value. Keep signed v2/v3 encodings and blocker acknowledgements independent.
+function reviewDigest(date: string, state: DayState, evidence: SignedEvidence) {
+  return sha256HexSync(canonicalJson({
+    date, snapshot: state.snapshot, blockers: state.blockers.digest, evidence: evidence.digest,
+  }));
 }
 
 /**
@@ -84,11 +99,14 @@ const BLOCKER_HREF = (id: BlockerId, date: string, exceptionId?: string) =>
 export const get = query({
   args: { date: v.string() },
   handler: async (ctx, { date }): Promise<CloseoutView> => {
-    await requireMember(ctx, ALL);
+    const member = await requireMember(ctx, ALL);
     requireDate(date);
     const row = await ctx.db.query("closeouts").withIndex("by_date", (q) => q.eq("factoryDate", date)).unique();
     const state = await closeoutState(ctx, date);
     const { blockers, snapshot } = state;
+    // Let editors read oversized open days and save notes even when signing is unavailable.
+    const preview = row?.status !== "completed" && member.role !== "viewer"
+      ? await readEvidence(ctx, date, state) : null;
     const ackValid = Boolean(row?.acknowledged && row.blockerDigest === blockers.digest);
     const views: BlockerView[] = blockers.counts.filter((c) => c.count > 0)
       .map((c) => ({ id: c.id, count: c.count, acknowledged: ackValid, href: BLOCKER_HREF(c.id, date, blockers.firstExceptionId[c.id]) }));
@@ -106,7 +124,8 @@ export const get = query({
       date, status: row?.status ?? "none", revision: row?.revision ?? null, notes: row?.notes ?? null,
       acknowledged: row?.acknowledged ?? false, acknowledgementStale: Boolean(row?.acknowledged && !ackValid),
       blockers: views, blockerDigest: blockers.digest,
-      canComplete: row?.status !== "completed" && (blockers.total === 0 || (ackValid && Boolean(row?.notes))),
+      ...(preview && { reviewDigest: reviewDigest(date, state, preview) }),
+      canComplete: Boolean(preview) && (blockers.total === 0 || (ackValid && Boolean(row?.notes))),
       current: snapshot, signed: row?.snapshot ?? null, evidence,
       completedAt: row?.completedAt ?? null, completedByName: await memberName(ctx, row?.completedBy ?? null),
       history: await Promise.all(history.map(async (h) => ({ action: h.action, actorName: (await memberName(ctx, h.actorId)) ?? "", at: h.at, notes: h.notes }))),
@@ -134,6 +153,7 @@ export const list = query({
 export const save = mutation({
   args: {
     date: v.string(), expectedRevision: v.union(v.number(), v.null()),
+    expectedReviewDigest: v.optional(v.string()),
     action: v.union(v.literal("save"), v.literal("complete"), v.literal("reopen")),
     notes: v.optional(v.string()), acknowledge: v.optional(v.boolean()), blockerDigest: v.optional(v.string()),
   },
@@ -159,7 +179,14 @@ export const save = mutation({
     if (complete && await hasStaleRows(ctx, a.date, state.shifts, now)) {
       fail("INVALID_ARGUMENT", `Attendance for this day is still updating after a shift start or end. Try again in ${C.engine.recomputeCronMinutes} minutes.`);
     }
-    const evidence = complete ? await currentEvidence(ctx, a.date, state) : row?.evidence ?? null;
+    let evidence = row?.evidence ?? null;
+    if (complete) {
+      evidence = await currentEvidence(ctx, a.date, state);
+      if (!a.expectedReviewDigest) fail("CLOSEOUT_REVIEW_CHANGED", "Reload the dashboard and review this day before signing.");
+      if (a.expectedReviewDigest !== reviewDigest(a.date, state, evidence)) {
+        fail("CLOSEOUT_REVIEW_CHANGED", "Attendance or open items changed. Review this day again before signing.");
+      }
+    }
     const fields = {
       ...d.next, evidence,
       snapshot: complete ? state.snapshot : row?.snapshot ?? null,

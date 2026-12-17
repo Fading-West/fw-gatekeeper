@@ -311,7 +311,10 @@ The acknowledgement is tied to the exact blockers seen; if they change, it no lo
 be given again. v1: `convex/shiftCloseouts.ts:431-453`, `:643-655`.
 
 **R-CLOSE-04 Complete.** Completing stores the day's counts and an evidence fingerprint (R-CLOSE-06)
-and a history entry with who and when. Completing an already completed day does nothing. Completing
+and a history entry with who and when. A new completion requires the reviewed date, counts,
+blockers and version 3 attendance evidence to match at submission, even if the last blocker
+cleared. Reject missing or stale review evidence without writing. Completing an already
+completed day at its current revision does nothing. Completing
 today or yesterday is refused for a few minutes after a scheduled start or end passes, until the
 recompute (R-EXC-02) has caught up, so the stored counts never predate a missing arrival. It is also
 refused while the recompute after a schedule change is still running, including each worker's recompute

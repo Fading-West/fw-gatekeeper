@@ -167,7 +167,7 @@ still invalidates subscriptions. Expiration at the exact deadline denies access.
 | `corrections.reverse` | mutation | A S | `{ correctionId, reason }` | `null` (`CORRECTION_CONFLICT` if already reversed) |
 | `closeouts.get` | query | A S V | `{ date }` | `CloseoutView` |
 | `closeouts.list` | query | A S V | `{ from, to }` (≤62 days) | `CloseoutListRow[]` |
-| `closeouts.save` | mutation | A S | `{ date, expectedRevision: number \| null, action: "save"\|"complete"\|"reopen", notes?, acknowledge?, blockerDigest? }` | `{ revision, status }` |
+| `closeouts.save` | mutation | A S | `{ date, expectedRevision: number \| null, action: "save"\|"complete"\|"reopen", notes?, acknowledge?, blockerDigest?, expectedReviewDigest? }` | `{ revision, status }` |
 
 `corrections.create` errors: `INVALID_ARGUMENT` (R-CORR-01..03 violations, with a plain message),
 `EXCEPTION_CHANGED` (R-CORR-04), `CORRECTION_CONFLICT` (active void exists).
@@ -179,6 +179,15 @@ completed, save while completed). `expectedRevision` is `null` when no closeout 
 `{v:1,date,coverage:[[workerId,type,evidenceKey]…],notYetDue:[[workerId,start,end]…],exceptions:[[exceptionId,evidenceKey]…],kiosks:[[kioskId,warnings…]…]}`
 with every array sorted by its first element. Idempotency: the Convex client already delivers each
 mutation once; `expectedRevision` guards concurrent editors (no request-id receipts in v2).
+
+For an editable day within the evidence limit, `closeouts.get` gives admins and supervisors a
+`reviewDigest` over the date, current snapshot, blocker digest and v3 evidence digest. Pin that
+value during review. Every new completion must send it as `expectedReviewDigest` alongside
+`expectedRevision`. The mutation compares against the same state it signs before any write.
+A missing or mismatched digest fails with `CLOSEOUT_REVIEW_CHANGED` after the existing checks.
+Refresh and review changes explicitly. Never fetch a new digest just to retry a submission.
+Saving notes, reopening and matching-revision retries of completed days need no digest.
+This guard is independent of advisory flags. The review digest is never stored.
 
 New completions use evidence version 3 (R-CLOSE-06). The schema accepts both versions for
 closeouts and history. For a completed day, a matching version 2 digest yields
@@ -283,7 +292,7 @@ worker's pending rows to `rejected` the same way (audit `kioskEnrollments.cancel
 The advisory build requires `VITE_REVIEW_WARNINGS=1`. Pair reads also require
 `FWG_REVIEW_WARNINGS=1`. Both default off. The two-day window allows up to 2,000 raw
 punches and corrections combined. Discard a multi-page review on a revision mismatch and
-restart at zero. Pair links carry a digest of the two ordered references and the selected
+restart at zero, even if a later update restores the original revision. Pair links carry a digest of the two ordered references and the selected
 reference. Recheck the authorized page and visible scans before assigning labels. Older pair
 digests can identify the pair only. Neither warnings nor verification status gate downloads.
 

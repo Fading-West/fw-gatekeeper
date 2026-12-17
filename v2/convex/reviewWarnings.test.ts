@@ -56,7 +56,7 @@ test("late arrival changes signed evidence without reopening, original retry key
   const before = await d.get();
   await d.as.mutation(api.closeouts.save, {
     date, action: "complete", expectedRevision: null, notes: "Synthetic closeout",
-    acknowledge: true, blockerDigest: before.blockerDigest,
+    acknowledge: true, blockerDigest: before.blockerDigest, expectedReviewDigest: before.reviewDigest,
   });
   expect((await d.get()).evidence.status).toBe("unchanged");
   expect(await d.warnings()).toMatchObject({ total: 0 });
@@ -136,8 +136,9 @@ test("late overnight exit changes the signed start day and keeps eight hours", a
   const at = Date.parse("2026-12-18T04:00:00Z");
   vi.setSystemTime(at);
   await d.a(punchRow(d.worker, "in", at));
+  const preview = await d.get();
   await d.as.mutation(api.closeouts.save, { date, action: "complete", expectedRevision: null,
-    acknowledge: true, notes: "Synthetic sign-off", blockerDigest: (await d.get()).blockerDigest });
+    acknowledge: true, notes: "Synthetic sign-off", blockerDigest: preview.blockerDigest, expectedReviewDigest: preview.reviewDigest });
   vi.setSystemTime(at + 9 * 3_600_000);
   await d.b(punchRow(d.worker, "out", at + 8 * 3_600_000));
   expect(await d.get()).toMatchObject({ status: "completed", evidence: { status: "changed", current: { crossDay: 1 } } });
@@ -167,9 +168,10 @@ test("pagination covers every pair and an oversized window returns no partial re
 type Day = Awaited<ReturnType<typeof setupDay>>;
 
 async function completeDay(d: Day, expectedRevision: number | null = null) {
+  const preview = await d.get();
   return d.as.mutation(api.closeouts.save, {
     date, action: "complete", expectedRevision, acknowledge: true,
-    notes: "Synthetic closeout", blockerDigest: (await d.get()).blockerDigest,
+    notes: "Synthetic closeout", blockerDigest: preview.blockerDigest, expectedReviewDigest: preview.reviewDigest,
   });
 }
 
