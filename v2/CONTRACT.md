@@ -325,12 +325,15 @@ A purged worker can be re-enrolled only after `setActive(true)`.
 
 `importRoster` (People > Import workers): the dashboard parses the sheet and previews it with
 `domain/roster.ts` (`planImport`); the server trusts none of it. Per row it matches again with the same
-`matchWorker` (employee ID first; else the exact case-insensitive name when exactly one worker has it; a name match
-never overrides a different stored ID, and an ID is not moved onto another worker's name), then runs exactly
+`matchWorker` (only the employee ID identifies a worker, and an ID is not moved onto another worker's name; a name
+is never treated as identity: a row with no ID match whose exact case-insensitive name belongs to an existing worker,
+active or inactive, with or without an ID, is `skipped` with "Same name as an existing worker — check and add or edit
+by hand." ("N workers are named …" when several share it) and nothing is written or audited for it, while the rest of
+the batch applies), then runs exactly
 `create`'s or `update`'s checks, writes, recompute and audit (`workers.create` / `workers.update`, details also carry
 `via: "import"`), plus `setActive`'s check and audit for `reactivate: true` (admin only); a reactivation and its
-field changes are one write with one roster bump and one recompute (on the new department). A supervisor's row that
-matches an inactive worker (their preview lists active workers only) is `skipped` with "Matches an inactive worker.
+field changes are one write with one roster bump and one recompute (on the new department). A supervisor's row whose
+employee ID matches an inactive worker (their preview lists active workers only) is `skipped` with "Matches an inactive worker.
 An admin must reactivate them…" and no `workerId`. A blank `employeeId`/`department` (null)
 keeps a matched worker's value. Results: `created`, `updated` (`reactivated` when it was inactive), `unchanged` (already
 as asked, whatever the preview said: a retried batch or a re-imported sheet changes nothing), `skipped` (the server's

@@ -234,11 +234,15 @@ export interface ExistingWorker {
   active: boolean;
 }
 
-export type Match<W> = { kind: "new" } | { kind: "match"; worker: W; by: "id" | "name" } | { kind: "problem"; message: string };
+export type Match<W> = { kind: "new" } | { kind: "match"; worker: W; by: "id" } | { kind: "problem"; message: string };
+
+export const SAME_NAME = "Same name as an existing worker — check and add or edit by hand.";
 
 /**
- * Employee ID first; otherwise the exact (case-insensitive) name when exactly one worker has it. A name match never
- * overrides a different stored ID, and an ID is not moved onto a name that belongs to another worker.
+ * Only an employee ID identifies a worker; a name never does. A row whose ID matches nobody (or that has no ID) but
+ * whose exact (case-insensitive) name belongs to an existing worker is a problem to check by hand, never applied, so
+ * a namesake is never updated, reactivated or given an ID. An ID is not moved onto a name that belongs to another
+ * worker.
  */
 export function matchWorker<W extends ExistingWorker>(
   row: { name: string; employeeId: string | null },
@@ -256,11 +260,7 @@ export function matchWorker<W extends ExistingWorker>(
   const named = lookup.byName(key);
   if (named.length === 0) return { kind: "new" };
   if (named.length > 1) return { kind: "problem", message: `${named.length} workers are named ${named[0].name}. Add their employee IDs to the sheet.` };
-  const w = named[0];
-  if (row.employeeId && w.employeeId !== null) {
-    return { kind: "problem", message: `${w.name} already has employee ID ${w.employeeId}. Fix the ID in the sheet, or change it on the worker's page first.` };
-  }
-  return { kind: "match", worker: w, by: "name" };
+  return { kind: "problem", message: SAME_NAME };
 }
 
 /**
