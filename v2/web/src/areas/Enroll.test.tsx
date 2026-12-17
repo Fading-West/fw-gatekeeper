@@ -24,6 +24,7 @@ vi.mock("../../../face/web", async () => ({
 let tree: ReactTestRenderer;
 afterEach(async () => {
   await act(async () => tree.unmount());
+  vi.useRealTimers();
   vi.resetAllMocks();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -54,7 +55,7 @@ it.each([
 
 it.each(["consistent", "inconsistent"])("checks consent and handles %s synthetic captures", async (quality) => {
   const stop = vi.fn();
-  const getUserMedia = vi.fn(async () => ({ getTracks: () => [{ stop }] }));
+  const getUserMedia = vi.fn(async () => Object.assign(new EventTarget(), { getTracks: () => [{ stop }] }));
   vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
   const ctx = { drawImage: vi.fn(), getImageData: () => ({}) };
   vi.stubGlobal("document", { createElement: () => ({ getContext: () => ctx }) });
@@ -69,7 +70,7 @@ it.each(["consistent", "inconsistent"])("checks consent and handles %s synthetic
     return { issue: null, embedding };
   });
   mocks.load.mockResolvedValue({ modelVersion: "synthetic", analyze });
-  const video = { readyState: 2, videoWidth: 1, videoHeight: 1, play: async () => {} };
+  const video = { readyState: 2, videoWidth: 1, videoHeight: 1, get currentTime() { return now / 1000; }, play: async () => {} };
   await act(async () => {
     tree = create(<Enroll worker={worker} onClose={vi.fn()} />, {
       createNodeMock: (el) => el.type === "video" ? video : null,
@@ -94,7 +95,99 @@ it.each(["consistent", "inconsistent"])("checks consent and handles %s synthetic
     });
   } else {
     expect(mocks.save).not.toHaveBeenCalled();
+    expect(stop).toHaveBeenCalledTimes(1);
     await act(async () => button("Cancel").props.onClick());
   }
   expect(stop).toHaveBeenCalledTimes(1);
+});
+
+async function setupCamera() {
+  const stop = vi.fn();
+  const camera = Object.assign(new EventTarget(), { getTracks: () => [{ stop }] });
+  const getUserMedia = vi.fn(async () => camera);
+  const analyze = vi.fn(async () => ({ issue: "no_face" }));
+  mocks.load.mockResolvedValue({ analyze });
+  const video = {
+    readyState: 2, videoWidth: 1, videoHeight: 1, currentTime: 0,
+    play: vi.fn(async () => {}),
+    requestVideoFrameCallback: vi.fn((_callback: () => void) => 1),
+    cancelVideoFrameCallback: vi.fn(),
+  };
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+  vi.stubGlobal("document", { createElement: () => ({ getContext: () => ({ drawImage: vi.fn(), getImageData: () => ({}) }) }) });
+  await act(async () => {
+    tree = create(<Enroll worker={worker} onClose={vi.fn()} />, {
+      createNodeMock: el => el.type === "video" ? video : null,
+    });
+  });
+  const click = (label: string) => act(async () => {
+    tree.root.findAllByType("button").find(b => b.children.includes(label))!.props.onClick();
+  });
+  await act(async () => tree.root.findByType("input").props.onChange({ target: { checked: true } }));
+  return { camera, getUserMedia, stop, analyze, video, click };
+}
+
+it("releases a late permission grant after cancel without analyzing video", async () => {
+  const { camera, getUserMedia, stop, analyze, click } = await setupCamera();
+  let grant!: (s: typeof camera) => void;
+  getUserMedia.mockReturnValueOnce(new Promise(resolve => { grant = resolve; }));
+  await click("Start camera");
+  await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalledOnce());
+  expect(JSON.stringify(tree.toJSON())).toContain("Waiting for camera access");
+  await click("Cancel");
+  await act(async () => grant(camera));
+  expect(stop).toHaveBeenCalledOnce();
+  expect(analyze).not.toHaveBeenCalled();
+  expect(mocks.save).not.toHaveBeenCalled();
+});
+
+it("requires new consent if verification outlasts the consent window", async () => {
+  vi.useFakeTimers();
+  const { getUserMedia, click } = await setupCamera();
+  let loaded!: () => void;
+  mocks.load.mockReturnValueOnce(new Promise<void>(resolve => { loaded = resolve; }));
+  await click("Start camera");
+  expect(JSON.stringify(tree.toJSON())).toContain("Loading and verifying");
+  vi.advanceTimersByTime(C.enrollment.consentMaxAgeMs + 1);
+  await act(async () => loaded());
+  expect(getUserMedia).not.toHaveBeenCalled();
+  await click("Confirm consent again");
+  expect(tree.root.findByType("input").props.checked).toBe(false);
+});
+
+it("reopens a fresh camera on retry after disconnect", async () => {
+  const { camera, getUserMedia, stop, click } = await setupCamera();
+  await click("Start camera");
+  await act(async () => { camera.dispatchEvent(new Event("inactive")); });
+  expect(stop).toHaveBeenCalledOnce();
+  expect(JSON.stringify(tree.toJSON())).toContain("stopped sending video");
+  await click("Try again");
+  expect(getUserMedia).toHaveBeenCalledTimes(2);
+  await click("Cancel");
+  expect(stop).toHaveBeenCalledTimes(2);
+  expect(mocks.save).not.toHaveBeenCalled();
+});
+
+it("treats stalled video as a camera error, not a series of captures", async () => {
+  vi.useFakeTimers();
+  const { video, stop, analyze, click } = await setupCamera();
+  await click("Start camera");
+  for (let i = 0; i < 3; i++) {
+    await act(async () => video.requestVideoFrameCallback.mock.calls.at(-1)![0]());
+  }
+  expect(analyze).toHaveBeenCalledOnce();
+  await act(async () => { vi.advanceTimersByTime(15_000); });
+  expect(stop).toHaveBeenCalledOnce();
+  expect(video.cancelVideoFrameCallback).toHaveBeenCalled();
+  expect(JSON.stringify(tree.toJSON())).toContain("stopped sending video");
+  expect(mocks.save).not.toHaveBeenCalled();
+});
+
+it("releases the stream on preview playback failure", async () => {
+  const { video, stop, click } = await setupCamera();
+  video.play.mockRejectedValueOnce(new Error("blocked"));
+  await click("Start camera");
+  expect(stop).toHaveBeenCalledOnce();
+  expect(JSON.stringify(tree.toJSON())).toContain("preview couldn't start");
+  expect(mocks.save).not.toHaveBeenCalled();
 });

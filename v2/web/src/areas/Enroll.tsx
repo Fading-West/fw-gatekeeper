@@ -6,11 +6,12 @@ import { C, type WorkerDetail } from "../../../domain";
 import type { FaceEngine, QualityIssue } from "../../../face/web";
 import { api } from "../convex";
 import { apiError, errorText } from "../lib/errors";
-import { Button, Checkbox, cx, Notice } from "../ui";
+import { Button, Checkbox, Notice } from "../ui";
 
 type Phase =
   | { kind: "consent" }
-  | { kind: "starting" }
+  | { kind: "loading" }
+  | { kind: "permission" }
   | { kind: "capturing" }
   | { kind: "saving" }
   | { kind: "done" }
@@ -32,8 +33,10 @@ export function cameraErrorText(e: unknown): string {
 }
 
 export function modelErrorText(e: unknown): string {
+  if (e instanceof Error && e.name === "TimeoutError")
+    return "The face model download timed out. Check your network and try again.";
   if (e instanceof Error && e.message.endsWith(": HTTP 404"))
-    return "A face model is missing from this dashboard. Ask an admin to check the deployment.";
+    return "A face model is missing. Ask an admin to check the model source for this dashboard.";
   return e instanceof Error && e.message.includes("MODEL_DIGEST_MISMATCH")
     ? "The face models didn't download correctly. Reload the page and try again."
     : "The face models didn't load. Check the connection and try again.";
@@ -52,7 +55,6 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
   const overlay = useRef<HTMLCanvasElement>(null);
   const engine = useRef<FaceEngine | null>(null);
   const stream = useRef<MediaStream | null>(null);
-  const frames = useRef<Float32Array[]>([]);
   const closed = useRef(false); // cancelled or unmounted: a camera that starts late is stopped at once
 
   const stopCamera = () => {
@@ -67,9 +69,22 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
     };
   }, []);
 
+  const expireConsent = () => {
+    stopCamera();
+    consentAt.current = null;
+    setConsent(false);
+    setPhase({ kind: "error", message: "Consent expired. Confirm it again before starting the camera.", retry: "consent" });
+  };
+  const consentExpired = () => {
+    if (consentAt.current !== null && performance.now() - consentAt.current < consentMaxAgeMs) return false;
+    expireConsent();
+    return true;
+  };
+
   const start = async () => {
-    setPhase({ kind: "starting" });
-    frames.current = [];
+    if (consentExpired()) return;
+    setPhase({ kind: "loading" });
+    setHint("Starting preview…");
     setCount(0);
     if (!navigator.mediaDevices?.getUserMedia)
       return setPhase({ kind: "error", message: "The camera only works over a secure (https) connection.", retry: "camera" });
@@ -80,40 +95,37 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
         engine.current = eng;
       }
     } catch (e) {
-      stopCamera();
-      return setPhase({ kind: "error", message: modelErrorText(e), retry: "camera" });
+      if (!closed.current) setPhase({ kind: "error", message: modelErrorText(e), retry: "camera" });
+      return;
     }
+    if (consentExpired()) return;
+    setPhase({ kind: "permission" });
     try {
-      if (!stream.current) {
-        const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
-        if (closed.current) return s.getTracks().forEach((t) => t.stop());
-        stream.current = s;
-      }
+      const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+      if (closed.current || consentExpired()) return s.getTracks().forEach((t) => t.stop());
+      stream.current = s;
     } catch (e) {
-      return setPhase({ kind: "error", message: cameraErrorText(e), retry: "camera" });
+      if (!closed.current) setPhase({ kind: "error", message: cameraErrorText(e), retry: "camera" });
+      return;
     }
     setPhase({ kind: "capturing" });
   };
 
-  const finish = async () => {
+  const finish = async (frames: Float32Array[]) => {
     const { consistencyGate } = await import("../../../face/web");
-    const gate = consistencyGate(frames.current);
+    if (closed.current || consentExpired()) return;
+    const gate = consistencyGate(frames);
     if (!gate.ok)
       return setPhase({ kind: "error", message: "The frames didn't look enough alike, usually from movement or changing light. Keep still and try again.", retry: "capture" });
-    const age = performance.now() - (consentAt.current ?? 0);
-    if (consentAt.current == null || age > consentMaxAgeMs) {
-      setConsent(false);
-      return setPhase({ kind: "error", message: `Consent is more than ${consentMaxAgeMs / 60_000} minutes old. Confirm it again.`, retry: "consent" });
-    }
+    const age = performance.now() - consentAt.current!;
     setPhase({ kind: "saving" });
     try {
       await save({
         workerId: worker.workerId,
         modelVersion: engine.current!.modelVersion,
-        embeddings: frames.current.map((e) => Array.from(e)),
+        embeddings: frames.map((e) => Array.from(e)),
         consentAgeMs: Math.round(age),
       });
-      stopCamera();
       setPhase({ kind: "done" });
     } catch (e) {
       const code = apiError(e)?.code;
@@ -130,29 +142,65 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
   useEffect(() => {
     if (phase.kind !== "capturing") return;
     const v = video.current!;
-    v.srcObject = stream.current;
-    void v.play().catch(() => undefined);
+    const camera = stream.current!;
+    const frames: Float32Array[] = [];
     const grab = document.createElement("canvas");
     let stopped = false;
-    let lastCapture = 0;
+    let lastCapture = -Infinity;
+    let frameRequest: number | undefined;
+    let lastVideoTime = -1;
+    let stallTimer: ReturnType<typeof setTimeout>;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      if (frameRequest !== undefined) v.cancelVideoFrameCallback(frameRequest);
+      clearTimeout(stallTimer);
+      clearTimeout(expiryTimer);
+      camera.removeEventListener("inactive", disconnected);
+      v.srcObject = null;
+      stopCamera();
+    };
+    const fail = (message: string) => {
+      if (stopped || closed.current) return;
+      stop();
+      setPhase({ kind: "error", message, retry: "camera" });
+    };
+    const disconnected = () => fail("The camera stopped sending video. Check the connection and try again.");
+    const expiryTimer = setTimeout(() => {
+      stop();
+      expireConsent();
+    }, Math.ceil(consentMaxAgeMs - (performance.now() - consentAt.current!)));
+    const watchVideo = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(disconnected, 15_000);
+    };
+    camera.addEventListener("inactive", disconnected);
+    v.srcObject = camera;
+    watchVideo();
+    const nextFrame = () => {
+      if (typeof v.requestVideoFrameCallback === "function") frameRequest = v.requestVideoFrameCallback(() => void loop());
+      else requestAnimationFrame(() => void loop());
+    };
     const loop = async () => {
       const eng = engine.current;
-      if (stopped || !eng) return;
-      if (v.readyState >= 2 && v.videoWidth) {
-        grab.width = v.videoWidth;
-        grab.height = v.videoHeight;
-        const ctx = grab.getContext("2d", { willReadFrequently: true })!;
-        ctx.drawImage(v, 0, 0);
+      if (stopped || closed.current || !eng) return;
+      // A frozen preview must never count as three independent captures.
+      if (v.readyState >= 2 && v.videoWidth && v.videoHeight && v.currentTime !== lastVideoTime) {
+        lastVideoTime = v.currentTime;
+        watchVideo();
         let result;
         try {
           const { imageDataToRgb } = await import("../../../face/web");
-          if (stopped) return;
+          if (stopped || closed.current) return;
+          grab.width = v.videoWidth;
+          grab.height = v.videoHeight;
+          const ctx = grab.getContext("2d", { willReadFrequently: true })!;
+          ctx.drawImage(v, 0, 0);
           result = await eng.analyze(imageDataToRgb(ctx.getImageData(0, 0, grab.width, grab.height)));
         } catch {
-          if (!stopped) setPhase({ kind: "error", message: "The face scanner stopped working. Try again.", retry: "capture" });
-          return;
+          return fail("The face scanner stopped working. Try again.");
         }
-        if (stopped) return;
+        if (stopped || closed.current) return;
         drawBox(overlay.current, grab.width, grab.height, result.detection?.box ?? null, result.issue === null);
         if (result.issue) setHint(HINT[result.issue]);
         else if (result.embedding) {
@@ -160,18 +208,21 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
           const now = performance.now();
           if (now - lastCapture >= captureSpacingMs) {
             lastCapture = now;
-            frames.current.push(result.embedding);
-            setCount(frames.current.length);
-            if (frames.current.length >= captureFrames) return void finish();
+            frames.push(result.embedding);
+            setCount(frames.length);
+            if (frames.length >= captureFrames) {
+              stop();
+              return void finish(frames);
+            }
           }
         }
       }
-      requestAnimationFrame(() => void loop());
+      nextFrame();
     };
-    void loop();
-    return () => {
-      stopped = true;
-    };
+    void v.play().then(() => {
+      if (!stopped) nextFrame();
+    }, () => fail("The camera preview couldn't start. Check browser permissions and try again."));
+    return stop;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- finish reads refs only
   }, [phase.kind]);
 
@@ -213,27 +264,36 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
         </div>
       )}
 
-      {(phase.kind === "starting" || phase.kind === "capturing" || phase.kind === "saving") && (
-        <div className="mt-3">
-          <div className="relative aspect-[4/3] overflow-hidden rounded-lg bg-ink">
-            <video ref={video} muted playsInline className="size-full -scale-x-100 object-cover" aria-label="Camera preview" />
-            <canvas ref={overlay} aria-hidden className="pointer-events-none absolute inset-0 size-full -scale-x-100" />
-            {phase.kind === "starting" && (
-              <p className="absolute inset-0 grid place-items-center px-6 text-center text-white">Starting the camera and loading face models. The first time takes a few seconds.</p>
-            )}
-          </div>
-          <div className="mt-3 flex items-center justify-between gap-3" aria-live="polite">
-            <p className="text-lg font-semibold">{phase.kind === "saving" ? "Saving…" : phase.kind === "capturing" ? hint : "Getting ready…"}</p>
-            <p className="flex items-center gap-1.5" aria-label={`${count} of ${captureFrames} frames`}>
-              {Array.from({ length: captureFrames }, (_, i) => (
-                <span key={i} className={cx("size-3 rounded-full", i < count ? "bg-ok" : "bg-line")} />
-              ))}
+      {(phase.kind === "loading" || phase.kind === "permission" || phase.kind === "saving") && (
+        <div className="mt-4">
+          <div role="status" className="rounded-lg bg-info-bg p-4">
+            <p className="font-semibold">
+              {phase.kind === "loading" ? "Loading and verifying face models…" : phase.kind === "permission" ? "Waiting for camera access…" : "Saving face template…"}
+            </p>
+            <p className="mt-1 text-sm">
+              {phase.kind === "loading"
+                ? "The first download can take a moment. The camera stays off until verification finishes."
+                : phase.kind === "permission"
+                  ? "Choose Allow if the browser asks to use your camera."
+                  : "The camera is off. Wait for confirmation before leaving this page."}
             </p>
           </div>
-          <p className="mt-1 text-[13px] text-muted">Look straight at the camera in even light. Glasses are fine; remove hats or masks.</p>
-          <Button variant="quiet" className="mt-2 -ml-3" onClick={cancel}>
-            Cancel
-          </Button>
+          {phase.kind !== "saving" && <Button variant="quiet" className="mt-2" onClick={cancel}>Cancel</Button>}
+        </div>
+      )}
+
+      {phase.kind === "capturing" && (
+        <div className="mt-3">
+          <div className="relative aspect-[4/3] overflow-hidden rounded-lg bg-ink">
+            <video ref={video} muted playsInline className="size-full -scale-x-100 object-contain" aria-label="Camera preview" />
+            <canvas ref={overlay} aria-hidden className="pointer-events-none absolute inset-0 size-full -scale-x-100 object-contain" />
+          </div>
+          <div className="mt-3 flex items-center justify-between gap-3" aria-live="polite">
+            <p className="text-lg font-semibold">{hint}</p>
+            <p className="shrink-0 text-sm tabular-nums">{count} of {captureFrames} frames</p>
+          </div>
+          <p className="mt-1 text-[13px] text-muted">Look straight at the camera in even light. Glasses are fine. Remove hats or masks.</p>
+          <Button variant="quiet" className="mt-2 -ml-3" onClick={cancel}>Cancel</Button>
         </div>
       )}
 

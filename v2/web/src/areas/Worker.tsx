@@ -48,9 +48,9 @@ function WorkerPage({ w }: { w: WorkerDetail }) {
       </header>
 
       {enrolling ? (
-        <Suspense fallback={<Loading rows={4} label="Opening the camera" />}>
+        <Suspense fallback={<Loading rows={4} label="Opening enrollment" />}>
           <Boundary label="Enrollment couldn't start.">
-            <Enroll worker={w} onClose={() => setQuery({ enroll: null })} />
+            <Enroll key={w.workerId} worker={w} onClose={() => setQuery({ enroll: null })} />
           </Boundary>
         </Suspense>
       ) : (
