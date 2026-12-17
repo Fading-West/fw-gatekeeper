@@ -45,6 +45,8 @@ async function start() {
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const point = publicKey.export({ type: "spki", format: "der" }).subarray(-65);
   const device = hash(point);
+  const witness = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const monitor = witness.publicKey.export({ type: "spki", format: "der" }).subarray(-65);
   const bytes = Buffer.alloc(2048);
   bytes.writeFloatLE(-1, 28);
   const modelVersion = C.face.modelVersion;
@@ -70,7 +72,7 @@ async function start() {
   const workerId = rows[51].id, manifestSha = hash(json({ fixture, rows, policy: C.recognition }));
   const pins = { origin, device, workerId, manifestSha, kioskId, templateSha: hash(bytes) };
   const env = {
-    CONVEX_SITE_URL: origin, FWG_BENCH_STAGING_ORIGIN: origin, FWG_BENCH_DEVICE_SHA256: device,
+    FWG_BENCH_MONITOR_SHA256: hash(monitor), CONVEX_SITE_URL: origin, FWG_BENCH_STAGING_ORIGIN: origin, FWG_BENCH_DEVICE_SHA256: device,
     FWG_BENCH_KIOSK_ID: kioskId, FWG_BENCH_ENABLED: "synthetic-only-v2",
   };
   for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
@@ -118,7 +120,12 @@ async function start() {
     const body = json({ grant, kioskId, owner: cache, payload, at });
     const signature = sign("sha256", Buffer.from(["fwg-bench-v2", "POST", origin, path, body].join("\n")),
       { key: privateKey, dsaEncoding: "ieee-p1363" });
-    const headers = { "content-type": "application/json", "x-bench-key": point.toString("base64"),
+    const digest = hash(["fwg-bench-v2", "POST", origin, path, body].join("\n"));
+    const stamp = Date.now();
+    const message = ["fwg-v1-observer-v1", device, digest, stamp, digest].join("\n");
+    const proof = sign("sha256", Buffer.from(message), { key: witness.privateKey, dsaEncoding: "ieee-p1363" });
+    const header = [monitor.toString("base64"), stamp, digest, proof.toString("base64")].join(".");
+    const headers = { "x-bench-monitor": header, "content-type": "application/json", "x-bench-key": point.toString("base64"),
       "x-bench-signature": signature.toString("base64") };
     return (overrides = {}) => t.fetch(path, { method: "POST", body, headers: { ...headers, ...overrides } });
   }

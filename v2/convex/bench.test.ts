@@ -34,12 +34,19 @@ afterEach(() => {
 async function signer() {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
   const point = Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey));
+  const observer = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+  const rawKey = Buffer.from(await crypto.subtle.exportKey("raw", observer.publicKey));
   return {
+    monitor: hash(rawKey),
     device: hash(point),
-    async sign(path: string, raw: string, origin = site) {
+    async sign(path: string, raw: string, origin = site, at = Date.now()) {
       const data = Buffer.from(`fwg-bench-v2\nPOST\n${origin}\n${path}\n${raw}`);
       const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, data);
-      return { "content-type": "application/json", "x-bench-key": point.toString("base64"),
+      const digest = hash(data);
+      const text = ["fwg-v1-observer-v1", hash(point), digest, at, digest].join("\n");
+      const proof = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, observer.privateKey, Buffer.from(text));
+      const header = [rawKey.toString("base64"), at, digest, Buffer.from(proof).toString("base64")].join(".");
+      return { "x-bench-monitor": header, "content-type": "application/json", "x-bench-key": point.toString("base64"),
         "x-bench-signature": Buffer.from(sig).toString("base64") };
     },
   };
@@ -73,6 +80,7 @@ async function seed() {
   const manifestSha = hash(canonicalJson({ fixture, rows, policy: C.recognition }));
   const pins = { origin: site, device: device.device, kioskId, workerId: rows[51].id, templateSha, manifestSha };
   function enable() {
+    vi.stubEnv("FWG_BENCH_MONITOR_SHA256", device.monitor);
     vi.stubEnv("CONVEX_SITE_URL", site);
     vi.stubEnv("FWG_BENCH_STAGING_ORIGIN", site);
     vi.stubEnv("FWG_BENCH_DEVICE_SHA256", device.device);
@@ -107,8 +115,9 @@ async function unreserved() {
   return { ...r, makeBody, post, ok, evidence, record, before, grant };
 }
 
-async function rig() {
+async function rig(delay = 0) {
   const r = await unreserved();
+  if (delay) vi.setSystemTime(start + delay);
   const proof = await r.ok("preflight", health);
   const payloads: Record<string, unknown>[] = [
     { ...health, ticket: proof.ticket },
@@ -513,7 +522,7 @@ test("all tickets include the private salt and persist the exact attempt indepen
   expect(await r.evidence()).toMatchObject(expected);
 });
 
-test.each(["x-bench-key", "x-bench-signature"])("single %s prevents ordinary authentication effects", async h => {
+test.each(["x-bench-key", "x-bench-signature", "x-bench-monitor"])("single %s prevents ordinary authentication effects", async h => {
   const r = await rig();
   for (const op of ["heartbeat", "roster", "roster/ack", "supervisors", "punches", "attempts", "enroll"]) {
     const headers = { [h]: "", authorization: "Bearer " + r.token, [C.kioskProtocol.clockHeader]: String(start) };
@@ -536,25 +545,25 @@ test("late reservation clamps the persisted deadline and both replies to grant e
 });
 
 test("a future event beyond the deadline cannot be recorded at the last millisecond", async () => {
-  const r = await rig();
+  const r = await rig(298000);
   await r.through(3);
-  vi.setSystemTime(start + 59999);
-  expect((await r.post("rejection", { ...r.payloads[3], occurredAt: start + 64999 })).status).toBe(403);
+  vi.setSystemTime(start + 299999);
+  expect((await r.post("rejection", { ...r.payloads[3], occurredAt: start + 304999 })).status).toBe(403);
   expect(await r.evidence()).toMatchObject({ stop: { reason: "payload" }, attemptKey: null,
     occurredAt: null, bestScore: null, finished: false });
 });
 
 test("in-window event evidence survives a denied finish exactly at the deadline", async () => {
-  const r = await rig();
+  const r = await rig(298000);
   await r.through(2);
-  vi.setSystemTime(start + 1000);
+  vi.setSystemTime(start + 299000);
   const confirm = await r.ok("confirm_cache", r.payloads[2]);
-  vi.setSystemTime(start + 59999);
-  const reply = await r.ok("rejection", { ...r.payloads[3], ticket: confirm.nextTicket, occurredAt: start + 59998 });
-  vi.setSystemTime(start + 60000);
+  vi.setSystemTime(start + 299999);
+  const reply = await r.ok("rejection", { ...r.payloads[3], ticket: confirm.nextTicket, occurredAt: start + 299998 });
+  vi.setSystemTime(start + 300000);
   expect((await r.post("finish", { ...r.payloads[4], ticket: reply.nextTicket })).status).toBe(403);
-  expect(await r.evidence()).toMatchObject({ commits: [start, start, start + 1000, start + 59999],
-    occurredAt: start + 59998, finished: false, stop: { reason: "expired" } });
+  expect(await r.evidence()).toMatchObject({ commits: [start + 298000, start + 298000, start + 299000, start + 299999],
+    occurredAt: start + 299998, finished: false, stop: { reason: "expired" } });
 });
 
 test("an event inside the reservation but before cache confirmation is refused", async () => {
@@ -690,10 +699,10 @@ test("operator seal racing a claim prevents subsequent effects and cannot overwr
 });
 
 test("signed deadline and server deadline are both exclusive", async () => {
-  const r = await rig();
-  vi.setSystemTime(start + 59999);
+  const r = await rig(298000);
+  vi.setSystemTime(start + 299999);
   const path = prefix + "open";
-  const body = canonicalJson({ ...r.makeBody(r.payloads[0]), at: start + 60000 });
+  const body = canonicalJson({ ...r.makeBody(r.payloads[0]), at: start + 300000 });
   expect((await r.t.fetch(path, { method: "POST", headers: await r.device.sign(path, body), body })).status).toBe(403);
   expect(await r.evidence()).toMatchObject({ stop: { reason: "signed-deadline" }, commits: [] });
 });

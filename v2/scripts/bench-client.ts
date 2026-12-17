@@ -468,7 +468,7 @@ export type Outcome = "provisional-synthetic-pass" | "blocked" | "claimed" | "ho
   "hold-committed-pending" | "hold-divergent" | "hold-unresolved";
 
 const protocol = "fwg-bench-v2";
-const reasons = ["monitor", "monitor-expired", "health", "binding", "payload", "rollback", "expired", "signed-deadline", "skew", "reconcile", "operator"];
+const reasons = ["monitor-lost", "monitor", "monitor-expired", "health", "binding", "payload", "rollback", "expired", "signed-deadline", "skew", "reconcile", "operator"];
 function claimFor(r: LocalRun, owner: string) {
   return { owner, protocol, monitor: r.monitor.fingerprint, issuedAt: r.issuedAt, binding: sha(canonicalJson(r.pins)) };
 }

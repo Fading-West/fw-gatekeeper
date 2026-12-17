@@ -8,6 +8,8 @@ import { internal } from "./_generated/api";
 import { seed, ordinary, restart } from "./bench.helpers";
 import { type LocalRun, recover, runLocal, type Sample } from "../scripts/bench-client";
 
+import { offlineMonitor, type Monitor } from "../scripts/bench-monitor";
+const monitors: Monitor[] = [];
 const roots: string[] = [];
 const steps = ["open", "snapshot", "confirm_cache", "rejection", "finish"];
 const root = () => {
@@ -20,18 +22,22 @@ function clock(challenge: string) {
   return { challenge, at: performance.now(), source: "uncached-fixture" as const, synced: true, errorMs: 25 };
 }
 
-async function rig(age = 0) {
+async function rig(age = 0, scenario?: Parameters<typeof offlineMonitor>[0]) {
+  const monitor = await offlineMonitor(scenario);
+  monitors.push(monitor);
   const instant = Date.now() - age;
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(instant);
   const r = await seed();
   r.enable();
+  vi.stubEnv("FWG_BENCH_MONITOR_SHA256", monitor.fingerprint);
   const grant = await r.authorize();
   vi.useRealTimers();
   if (!grant) throw new Error("grant denied");
   const sample = { grant, device: r.device.device, at: performance.now(), pid: 12, started: 123, boot: "test",
     restarts: 0, healthy: true, resources: true, watchdog: true, v2Off: true, settingsOff: true };
-  const run: LocalRun = { root: root(), issuedAt: instant, pins: { ...r.pins, grant }, signer: r.device, t: r.t,
+  monitor.bindOperator(owner => r.t.mutation(internal.bench.monitorLost, { grant, owner, monitor: monitor.fingerprint }));
+  const run: LocalRun = { monitor, root: root(), issuedAt: instant, pins: { ...r.pins, grant }, signer: r.device, t: r.t,
     observe: challenge => ({ ...sample, challenge, clock: clock(challenge),
       queues: { source: "direct-fixture", at: performance.now(), queuedLogs: 0, retryableLogs: 0,
         rejectedLogs: 0, queuedAttempts: 0, rejectedAttempts: 0 }, at: performance.now() }), ntp: clock,
@@ -65,7 +71,8 @@ async function rig(age = 0) {
 }
 
 describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Convex HTTP routes", () => {
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.all(monitors.splice(0).map(m => m.close()));
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.useRealTimers();
@@ -185,7 +192,7 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
   test("different caches compete for one durable backend grant", async () => {
     const r = await rig();
     const results = await Promise.all([runLocal(r.run), runLocal({ ...r.run, root: root() })]);
-    expect(results.sort()).toEqual(["hold-divergent", "provisional-synthetic-pass"]);
+    expect(results.sort()).toEqual(["hold-incomplete", "provisional-synthetic-pass"]);
     expect((await r.status())!.commits).toHaveLength(5);
     expect(r.calls.filter(op => op === "rejection")).toHaveLength(1);
     expect(await ordinary(r.t)).toEqual(r.before);
@@ -587,6 +594,7 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     expect(r.read("seal.intent")).toBe(true);
     expect((await r.status())!.stop?.reason).toBe("operator");
     r.enable();
+  vi.stubEnv("FWG_BENCH_MONITOR_SHA256", monitor.fingerprint);
     expect(await runLocal(r.run)).toBe("claimed");
     expect(r.calls).toEqual(["preflight", "open", "status"]);
   });
@@ -617,10 +625,10 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
       if (op === "status" && live) overlapped = true;
     };
     r.hooks.after = async (op, res) => { if (op === "open") live = false; return res; };
-    expect(await runLocal(r.run)).toBe("hold-lost-reply");
+    expect(await runLocal(r.run)).toBe("hold-incomplete");
     expect(overlapped).toBe(false);
     expect(r.calls).toEqual(["preflight", "open", "status"]);
-    expect((await r.status())!.stop?.reason).toBe("reconcile");
+    expect((await r.status())!.stop?.reason).toBe("monitor");
   });
 
   test("restart after a lost reservation reply seals once and never advances", async () => {
@@ -674,9 +682,12 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     const body = JSON.stringify({ at: Date.now(), grant: r.grant, kioskId: r.kioskId, owner,
       payload: { ntp: true, v1: true } });
     const headers = await r.device.sign(url, body);
+    await r.run.monitor.attest(r.run.pins, owner, "baseline");
+    const proof = await r.run.monitor.attest(r.run.pins, owner, "preflight", body);
+    Object.assign(headers, { "x-bench-monitor": proof.header });
     expect((await r.t.fetch(url, { method: "POST", body, headers })).status).toBe(200);
     const reserved = await r.status();
-    expect(await runLocal(r.run)).toBe("hold-divergent");
+    expect(await runLocal(r.run)).toBe("hold-incomplete");
     expect(await r.status()).toEqual(reserved);
     expect(existsSync(join(r.path, "seal.intent"))).toBe(false);
   });

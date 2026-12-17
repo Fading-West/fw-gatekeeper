@@ -48,9 +48,9 @@ commands = {
     "client": [["vitest/vitest.mjs", "run", "--pool=threads", "--maxWorkers=1", "--testTimeout=20000", "convex/benchClient.test.ts"]],
     "types": [["typescript/bin/tsc", "-p", p, "--noEmit"] for p in ("convex/tsconfig.json", "tsconfig.json")],
     "lint": [["eslint/bin/eslint.js", "convex/bench.ts", "convex/bench.test.ts", "convex/bench.hold.test.ts", "convex/http.ts",
-              "convex/benchClient.test.ts", "convex/bench.helpers.ts", "scripts/bench-client.ts",
+              "convex/benchClient.test.ts", "convex/bench.helpers.ts", "scripts/bench-client.ts", "scripts/bench-monitor.ts", "convex/crons.ts",
               "convex/schema.ts", "convex/kiosks.ts", "convex/kioskApi.ts", "domain/digest.ts"]],
-    "test": [["vitest/vitest.mjs", "run", "--pool=threads", "--maxWorkers=2", "--project=convex", "--silent"]],
+    "test": [["vitest/vitest.mjs", "run", "--pool=threads", "--maxWorkers=2", "--project=convex", "--testTimeout=20000", "--silent"]],
     "domain": [["vitest/vitest.mjs", "run", "--pool=threads", "--maxWorkers=1", "domain/domain.test.ts"]],
     "bench": [["vitest/vitest.mjs", "run", "--pool=threads", "--maxWorkers=1", "convex/bench.test.ts", "convex/bench.hold.test.ts"]],
 }

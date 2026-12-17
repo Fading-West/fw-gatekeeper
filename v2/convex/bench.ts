@@ -239,6 +239,17 @@ export const seal = internalMutation({
   },
 });
 
+// Private operator adapter for observer EOF or timeout. A delayed notification
+// must never cancel a different owner or a grant pinned to another observer.
+export const monitorLost = internalMutation({
+  args: { grant: v.id("benchGrants"), owner: v.string(), monitor: v.string() }, returns: v.null(),
+  handler: async (ctx, a) => {
+    const g = await ctx.db.get(a.grant);
+    if (!g || !syntheticRuntime(g.origin) || a.monitor !== g.monitor || a.owner !== g.owner) return null;
+    return stop(ctx, g, "monitor-lost", Date.now());
+  },
+});
+
 export const observe = internalMutation({
   args: { ...request, op: v.union(v.literal("preflight"), v.literal("status")) },
   returns: v.union(v.null(), evidence, v.object({
