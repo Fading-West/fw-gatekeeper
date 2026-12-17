@@ -37,7 +37,7 @@ async function rig(age = 0, scenario?: Parameters<typeof offlineMonitor>[0]) {
   const sample = { grant, device: r.device.device, at: performance.now(), pid: 12, started: 123, boot: "test",
     restarts: 0, healthy: true, resources: true, watchdog: true, v2Off: true, settingsOff: true };
   monitor.bindOperator(owner => r.t.mutation(internal.bench.monitorLost, { grant, owner, monitor: monitor.fingerprint }));
-  const run: LocalRun = { monitor, root: root(), issuedAt: instant, pins: { ...r.pins, grant }, signer: r.device, t: r.t,
+  const run: LocalRun = { profile: "synthetic-monitor-v2", monitor, root: root(), issuedAt: instant, pins: { ...r.pins, grant }, signer: r.device, t: r.t,
     observe: challenge => ({ ...sample, challenge, clock: clock(challenge),
       queues: { source: "direct-fixture", at: performance.now(), queuedLogs: 0, retryableLogs: 0,
         rejectedLogs: 0, queuedAttempts: 0, rejectedAttempts: 0 }, at: performance.now() }), ntp: clock,
@@ -79,6 +79,32 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
+  test.each(["missing", "connected", "monitor", "extra"])("handoff blocks %s profile before claim or recovery", async fault => {
+    const r = await rig();
+    const observe = vi.spyOn(r.run, "observe");
+    const sign = vi.spyOn(r.run.signer, "sign");
+    const operator = vi.spyOn(r.run, "operator");
+    if (fault === "monitor") vi.stubEnv("FWG_BENCH_MONITOR_SHA256", "1".repeat(64));
+    else if (fault === "extra") Object.assign(r.run, { extra: {} });
+    else Object.assign(r.run, { profile: fault === "missing" ? undefined : "connected" });
+    expect(await runLocal(r.run)).toBe("blocked");
+    expect(await recover(r.run)).toBe("blocked");
+    expect(r.calls).toEqual([]);
+    expect([observe, sign, operator].every(spy => spy.mock.calls.length === 0)).toBe(true);
+    expect(existsSync(r.path)).toBe(false);
+  });
+
+  test("handoff rejects an unnegotiated proof header before reservation", async () => {
+    const r = await rig();
+    const sign = r.device.sign;
+    r.run.signer = { ...r.device, async sign(path, body, origin) {
+      return { ...await sign(path, body, origin), "x-bench-monitor": "unexpected" };
+    } };
+    expect(await runLocal(r.run)).toMatch(/^hold-/);
+    expect(r.calls).toEqual([]);
+    expect((await r.status())!.reservedAt).toBeNull();
+  });
+
   test("one negative encounter, one private rejection, clean final evidence", async () => {
     const r = await rig();
     const tickets: string[] = [];
@@ -105,7 +131,7 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
       attemptKey: state.attemptKey, occurredAt: state.occurredAt, bestScore: state.bestScore,
     });
     expect(r.read("outcome")).toMatchObject({ protocol: "fwg-bench-v2", signedStatus: true, scope: "provisional-synthetic-only",
-      healthSource: "simulated-device-assertions", independentMonitorAuthenticated: false, connectedEligible: false,
+      profile: "synthetic-monitor-v2", healthSource: "signed-synthetic-monitor", independentMonitorAuthenticated: true, connectedEligible: false,
       outcome: result, count: 5 });
     expect(r.read("worker")).toBe(4);
     expect(await r.status()).toMatchObject({ finished: true, acknowledged: true, ordinaryUnchanged: true });
@@ -355,7 +381,7 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     expect(r.read("outcome").signedStatus).toBe(false);
   });
 
-  test("the actual backend accepts device booleans without any monitor proof", async () => {
+  test("the backend rejects device booleans without an independent monitor proof", async () => {
     const r = await rig();
     const observe = vi.spyOn(r.run, "observe");
     const owner = "a".repeat(32);
@@ -363,8 +389,8 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     const body = JSON.stringify({ at: Date.now(), grant: r.grant, kioskId: r.kioskId, owner,
       payload: { ntp: true, v1: true } });
     const headers = await r.device.sign(url, body);
-    expect((await r.t.fetch(url, { method: "POST", body, headers })).status).toBe(200);
-    expect((await r.status())!.owner).toBe(owner);
+    expect((await r.t.fetch(url, { method: "POST", body, headers })).status).toBe(403);
+    expect(await r.status()).toMatchObject({ owner: null, commits: [], stop: { reason: "monitor" } });
     expect(observe).not.toHaveBeenCalled();
   });
 
@@ -547,12 +573,15 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
       expect(r.calls).toEqual(step === "open" ? ["preflight", "open", "status"] : ["preflight", "status"]);
     });
 
-  test.each(["bestScore", "occurredAt", "lastSignedAt", "reservedAt", "stop", "commits", "signedCommits"])(
+  test.each(["bestScore", "occurredAt", "lastSignedAt", "reservedAt", "stop", "commits", "signedCommits", "missingSigned", "shortSigned", "signedConfirmation"])(
     "rejects matching but wrong status and operator evidence for %s", async field => {
       const r = await rig();
       const change = (value: unknown) => {
         const state = structuredClone(value) as Record<string, unknown>;
         if (field === "commits" || field === "signedCommits") (state[field] as number[])[4]--;
+        else if (field === "missingSigned") delete state.signedCommits;
+        else if (field === "shortSigned") (state.signedCommits as number[]).pop();
+        else if (field === "signedConfirmation") (state.signedCommits as number[])[2]--;
         else if (field === "stop") state.stop = { reason: "health", observedAt: Date.now() };
         else state[field] = Number(state[field]) + (field === "bestScore" ? 1e-10 : 1);
         return state;
@@ -584,19 +613,36 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
       expect(await ordinary(r.t)).toEqual(r.before);
     });
 
-  test("disabled gate after reservation requires a scoped operator seal and independent evidence", async () => {
+  test("disabled gate after reservation seals binding even behind a 404", async () => {
     const r = await rig();
     r.hooks.after = async (op, res) => {
       if (op === "preflight") vi.stubEnv("FWG_BENCH_ENABLED", "");
       return res;
     };
     expect(await runLocal(r.run)).toBe("hold-incomplete");
-    expect(r.read("seal.intent")).toBe(true);
-    expect((await r.status())!.stop?.reason).toBe("operator");
+    expect(existsSync(join(r.path, "seal.intent"))).toBe(false);
+    expect(r.read("operator.intent")).toBe(true);
+    expect(r.read("outcome").signedStatus).toBe(false);
+    expect((await r.status())!.stop?.reason).toBe("binding");
     r.enable();
   vi.stubEnv("FWG_BENCH_MONITOR_SHA256", monitor.fingerprint);
     expect(await runLocal(r.run)).toBe("claimed");
     expect(r.calls).toEqual(["preflight", "open", "status"]);
+  });
+
+  test("handoff never infers sealing from a 404 without an authoritative stop", async () => {
+    const r = await rig();
+    const request = r.run.t.fetch;
+    r.run.t.fetch = async (path, init) => {
+      if (path.endsWith("/preflight")) return request(path, init);
+      r.calls.push(path.slice(path.lastIndexOf("/") + 1));
+      return new Response(null, { status: 404 });
+    };
+    expect(await runLocal(r.run)).toBe("hold-incomplete");
+    expect(r.calls).toEqual(["preflight", "open", "status"]);
+    expect(r.read("seal.intent")).toBe(true);
+    expect((await r.status())!.stop?.reason).toBe("operator");
+    expect(await recover(r.run)).toBe("claimed");
   });
 
   test("lost signed stop cannot be repeated or overwritten by operator", async () => {

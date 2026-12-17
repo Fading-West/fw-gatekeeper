@@ -46,7 +46,7 @@ function equal(actual: unknown, expected: unknown) {
 }
 
 // These challenges exercise freshness in a trusted simulation. Both callbacks
-// are in-process. No independent monitor identity is verified locally or on wire.
+// are in-process. The separate signed monitor also runs on synthetic inputs.
 type ClockReading = {
   challenge: string; at: number; source: "uncached-fixture"; synced: boolean; errorMs: number;
 };
@@ -57,7 +57,10 @@ export type Sample = {
   device: string; grant: string; at: number; boot: string; pid: number; started: number; restarts: number;
   healthy: boolean; watchdog: boolean; resources: boolean; v2Off: boolean; settingsOff: boolean;
 };
+// Require the monitor-enabled simulator explicitly. No legacy or connected fallback.
+const profile = "synthetic-monitor-v2";
 export type LocalRun = {
+  profile: typeof profile;
   monitor: Monitor; t: T; signer: Awaited<ReturnType<typeof signer>>; root: string;
   pins: { [K in keyof typeof fixed]: string } & { device: string; grant: Id<"benchGrants"> };
   issuedAt: number;
@@ -66,10 +69,16 @@ export type LocalRun = {
   observe: (challenge: string) => Sample; ntp: (challenge: string) => ClockReading;
 };
 
+function fixtureOnly(r: LocalRun) {
+  requireSafe(r.profile === profile && process.env.VITEST === "true" &&
+    process.env.FWG_OFFLINE_TEST === "seccomp-v2" && hex(r.monitor?.fingerprint) && r.monitor.fingerprint === process.env.FWG_BENCH_MONITOR_SHA256);
+  equal(Object.keys(r).sort(), ["issuedAt", "monitor", "ntp", "observe", "operator", "pins", "profile", "root", "signer", "t"]);
+}
+
 function checkRoot(r: LocalRun) {
+  fixtureOnly(r);
   const dir = lstatSync(r.root);
-  requireSafe(process.env.VITEST === "true" && process.env.FWG_OFFLINE_TEST === "seccomp-v2" &&
-    realpathSync(r.root) === r.root && dir.isDirectory() && !(dir.mode & 0o077) && dir.uid === process.getuid!());
+  requireSafe(realpathSync(r.root) === r.root && dir.isDirectory() && !(dir.mode & 0o077) && dir.uid === process.getuid!());
   time(r.issuedAt);
   requireSafe(hex(r.signer.device) && hex(r.monitor.fingerprint) && r.monitor.fingerprint !== r.signer.device);
   equal(r.pins, { ...fixed, device: r.signer.device });
@@ -97,8 +106,8 @@ function read(path: string, name: string) {
 }
 
 const assurance = {
-  scope: "provisional-synthetic-only", healthSource: "simulated-device-assertions",
-  independentMonitorAuthenticated: false, connectedEligible: false,
+  profile, scope: "provisional-synthetic-only", healthSource: "signed-synthetic-monitor",
+  connectedEligible: false,
 } as const;
 
 function checkClock(clock: ClockReading, challenge: string, after: number, through: number) {
@@ -148,6 +157,7 @@ class Watch {
   }
   check() {
     try {
+      fixtureOnly(this.r);
       requireSafe(!this.failed && !this.r.monitor.failed && this.r.ntp === this.signingSource);
       const challenge = randomBytes(16).toString("hex");
       const after = performance.now();
@@ -205,13 +215,17 @@ async function bounded<A>(promise: Promise<A>, ms = 3000) {
 
 // Only the in-process convex-test router receives signed bytes. No global fetch.
 async function wire(r: LocalRun, owner: string, op: string, payload: Json, at: number, watch?: Watch) {
+  fixtureOnly(r);
   requireSafe([...sequence, "status", "preflight"].includes(op));
   const path = "/kiosk/v1/bench/" + op;
   const body = canonicalJson({ at, grant: fixed.grant, kioskId: fixed.kioskId, owner, payload });
   requireSafe(Buffer.byteLength(body) <= 4096);
   const signing = watch?.remaining(3000);
   const headers = await bounded(r.signer.sign(path, body, fixed.origin), signing);
-  requireSafe(sha(Buffer.from(headers["x-bench-key"], "base64")) === r.pins.device);
+  // Neither a new proof header nor bearer fallback may silently change this protocol.
+  equal(Object.keys(headers).sort(), ["content-type", "x-bench-key", "x-bench-signature"]);
+  requireSafe(headers["content-type"] === "application/json" &&
+    sha(Buffer.from(headers["x-bench-key"], "base64")) === r.pins.device);
   if (op !== "status") {
     requireSafe(watch);
     const proof = await bounded(r.monitor.attest(r.pins, owner, op, body), watch.remaining(1200));
@@ -221,6 +235,7 @@ async function wire(r: LocalRun, owner: string, op: string, payload: Json, at: n
   const budget = watch?.remaining(3000);
   if (!watch) signingClock(r);
   requireSafe(Date.now() >= at && Date.now() - at <= 5000);
+  fixtureOnly(r);
   const call = r.t.fetch(path, { method: "POST", headers, body, redirect: "error" });
   const reply = await bounded(track(owner, call), budget);
   requireSafe(reply.status === 200 && !reply.redirected && !reply.headers.has("location") &&
@@ -470,7 +485,7 @@ export type Outcome = "provisional-synthetic-pass" | "blocked" | "claimed" | "ho
 const protocol = "fwg-bench-v2";
 const reasons = ["monitor-lost", "monitor", "monitor-expired", "health", "binding", "payload", "rollback", "expired", "signed-deadline", "skew", "reconcile", "operator"];
 function claimFor(r: LocalRun, owner: string) {
-  return { owner, protocol, monitor: r.monitor.fingerprint, issuedAt: r.issuedAt, binding: sha(canonicalJson(r.pins)) };
+  return { owner, protocol, profile, monitor: r.monitor.fingerprint, issuedAt: r.issuedAt, binding: sha(canonicalJson(r.pins)) };
 }
 
 function classify(path: string, owner: string, state: Json, healthy: boolean, issuedAt: number): Outcome {
@@ -479,6 +494,8 @@ function classify(path: string, owner: string, state: Json, healthy: boolean, is
   time(expiresAt);
   requireSafe(expiresAt === issuedAt + 300000 && Array.isArray(commits) && commits.length <= 5);
   const count = commits.length;
+  // HOLD evidence is mandatory, including the empty prefix after reservation.
+  requireSafe(Array.isArray(state.signedCommits) && state.signedCommits.length === count);
   const reserved = reservedAt !== null;
   const finished = count === sequence.length;
   if (reserved) {
@@ -544,8 +561,11 @@ function classify(path: string, owner: string, state: Json, healthy: boolean, is
       !observations.some(p => p.digest === proof.digest));
     observations.push({ at: proof.at, digest: proof.digest });
     leaseUntil = Math.min(Number(deadline), proof.at + 12000);
-    if (i) signedCommits.push(at);
     lastObserved = observedAt;
+    if (i > 0) {
+      requireSafe(state.signedCommits[i - 1] === at);
+      signedCommits.push(at);
+    }
     lastSignedAt = at;
     if (op === "confirm_cache") confirmation = at;
     if (op === "rejection") {
@@ -633,6 +653,7 @@ async function reconcile(r: LocalRun, path: string, watch?: Watch): Promise<Outc
       }
     } catch { outcome = "hold-divergent"; }
     mark(path, "outcome", { ...assurance, protocol, outcome,
+      independentMonitorAuthenticated: outcome === "provisional-synthetic-pass",
       count: Array.isArray(state.commits) ? state.commits.length : null,
       signedStatus: !!signed, evidenceSha: sha(canonicalJson(state)), stop: state.stop ?? null });
     return outcome;
@@ -658,16 +679,18 @@ async function locked(path: string, run: () => Promise<Outcome>, file = "supervi
 }
 
 export async function recover(r: LocalRun): Promise<Outcome> {
-  const path = checkRoot(r);
+  let path: string;
+  try { path = checkRoot(r); } catch { return "blocked"; }
   return locked(path, () => locked(path, () => reconcile(r, path), "worker.db"));
 }
 
 export async function runLocal(r: LocalRun): Promise<Outcome> {
   let path: string;
-  const watch = new Watch(r);
+  let watch: Watch;
   try {
     path = checkRoot(r);
     if (existsSync(path)) return recover(r);
+    watch = new Watch(r);
     watch.check();
     mkdirSync(path, { mode: 0o700 });
   } catch (error) { return (error as NodeJS.ErrnoException).code === "EEXIST" ? "claimed" : "blocked"; }
@@ -676,6 +699,7 @@ export async function runLocal(r: LocalRun): Promise<Outcome> {
   const source = r.ntp;
   const evidence: LocalRun = { ...r, pins: { ...r.pins }, ntp(challenge) {
     // A swapped clock must also block terminal signing on the frozen authority.
+    fixtureOnly(r);
     requireSafe(r.ntp === source);
     return r.ntp(challenge);
   } };
