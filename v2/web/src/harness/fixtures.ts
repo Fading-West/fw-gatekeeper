@@ -452,6 +452,7 @@ const queries: Fx = {
 };
 
 const mutations: Fx = {
+  members: { create: () => ({ memberId: id("m9") }) },
   kiosks: { issueCredential: ({ kioskId }) => ({ kioskId, token: `${C.kioskProtocol.credentialPrefix}q7Vd2mXkP0aZ3nL8sR5tW1yB4cE6gH9jK2mN5pQ8rS0`, issuedAt: NOW }) },
   workers: {
     create: () => ({ workerId: id("w9") }),

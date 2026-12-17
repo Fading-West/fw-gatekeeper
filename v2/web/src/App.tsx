@@ -46,7 +46,7 @@ function SignedIn() {
   if (me === null)
     return (
       <Splash>
-        <p className="mb-3 text-ink">This sign-in has no dashboard account. Ask an admin to invite you.</p>
+        <p className="mb-3 text-ink">This sign-in has no dashboard account. Ask an admin to add you.</p>
         <Button onClick={() => void signOut()}>Sign out</Button>
       </Splash>
     );
