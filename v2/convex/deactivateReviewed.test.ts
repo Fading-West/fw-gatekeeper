@@ -77,8 +77,8 @@ test("concurrent submissions, a lost response and retries cause just one audit a
 });
 
 test.each(["edit", "reactivate", "inactive", "missing"] as const)("guarded worker changed after review (%s)", async mode => {
-  const { as, t, workerId, send, review } = await prepare();
-  if (mode === "edit") await as.mutation(api.workers.update, { workerId, name: "Revised" });
+  const { as, t, workerId, send, review, args } = await prepare();
+  if (mode === "edit") await as.mutation(api.workers.update, { workerId, expectedSequence: args.expectedRosterSequence, name: "Revised" });
   if (mode === "missing") await t.run(ctx => ctx.db.delete(workerId));
   if (mode === "inactive" || mode === "reactivate") await as.mutation(api.workers.setActive, { workerId, active: false });
   if (mode === "reactivate") await as.mutation(api.workers.setActive, { workerId, active: true });
