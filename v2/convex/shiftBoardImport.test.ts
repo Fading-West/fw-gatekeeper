@@ -658,3 +658,23 @@ test("84 scheduled active rows with maximum multibyte text stay within emulator 
   expect((await d.receipt()).intact).toBe(true);
   expect((await d.as.query(api.closeouts.get, { date })).current.expected).toBe(84);
 });
+
+test("bulk deactivation or individual reactivation never permits replay, retirement or receipt repair", async () => {
+  const { as, t, receipt, apply, retire } = await prepare();
+  await apply();
+  const original = await receipt();
+  expect(original.intact).toBe(true);
+  const target = (await as.query(api.workers.list, { includeInactive: true })).find(w => w.active)!;
+  const workerId = target.workerId;
+  const request = { workerId, expectedRosterSequence: target.rosterSequence! };
+  expect(await as.mutation(api.workers.deactivateReviewed, request)).toBe("deactivated");
+  for (const restored of [false, true]) {
+    if (restored) await as.mutation(api.workers.setActive, { workerId, active: true });
+    const before = await state(t);
+    expect(await receipt()).toMatchObject({ state: "applied", intact: false, bindings: original.bindings });
+    await expectCode(apply(), "INVALID_ARGUMENT");
+    await expectCode(retire(), "INVALID_ARGUMENT");
+    expect(await as.mutation(api.workers.deactivateReviewed, request)).toBe(restored ? "changed" : "inactive");
+    expect(await state(t)).toEqual(before);
+  }
+});

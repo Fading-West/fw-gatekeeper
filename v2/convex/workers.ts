@@ -102,7 +102,7 @@ export async function writeTemplate(ctx: MutationCtx, worker: Doc<"workers">, t:
 export const list = query({
   args: { includeInactive: v.optional(v.boolean()) },
   handler: async (ctx, { includeInactive }): Promise<WorkerRow[]> => {
-    const m = await requireMember(ctx, includeInactive ? A : ALL);
+    const m = await requireMember(ctx, includeInactive ? A : ALL, { checkExpiry: includeInactive });
     const rows = includeInactive && m.role === "admin"
       ? await ctx.db.query("workers").collect()
       : await ctx.db.query("workers").withIndex("by_active", (q) => q.eq("active", true)).collect();

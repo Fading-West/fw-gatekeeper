@@ -123,8 +123,10 @@ test.each([0, -1])("member writes check the session deadline before cleanup (%i 
   const { as, sessionId } = d.admin;
   await d.t.run(ctx => ctx.db.patch(sessionId, { expirationTime: Date.now() + remaining }));
   const before = await d.t.run(ctx => ctx.db.get(d.workerId));
+  await expectCode(as.mutation(api.workers.deactivateReviewed, { workerId: d.workerId, expectedRosterSequence: 1 }), "UNAUTHENTICATED");
+  await expectCode(as.query(api.workers.list, { includeInactive: true }), "UNAUTHENTICATED");
   await expectCode(as.mutation(api.workers.setActive, { workerId: d.workerId, active: false }), "UNAUTHENTICATED");
-  await expectCode(as.mutation(api.workers.update, { workerId: d.workerId, department: "Test" }), "UNAUTHENTICATED");
+  await expectCode(as.mutation(api.workers.update, { workerId: d.workerId, expectedSequence: 1, department: "Test" }), "UNAUTHENTICATED");
   await expectCode(d.purge(), "UNAUTHENTICATED");
   await expectCode(as.query(internal.members.authorize, { roles: ["admin"] }), "UNAUTHENTICATED");
   expect(await d.t.run(ctx => ctx.db.get(d.workerId))).toEqual(before);
