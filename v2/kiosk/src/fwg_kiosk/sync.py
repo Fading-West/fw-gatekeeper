@@ -63,9 +63,12 @@ class Sync:
                 self.store.replace_supervisors(res["supervisors"], res["digest"])
                 self.on_supervisors()
             applied = hb.get("rosterAppliedSequence")
-            if not self.store.meta("roster_applied") or applied is None or hb["rosterSequence"] > applied:
+            local = self.store.meta("roster_sequence")
+            # A restored cache or one from before revision tracking needs an authoritative refresh.
+            behind = applied is not None and (local is None or local < applied)
+            if behind or not self.store.meta("roster_applied") or applied is None or hb["rosterSequence"] > applied:
                 try:
-                    self.sync_roster()
+                    self.sync_roster(force_full=behind)
                 except ApiError as e:
                     if e.status != 409:
                         raise
@@ -92,12 +95,12 @@ class Sync:
         self.status.update(online=True, authorized=True, error=None, lastOkAt=self.store.clock_ms())
         return True
 
-    def sync_roster(self) -> None:
+    def sync_roster(self, *, force_full: bool = False) -> None:
         """Pages -> one SQLite transaction -> reload matcher -> ack. A 409 restarts from cursor null once."""
         for attempt in range(2):
             try:
                 # No local roster yet (new or wiped data dir): the server's applied sequence is not ours.
-                first = {"cursor": None} if self.store.meta("roster_applied") else {"cursor": None, "full": True}
+                first = {"cursor": None} if self.store.meta("roster_applied") and not force_full else {"cursor": None, "full": True}
                 page = self.api.post("/roster", first)
                 receipt, mode, workers = page["receipt"], page["mode"], list(page["workers"])
                 if type(receipt.get("sequence")) is not int or not receipt.get("id"):

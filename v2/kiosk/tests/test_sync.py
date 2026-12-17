@@ -126,7 +126,7 @@ def test_wiped_kiosk_gets_full_roster_although_server_saw_an_ack(fake, store, ap
 
 def test_roster_full_mode_deletes_absent(fake, store, api):
     store.apply_roster("full", [worker("gone", "Old", unit(9))])
-    fake.workers = {"w1": worker("w1", "A", unit(1))}
+    fake.workers = {"w1": worker("w1", "A", unit(1), sequence=2)}
     make_sync(store, api).cycle()
     assert [w["worker_id"] for w in store.workers()] == ["w1"]
 
@@ -311,3 +311,28 @@ def test_optional_metadata_full_delta_and_bad_update_rollback(fake, store, api):
     c.update(department="")
     assert sync.cycle()
     assert fake.applied == 7 and row()["department"] == "" and row()["employee_id"] is None
+
+
+def test_restored_cache_behind_server_ack_gets_full_refresh(fake, store, api):
+    store.apply_roster("full", [worker("w1", "A", unit(1))], 1)
+    fake.applied = 2
+    fake.workers = {"w1": worker("w1", "A", active=False, sequence=2)}
+    assert make_sync(store, api).cycle()
+    assert [b for p, b, _ in fake.requests if p == "/roster"] == [{"cursor": None, "full": True}]
+    assert not store.templates(C["face"]["modelVersion"])
+
+
+def test_mixed_receipt_pages_leave_cache_untouched(store):
+    pages = iter([
+        dict(receipt=dict(id="r", sequence=2), mode="full", workers=[worker("w1", "Twin")], done=False, cursor="1"),
+        dict(receipt=dict(id="s", sequence=3), mode="full", workers=[worker("w2", "Twin", sequence=3)], done=True),
+    ])
+
+    class Pages:
+        def post(self, path, body):
+            assert path == "/roster"
+            return next(pages)
+
+    with pytest.raises(ValueError, match="receipt changed"):
+        make_sync(store, Pages()).sync_roster()
+    assert not store.workers() and not store.meta("roster_applied")

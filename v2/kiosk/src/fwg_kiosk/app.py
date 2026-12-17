@@ -367,7 +367,10 @@ class Kiosk:
             return {"ok": False, "message": "Session or consent expired. Confirm both again."}
         request = {"requestKey": str(uuid.uuid4()), "kioskId": self.settings["kioskId"], "supervisorId": sup["id"]}
         # Write before sending so even a crash after commit can recover the original reference.
-        self.store.set_meta("enrollment_request", request)
+        with self.store.tx():
+            if self.store.meta("enrollment_request"):
+                return {"ok": False, "message": "Check the previous enrollment before starting another."}
+            self.store.set_meta("enrollment_request", request)
         return self._send_enrollment(sup, request, {
             "worker": worker, "embeddings": [base64.b64encode(e.tobytes()).decode() for e in embs],
             "modelVersion": self.kit.pipeline.model_version, "consentAgeMs": age,

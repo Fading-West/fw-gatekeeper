@@ -160,9 +160,9 @@ def test_roster_apply_delta_full_and_inactive(store):
     store.apply_roster("delta", [roster_row("w3", unit(3), seq=2), roster_row("w1", unit(1), active=False, seq=3)])
     assert set(store.templates(MODEL)) == {"w2", "w3"}
     assert store.q("SELECT embedding FROM roster WHERE worker_id='w1'")[0]["embedding"] is None
-    store.apply_roster("full", [roster_row("w3", unit(3), seq=2)])
+    store.apply_roster("full", [roster_row("w3", unit(3), seq=2)], receipt_sequence=4)
     assert [w["worker_id"] for w in store.workers()] == ["w3"]
-    store.apply_roster("delta", [roster_row("w4", unit(4), seq=4, model="other-model")])
+    store.apply_roster("delta", [roster_row("w4", unit(4), seq=5, model="other-model")])
     assert set(store.templates(MODEL)) == {"w3"}  # R-BIO-05: other model versions never match
     assert store.meta("roster_applied") is True
 
@@ -199,3 +199,41 @@ def test_sparse_transfer_hides_ambiguous_labels_without_losing_deactivation(stor
     assert not store.templates(MODEL)
     store.apply_roster("delta", [dict(a, employeeId=None, sequence=5)])
     assert store.workers()[1]["employee_id"] == "0007"
+
+
+def test_stale_or_conflicting_receipts_fail_atomically_across_restart(store):
+    import pytest
+    path = store.db.execute("PRAGMA database_list").fetchone()[2]
+    a = roster_row("A", None, active=False, seq=8)
+    store.apply_roster("full", [a], 8)
+    store = Store(path)
+    store.apply_roster("delta", [a], 8)  # lost acknowledgement
+    before = store.workers()
+    for mode, rows, seq in [
+        ("delta", [dict(a, active=True, sequence=7)], 9),
+        ("full", [dict(a, active=True)], 8),
+        ("full", [], 7),
+        ("full", [], 8),
+        ("delta", [dict(a, sequence=True)], 9),
+        ("delta", [dict(a, sequence=10)], 9),
+        ("full", [dict(a, sequence=9), dict(a, sequence=10)], 10),
+        ("delta", [roster_row("B", unit(2), seq=9), dict(a, active=True)], 9),
+    ]:
+        with pytest.raises(ValueError):
+            store.apply_roster(mode, rows, seq)
+        assert store.workers() == before and store.meta("roster_sequence") == 8
+        assert not store.templates(MODEL)
+
+
+def test_old_sparse_employee_label_stays_hidden_after_new_holder_clears(store):
+    a = dict(roster_row("a", None), employeeId="007")
+    b = roster_row("b", None, seq=2)
+    store.apply_roster("full", [a, b])
+    del a["employeeId"]
+    store.apply_roster("delta", [dict(a, sequence=3), dict(b, sequence=4, employeeId="007")])
+    store = Store(store.db.execute("PRAGMA database_list").fetchone()[2])
+    store.apply_roster("delta", [dict(b, sequence=5)])
+    assert [r["employee_id"] for r in store.workers()] == [None, None]
+    assert store.q("SELECT employee_id FROM roster WHERE worker_id='a'")[0][0] == "007"
+    store.apply_roster("delta", [dict(a, sequence=6, employeeId="007")])
+    assert store.workers()[0]["employee_id"] == "007"

@@ -120,7 +120,7 @@ def test_display_supervisor_manual_punch_and_enroll(tmp_path, fake, face_png):
         assert [w["name"] for w in post(port, "/workers", {}, tok)["workers"]] == ["Ana Ruiz", "Bo Chen"]
         r = post(port, "/manual", {"workerId": "w2", "type": "in"}, tok)
         assert r["ok"] and r["message"].startswith("Clocked in Bo Chen at ")
-        r = post(port, "/enroll/submit", {"worker": {"id": "w2", "sequence": 2}, "consentAgeMs": 1000}, tok)
+        r = post(port, "/enroll/capture", {"worker": {"id": "w2", "sequence": 2}, "consentAgeMs": 1000}, tok)
         assert r == {"ok": True, "pendingId": "pe1", "message": f"{ENROLL_PENDING} Reference pe1"}
         assert post(port, "/enroll/recover", {"ack": "pe1"}, tok)["ok"]
         assert "approv" in ENROLL_PENDING and "dashboard" in ENROLL_PENDING
@@ -129,15 +129,15 @@ def test_display_supervisor_manual_punch_and_enroll(tmp_path, fake, face_png):
         assert len(body["embeddings"]) == 3 and body["consentAgeMs"] >= 1000
         original = fake.r_enroll_revision
         fake.r_enroll_revision = lambda b: (200, {"workerId": "w2", "templateUpdatedAt": 1, "rosterSequence": 1})  # older server
-        r = post(port, "/enroll/submit", {"worker": {"id": "w2", "sequence": 2}, "consentAgeMs": 1}, tok)
+        r = post(port, "/enroll/capture", {"worker": {"id": "w2", "sequence": 2}, "consentAgeMs": 1}, tok)
         assert not r["ok"] and "dashboard" in r["message"]
         fake.r_enroll_revision = original
         assert post(port, "/enroll/recover", {}, tok)["ok"]
         fake.fail["/enroll/revision"] = [403]
-        assert post(port, "/enroll/submit", {"worker": {"id": "w2", "sequence": 2}, "consentAgeMs": 1}, tok)["message"] == \
+        assert post(port, "/enroll/capture", {"worker": {"id": "w2", "sequence": 2}, "consentAgeMs": 1}, tok)["message"] == \
             "Your PIN was not accepted by the server."
         k.api.base = "http://127.0.0.1:9/kiosk/v1"  # offline: no offline enrollment
-        assert post(port, "/enroll/submit", {"worker": {"id": "w2", "sequence": 2}, "consentAgeMs": 1}, tok)["message"] == \
+        assert post(port, "/enroll/capture", {"worker": {"id": "w2", "sequence": 2}, "consentAgeMs": 1}, tok)["message"] == \
             "Check the previous enrollment before retrying. Verify its reference in the dashboard."
         k.api.base = fake.url + "/kiosk/v1"
         assert post(port, "/exit", {}, tok)["ok"] and k.state.mode != S.SUPERVISOR and k.session is None
@@ -298,18 +298,8 @@ def test_pin_checked_while_a_sync_drops_the_supervisor_opens_no_session(tmp_path
     assert not r["ok"] and k.session is None and k.state.mode != S.SUPERVISOR
 
 
-def test_verified_enrollment_requires_a_pending_reference(monkeypatch, store):
-    from itertools import count
+def test_verified_enrollment_requires_a_pending_reference(store):
     from types import SimpleNamespace
-
-    stamps = count(1)
-    monkeypatch.setattr(time, "sleep", lambda _: None)
-
-    class Capture:
-        clock = staticmethod(lambda: 0)
-        latest = property(lambda _: SimpleNamespace(ts_mono=next(stamps), bgr=None))
-        kit = SimpleNamespace(pipeline=SimpleNamespace(
-            model_version="synthetic", analyze=lambda _: SimpleNamespace(issue=None, embedding=unit(4))))
 
     def submit(response):
         def post(path, body):
@@ -317,9 +307,7 @@ def test_verified_enrollment_requires_a_pending_reference(monkeypatch, store):
             assert body["worker"] == {"new": {"name": "Sample"}}
             return response
 
-        capture = Capture()
-        capture.api = SimpleNamespace(post=post)
-        capture.store = store
+        capture = SimpleNamespace(api=SimpleNamespace(post=post), store=store)
         return Kiosk._send_enrollment(capture, {"id": "s1", "pin": PIN}, {"kioskId": "k1", "requestKey": "key"},
                                       {"worker": {"new": {"name": "Sample"}}})
 

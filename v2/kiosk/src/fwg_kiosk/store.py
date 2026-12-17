@@ -126,6 +126,8 @@ class Store:
                     sparse.add(wid)
                 db.execute("INSERT OR REPLACE INTO roster VALUES (?,?,?,?,?,?,?,?)", row)
             if mode == "full":
+                if receipt_sequence == high and seen != previous.keys():
+                    raise ValueError("conflicting full roster at the same revision")
                 hidden.intersection_update(seen)
                 sparse.intersection_update(seen)
             labels = {i: e.upper() for i, e in db.execute("SELECT worker_id, employee_id FROM roster WHERE employee_id IS NOT NULL")}

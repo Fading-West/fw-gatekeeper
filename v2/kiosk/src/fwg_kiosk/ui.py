@@ -107,7 +107,7 @@ async function enroll(recover=false,ack=null){
  controls.forEach(e=>e.disabled=true);
  $('supmsg').textContent=recover?'Checking previous enrollment…':'Hold still and look at the camera…';
  try{
-  const r=await post(recover?'/enroll/recover':'/enroll/submit',payload);
+  const r=await post(recover?'/enroll/recover':'/enroll/capture',payload);
   if(tok!==session)return;
   $('supmsg').textContent=r.message;
   if(r.ok){resetSup();showReference(r.pendingId||null)}
@@ -198,7 +198,7 @@ def serve(kiosk, port: int, host: str = "127.0.0.1") -> ThreadingHTTPServer:
                 return self._json({"workers": kiosk.store.workers()})
             if self.path == "/manual":
                 return self._json(kiosk.manual_punch(sup, str(body.get("workerId", "")), body.get("type")))
-            if self.path in ("/enroll/submit", "/enroll/recover"):
+            if self.path in ("/enroll/capture", "/enroll/recover"):
                 if not isinstance(body, dict):
                     return self._json({"ok": False, "message": "Bad request."}, 400)
                 return self._json(kiosk.enrollment(sup, body, recover=self.path == "/enroll/recover"))
