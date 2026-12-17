@@ -73,3 +73,15 @@ test("an ID transfer cannot give two matching workers the same label or hide a d
   const noIds = readV1Csv("\uFEFFWorker,Hours,Note,Worker ID\nSame,8,,b", "2026-12-09");
   expect(compareHours(noIds, [{ ...v2("b", 8), employeeId: "007" }])[0]).toMatchObject({ employeeId: "", identityWarning: false });
 });
+
+test("literal apostrophes survive V1 reconciliation, ambiguous formula guards require review", () => {
+  const compare = (raw: string, current: string) => compareHours(
+    readV1Csv("Worker,Hours,Note,Worker ID,Employee ID\n'Oak,1,,a," + raw, "2026-12-09"),
+    [{ ...v2("a", 1), employeeId: current }])[0];
+  expect(compare("'0007", "0007")).toMatchObject({ name: "'Oak", employeeId: "'0007", identityWarning: true });
+  expect(compare("'0007", "'0007")).toMatchObject({ employeeId: "'0007", identityWarning: false });
+  for (const id of ["'=7", "'+7", "'＠CODE", "'  -7"]) {
+    expect(compare(id, id)).toMatchObject({ employeeId: id, identityWarning: true, note: expect.stringContaining("ambiguous") });
+    expect(compare(id, id.slice(1))).toMatchObject({ identityWarning: true });
+  }
+});

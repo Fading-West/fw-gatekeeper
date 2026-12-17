@@ -100,10 +100,20 @@ class Sync:
                 first = {"cursor": None} if self.store.meta("roster_applied") else {"cursor": None, "full": True}
                 page = self.api.post("/roster", first)
                 receipt, mode, workers = page["receipt"], page["mode"], list(page["workers"])
+                if type(receipt.get("sequence")) is not int or not receipt.get("id"):
+                    raise ValueError("invalid roster receipt")
+                if first.get("full") and mode != "full":
+                    raise ValueError("expected a full roster")
+                cursors = set()
                 while not page["done"]:
+                    if not page["cursor"] or page["cursor"] in cursors:
+                        raise ValueError("invalid roster continuation")
+                    cursors.add(page["cursor"])
                     page = self.api.post("/roster", {"cursor": page["cursor"], "receiptId": receipt["id"]})
+                    if page["receipt"] != receipt or page["mode"] != mode:
+                        raise ValueError("roster receipt changed during pagination")
                     workers += page["workers"]
-                self.store.apply_roster(mode, workers)
+                self.store.apply_roster(mode, workers, receipt["sequence"])
                 self.on_roster()
                 self.api.post("/roster/ack", {"receiptId": receipt["id"]})
                 return

@@ -89,7 +89,7 @@ handoff, and keep every other builder compiling.
 | `members` | portal account (+ `users`/auth tables from Convex Auth) | role ∈ admin/supervisor/viewer; ≥1 active admin always; `kioskPin` is a PBKDF2 hash, never plaintext |
 | `settings` | singleton `key:"factory"` | timezone editable only while `punches` is empty (R-TZ-02) |
 | `rosterCounter` | singleton `key:"roster"` | +1 in the same mutation as every worker write; `lastPurgeSequence` set on purge |
-| `pendingEnrollments` | kiosk enrollment awaiting approval (R-PIN-04) | unique (`kioskId`, `requestKey`); `template` non-null iff `status` is `pending`; never read by the roster |
+| `pendingEnrollments` | kiosk enrollment awaiting approval (R-PIN-04) | unique (`kioskId`, `requestKey`); `template` non-null for open `awaiting_review` or legacy `pending` rows; never read by the roster |
 | `workers` | person | `employeeId` unique (uppercase, trimmed) when set; `rosterSequence` = counter value of its last write; `template` null after purge; `deactivatedAt` set iff inactive |
 | `schedules` | shift template | `days` sorted unique 0..6; `supported=false` only for imported rule-breakers |
 | `kiosks` | device | `credentialHash` = sha256 hex of full token, unique; `status`/`warnings` materialized; at most one `pendingReceipt` |
@@ -222,7 +222,7 @@ source-to-worker bindings on commit, and a digest of the roster state. Existing 
 | `workers.create` | mutation | A S | `{ name, employeeId?: string \| null, department?: string \| null }` | `{ workerId }` (`EMPLOYEE_ID_TAKEN`) |
 | `workers.update` | mutation | A (S: unchanged values only, R-AUTH-01) | `{ workerId, expectedSequence, name?, employeeId?: string \| null, department?: string \| null }` | `null` (`FORBIDDEN`) |
 | `workers.setActive` | mutation | A | `{ workerId, active }` | `null` |
-| `workers.saveTemplate` | mutation | A S | `{ workerId, modelVersion, embeddings: number[][], consentAgeMs }` | `SaveTemplateResult` |
+| `workers.saveTemplate` | mutation | A S | `{ workerId, expectedSequence, modelVersion, embeddings: number[][], consentAgeMs }` | `SaveTemplateResult` |
 | `workers.purgeBiometrics` | mutation | A | `{ workerId, reason }` | `{ purgedAt }` |
 | `workers.deactivateReviewed` | mutation | A | `{ workerId, expectedRosterSequence }` | `deactivated`, `inactive`, `changed` or `missing` |
 | `kioskEnrollments.list` | query | A S | `{}` | `PendingEnrollmentView[]` (pending only, oldest first) |
@@ -436,20 +436,22 @@ bad row never blocks the queue (this replaces v1's bisection, `pi-kiosk/sync.py:
 **encounter** (a face tracked until Recorded/Rejected/lost), not per frame. Server resolves
 `punchKey` → `punchId` when that punch exists and opens R-EXC-RECOG.
 
-### 6.6 `POST /enroll/verified` (kiosk supervisor mode)
+### 6.6 `POST /enroll/revision` (kiosk supervisor mode)
 
-The old `/enroll` endpoint returns 409 without writing. Never fall back to it.
+Both `/enroll` and `/enroll/verified` return 409 without writing. Never fall back.
+Dashboard captures send the worker revision observed at consent as `expectedSequence`.
+Any change of worker or revision requires new consent. Kiosk target edits clear consent.
 Supply exactly one worker target. Retries must retain the supervisor and target.
 The kiosk displays the full pending ID. Before confirming, another authorized member
 must verify that reference and the person with the submitting supervisor, check the
 roster for namesakes and check the stable worker ID for re-enrollment.
-`pendingEnrollments.targetSequence` holds the worker revision at submission or null
+`pendingEnrollments.targetSequence` holds the selected revision checked at submission or null
 for creation. A missing field, conflicting target, changed revision or inactive
 worker requires rejection and recapture. Approval checks this again in the mutation.
 
 ```json
-{ "requestKey": "c6a1…uuid", "supervisorId": "m12…", "supervisorPin": "482913",
-  "worker": { "id": "j97…" },                       // or { "new": { "name": "Sample Worker" } }
+{ "kioskId": "k1…", "requestKey": "c6a1…uuid", "supervisorId": "m12…", "supervisorPin": "482913",
+  "worker": { "id": "j97…", "sequence": 42 },                       // or { "new": { "name": "Sample Worker" } }
   "embeddings": ["<b64 2048B>", "<b64>", "<b64>"],
   "modelVersion": "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512", "consentAgeMs": 41000 }
 ```
@@ -461,7 +463,13 @@ worker (known and active) or the new worker (employee ID free), consent and mode
 `consistencyGate`, and stores `meanTemplate` in `pendingEnrollments` with `consentBy: supervisorId`.
 Nothing on the worker or the roster changes until `kioskEnrollments.approve` (§5.4); `workerId` is
 null for a new worker. Only a pending response with a reference confirms submission.
-On an unexpected response check the dashboard before retrying.
+On uncertain delivery use “Check previous enrollment”. The kiosk durably records only
+the request key, kiosk and supervisor IDs, and the returned reference until acknowledged.
+Recovery uses the same route, PIN and identifiers with `recover: true` and no target or scans.
+It returns the committed reference or atomically cancels the key in `cancelledEnrollmentKeys`
+so delayed submissions cannot commit. Never retry a new capture to determine delivery.
+An open request is stored as `awaiting_review` and reported as `pending` on the wire.
+Run the protection step in CUTOVER before switching writers.
 Same `requestKey` from the same kiosk, supervisor and target with a correct PIN → the same enrollment's current body (status
 may by then be `approved`, `rejected` or `expired`). Errors: 403 `PIN_INVALID`,
 409 `MODEL_VERSION_MISMATCH` / `EMPLOYEE_ID_TAKEN`, 422 `QUALITY_REJECTED` (`details` as
@@ -757,7 +765,7 @@ log only, no rows; the alerts cron also reschedules lost deliveries and deletes 
 **v1 importer** (`npm run import:v1 -- --export DIR --actor-email E [--dry-run] [--check-rollback] [--report FILE]
 [--url URL --confirm-target HOST]`): reads an unzipped `npx convex export` (`<table>/documents.jsonl`)
 and calls internal mutations in batches of ≤25 rows.
-- **Compatibility and concurrency.** `status` advertises `sparse-workers-v1`. The importer requires
+- **Compatibility and concurrency.** `status` advertises `sparse-workers-v2`. The importer requires
   this protocol for the roster snapshot, every batch and every report page. Each batch checks the
   planned roster sequence in its transaction and returns the next sequence. Stop on drift or
   interruption and rerun preflight. Earlier committed batches remain in place.

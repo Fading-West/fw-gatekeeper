@@ -114,15 +114,15 @@ for (const op of operations) {
   });
 }
 
-// Older kiosks cannot show a request reference. Never submit to an older server’s direct-write route.
-http.route({
-  path: `${C.kioskProtocol.apiPrefix}/enroll`, method: "POST",
+// Older kiosks cannot show a request reference. Never submit to an older server's direct-write route.
+for (const path of ["/enroll", "/enroll/verified"]) http.route({
+  path: C.kioskProtocol.apiPrefix + path, method: "POST",
   handler: httpAction(async () => error(409, "UPDATE_REQUIRED", "Update the kiosk before enrolling.")),
 });
 
 // Enroll: the PBKDF2 PIN check runs here, between two mutations (R-PIN-04).
 http.route({
-  path: `${C.kioskProtocol.apiPrefix}/enroll/verified`, method: "POST",
+  path: `${C.kioskProtocol.apiPrefix}/enroll/revision`, method: "POST",
   handler: httpAction(async (ctx, req) => {
     const env = await envelope(req);
     if (env instanceof Response) return env;
@@ -131,7 +131,7 @@ http.route({
     const { pin } = begin;
     let embeddings: number[][];
     try {
-      const list = env.body.embeddings;
+      const list = env.body.recover === true ? [] : env.body.embeddings;
       if (!Array.isArray(list) || list.length > C.enrollment.maxEmbeddings) throw new Error();
       embeddings = list.map((b64: unknown) => Array.from(embeddingFromBase64(String(b64))));
     } catch {
@@ -140,7 +140,7 @@ http.route({
     const actual = await pbkdf2Pin(String(env.body.supervisorPin), Uint8Array.from(atob(pin.salt), (c) => c.charCodeAt(0)), pin.iterations);
     const pinOk = actual.length === pin.hash.length && [...actual].reduce((d, c, i) => d | (c.charCodeAt(0) ^ pin.hash.charCodeAt(i)), 0) === 0;
     try {
-      const r = await ctx.runMutation(internal.kioskApi.enrollFinish, { ...env, pinOk, embeddings });
+      const r = await ctx.runMutation(internal.kioskApi.enrollFinish, { ...env, pinOk, checkedPinHash: pin.hash, embeddings });
       return json(r.status, r.body);
     } catch (e) {
       if (e instanceof ConvexError && typeof e.data?.code === "string" && STATUS[e.data.code]) {

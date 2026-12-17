@@ -832,3 +832,25 @@ test("an oversized transfer cycle is refused before writing any row", async () =
   await expect(runImport({ dir: cycle(1), actorEmail: ADMIN, call })).rejects.toThrow(/atomic batch/);
   expect(await snapshot(t)).toEqual(before);
 });
+
+test("internal batches reject partial transfers, duplicate claimants, invalid identities and excess rows without writes", async () => {
+  const { call, t } = await fresh();
+  const worker = (_id: string, employeeId: string) => ({ _id, employeeId, _creationTime: 1, active: true, name: "Twin" });
+  const batch = { actorEmail: ADMIN, protocol: IMPORT_PROTOCOL, expectedSequence: 0 };
+  const result = await call("importV1:workers", { ...batch, rows: [worker("A", "E0"), worker("B", "E1")] });
+  const before = await snapshot(t);
+  const send = (rows: unknown[], release = {}) => call("importV1:workers", { ...batch, expectedSequence: result.sequence, rows, release });
+  await expect(send([worker("A", "X"), worker("B", "E0"), worker("B", "Y")], { A: "E0" })).rejects.toThrow();
+  await expect(send([worker("A", "X")], { A: "E0" })).rejects.toThrow();
+  await expect(send([worker("A", "X"), worker("B", " x ")])).rejects.toThrow();
+  await expect(send([worker(" ", "X")])).rejects.toThrow();
+  await expect(send([{ ...worker("A", "Y"), department: 77 }])).rejects.toThrow();
+  await expect(send([worker("A", "Z".repeat(90000))])).rejects.toThrow();
+  await expect(send(Array.from({ length: 26 }, (_, i) => worker("w" + i, "X" + i)))).rejects.toThrow();
+  await expect(call("importV1:workers", { ...batch, expectedSequence: result.sequence, protocol: "sparse-workers-v1",
+    rows: [worker("A", "X")] })).rejects.toThrow();
+  expect(await snapshot(t)).toEqual(before);
+  await send([worker("B", "E0"), worker("A", "X")], { A: "E0" });
+  const roster = await call("importV1:employeeIds", { protocol: IMPORT_PROTOCOL });
+  expect(roster.workers.map((w: { employeeId: string }) => w.employeeId)).toEqual(["X", "E0"]);
+});

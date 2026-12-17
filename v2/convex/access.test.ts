@@ -30,7 +30,7 @@ async function seed(t: T) {
     const pendingId = await ctx.db.insert("pendingEnrollments", {
       kioskId, requestKey: "seed", targetSequence: 1, supervisorId: other.memberId, workerId, newWorker: null,
       template: { embedding: unit(1), modelVersion: "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512", consentAt: 0, kept: [0, 1] },
-      status: "pending", submittedAt: Date.now(), expiresAt: Date.now() + 86_400_000, decidedAt: null, decidedBy: null,
+      status: "awaiting_review", submittedAt: Date.now(), expiresAt: Date.now() + 86_400_000, decidedAt: null, decidedBy: null,
     });
     return { punchId, correctionId, exceptionId, pendingId };
   });
@@ -76,7 +76,7 @@ const MATRIX: Array<[string, Role[], (as: Caller, c: Ctx) => Promise<unknown>]> 
   ["workers.setActive", A, (as, c) => as.mutation(api.workers.setActive, { workerId: c.workerId, active: false })],
   ["workers.deactivateReviewed", A, (as, c) => as.mutation(api.workers.deactivateReviewed, { workerId: c.workerId, expectedRosterSequence: 1 })],
   ["workers.saveTemplate", AS, (as, c) => as.mutation(api.workers.saveTemplate, {
-    workerId: c.workerId, modelVersion: "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512", embeddings: [unit(1), unit(1, 0.1), unit(1, 0.05)], consentAgeMs: 1000,
+    workerId: c.workerId, expectedSequence: 1, modelVersion: "fwg2-buffalo_s@0ff17518-scrfd640-arcface112-mbf512", embeddings: [unit(1), unit(1, 0.1), unit(1, 0.05)], consentAgeMs: 1000,
   })],
   ["workers.purgeBiometrics", A, (as, c) => as.mutation(api.workers.purgeBiometrics, { workerId: c.workerId, reason: "left the company" })],
   ["kioskEnrollments.list", AS, (as) => as.query(api.kioskEnrollments.list, {})],

@@ -213,11 +213,14 @@ export const deactivateReviewed = mutation({
 });
 
 export const saveTemplate = mutation({
-  args: { workerId: v.id("workers"), modelVersion: v.string(), embeddings: v.array(v.array(v.float64())), consentAgeMs: v.number() },
+  args: { workerId: v.id("workers"), expectedSequence: v.number(), modelVersion: v.string(), embeddings: v.array(v.array(v.float64())), consentAgeMs: v.number() },
   handler: async (ctx, a): Promise<SaveTemplateResult> => {
     const actor = await requireMember(ctx, AS);
     const w = await getWorker(ctx, a.workerId);
     requireActiveForEnroll(w);
+    if (!Number.isSafeInteger(a.expectedSequence) || w.rosterSequence !== a.expectedSequence) {
+      fail("INVALID_ARGUMENT", "This worker changed. Review the current record and confirm consent again.");
+    }
     const t = buildTemplate(a);
     const r = await writeTemplate(ctx, w, { ...t, consentAt: Date.now() - a.consentAgeMs, via: "dashboard", consentBy: actor._id, kioskId: null, actor: actor._id });
     return { workerId: r.workerId, templateUpdatedAt: r.templateUpdatedAt, keptIndexes: r.keptIndexes };
@@ -238,7 +241,8 @@ export const purgeBiometrics = mutation({
     if (w.active) await recomputeWorkerForward(ctx, w._id);
     await audit(ctx, { actor: memberActor(actor), action: "workers.purgeBiometrics", targetTable: "workers", targetId: w._id, reason });
     // R-BIO-04: kiosk re-enrollments waiting for approval hold face scans too; discard them so none can be approved later.
-    const pending = await ctx.db.query("pendingEnrollments").withIndex("by_status_expires", (q) => q.eq("status", "pending")).collect();
+    const pending = (await Promise.all((["pending", "awaiting_review"] as const).map(status =>
+      ctx.db.query("pendingEnrollments").withIndex("by_status_expires", q => q.eq("status", status)).collect()))).flat();
     for (const p of pending.filter((p) => p.workerId === w._id)) {
       await ctx.db.patch(p._id, { status: "rejected", template: null, decidedAt: now, decidedBy: actor._id });
       await audit(ctx, {

@@ -2,7 +2,9 @@
 import { factoryDateOf, isFactoryDate, isWallTime, wallTimeOf, wallTimeToInstant } from "./time";
 
 // Bump when the importer's planning or write semantics change.
-export const IMPORT_PROTOCOL = "sparse-workers-v1";
+export const IMPORT_PROTOCOL = "sparse-workers-v2";
+export const IMPORT_MAX_ROWS = 25;
+export const IMPORT_MAX_BYTES = 90_000;
 export type ImportRoster = {
   sequence: number;
   workers: { workerId: string; active: boolean; legacyId: string | null; employeeId: string | null; department: string }[];

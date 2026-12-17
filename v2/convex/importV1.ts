@@ -8,7 +8,7 @@ import { ConvexError, v } from "convex/values";
 import { canonicalJson } from "../domain/digest";
 import { isSupportedSchedule } from "../domain/engine";
 import { addDays, factoryDateOf, isFactoryDate } from "../domain/time";
-import { IMPORT_PROTOCOL, type ImportRoster, parseV1Days, parseV1Timestamp, V1_KIOSK_DIRECTION } from "../domain/v1";
+import { IMPORT_MAX_BYTES, IMPORT_MAX_ROWS, IMPORT_PROTOCOL, type ImportRoster, parseV1Days, parseV1Timestamp, V1_KIOSK_DIRECTION } from "../domain/v1";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
@@ -96,6 +96,30 @@ async function recomputeTouched(ctx: MutationCtx, touched: Result["touched"]): P
   return out;
 }
 
+// Internal callers must satisfy the same bounds and ownership invariants as the planner.
+function validateWorkerBatch(rows: any[], release: Record<string, string>) {
+  if (rows.length > IMPORT_MAX_ROWS ||
+      new TextEncoder().encode(JSON.stringify({ rows, release })).length > IMPORT_MAX_BYTES) {
+    fail("INVALID_ARGUMENT", "Worker batch too large. Replan the import.");
+  }
+  const identities = new Set<string>();
+  const claims = new Map<string, string>();
+  for (const w of rows) {
+    if (typeof w?._id !== "string" || !w._id.trim() || identities.has(w._id) ||
+        typeof w.name !== "string" || !w.name.trim() || typeof w.active !== "boolean" ||
+        !Number.isFinite(w._creationTime) ||
+        (w.employeeId != null && typeof w.employeeId !== "string") ||
+        (w.department != null && typeof w.department !== "string")) {
+      fail("INVALID_ARGUMENT", "Invalid or duplicate worker in import batch.");
+    }
+    identities.add(w._id);
+    const id = normalizeEmployeeId(w.employeeId);
+    if (id && claims.has(id)) fail("INVALID_ARGUMENT", "Duplicate employee ID in import batch.");
+    if (id) claims.set(id, w._id);
+  }
+  return claims;
+}
+
 /** Frees employee IDs that the export-wide plan gives to other imported workers, before any is assigned. */
 async function releaseEmployeeIds(ctx: MutationCtx, rows: any[], released: Record<string, string>): Promise<Array<{ legacyId: string; employeeId: string }>> {
   const done: Array<{ legacyId: string; employeeId: string }> = [];
@@ -117,7 +141,7 @@ async function releaseEmployeeIds(ctx: MutationCtx, rows: any[], released: Recor
 const importWorker: Each = async (ctx, w, r, { tz, released }) => {
   const stored = await byLegacy(ctx, "workers", w._id);
   // A worker whose ID was released for another worker is compared with the ID it had before the release.
-  const existing = stored && stored.employeeId === null && released[w._id] ? { ...stored, employeeId: released[w._id] } : stored;
+  const existing = stored && stored.employeeId === null && Object.hasOwn(released, w._id) ? { ...stored, employeeId: released[w._id] } : stored;
   if (typeof w.name !== "string" || !w.name.trim()) fail("INVALID_ARGUMENT", "Missing worker name.");
   const name = w.name.trim();
   // Sparse legacy snapshots are not instructions to clear reviewed metadata.
@@ -307,6 +331,7 @@ function batch(of: Table) {
       }
       if (release && of !== "workers") throw new Error("release is only for workers");
       const env = { tz: (await getSettings(ctx)).timezone, me, released: release ?? {} };
+      const claims = of === "workers" ? validateWorkerBatch(rows, env.released) : null;
       const releasedNow = await releaseEmployeeIds(ctx, rows, env.released);
       // Audited in the same transaction (CONTRACT 4): each release commits with the reassignment.
       if (releasedNow.length) {
@@ -325,6 +350,12 @@ function batch(of: Table) {
       }
       const r = emptyResult();
       for (const row of rows) await HANDLERS[of](ctx, row, r, env);
+      for (const { employeeId } of releasedNow) {
+        const holder = await ctx.db.query("workers").withIndex("by_employee_id", q => q.eq("employeeId", employeeId)).unique();
+        if (!holder || holder.legacyId !== claims?.get(employeeId)) {
+          fail("INVALID_ARGUMENT", "Incomplete employee ID transfer. Replan the import.");
+        }
+      }
       // R-SCHED-04, as schedules.update: a new or changed schedule recomputes today and later dates.
       if (of === "schedules" && (r.created || r.updated)) await scheduleForwardRecompute(ctx);
       r.touched = await recomputeTouched(ctx, r.touched);

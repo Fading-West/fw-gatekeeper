@@ -34,6 +34,7 @@ ENROLL_ERRORS = {
     "CONSENT_STALE": "Consent expired. Tick the consent box again.",
     "MODEL_VERSION_MISMATCH": "This kiosk needs a software update before it can enroll.",
     "EMPLOYEE_ID_TAKEN": "That employee ID is already used by someone else.",
+    "STALE_TARGET": "Worker changed. Refresh the roster and confirm consent again.",
     "NETWORK": "Enrollment needs the network. Try again when the kiosk is online.",
 }
 
@@ -67,6 +68,7 @@ class Kiosk:
             "modelVersion": None, "name": "", "kioskId": None}
         self.camera = camera or open_camera(cfg.camera, cfg.camera_size)
         self.api = api or Api(cfg.server_url, lambda: cfg.credential)
+        self.enrollment_lock = threading.Lock()
         self.lock = threading.RLock()  # state, matcher, templates
         self.state = S.State()
         self.kit: FaceKit | None = None
@@ -278,7 +280,67 @@ class Kiosk:
         verb = "Clocked in" if out.type == "in" else "Clocked out"
         return {"ok": True, "message": f"{verb} {out.name} at {self.time_text(out.occurred_at)}."}
 
-    def enroll(self, sup: dict, worker: dict, consent_age_ms: int) -> dict:
+    def enrollment(self, sup: dict, body: dict, *, recover: bool = False) -> dict:
+        """Serialize capture and recovery. Never store a PIN or scan for delivery retries."""
+        if not self.enrollment_lock.acquire(blocking=False):
+            return {"ok": False, "message": "An enrollment is already in progress."}
+        try:
+            outstanding = self.store.meta("enrollment_request")
+            if outstanding:
+                if outstanding["supervisorId"] != sup["id"] or outstanding["kioskId"] != self.settings["kioskId"]:
+                    return {"ok": False, "message": "The submitting supervisor must reconcile the last request on the original kiosk."}
+                if not recover:
+                    return {"ok": False, "message": "Check the previous enrollment before starting another."}
+                if outstanding.get("pendingId") and body.get("ack") == outstanding["pendingId"]:
+                    self.store.set_meta("enrollment_request", None)
+                    return {"ok": True, "message": "Reference acknowledged. Check the dashboard for the decision."}
+                return self._send_enrollment(sup, outstanding, {"recover": True})
+            if recover:
+                return {"ok": False, "message": "No enrollment is awaiting confirmation on this kiosk."}
+            worker, age = body.get("worker"), body.get("consentAgeMs")
+            if (not self.settings.get("kioskId") or not isinstance(worker, dict)
+                    or type(age) is not int or not 0 <= age <= constants()["enrollment"]["consentMaxAgeMs"]):
+                return {"ok": False, "message": "Refresh the roster and confirm consent first."}
+            if set(worker) == {"id", "sequence"}:
+                if type(worker["sequence"]) is not int or not any(
+                    row["worker_id"] == worker["id"] and row["sequence"] == worker["sequence"] and row["active"]
+                    for row in self.store.workers()
+                ):
+                    return {"ok": False, "message": "Worker changed. Refresh the roster and confirm consent again."}
+            elif (set(worker) != {"new"} or not isinstance(worker["new"], dict)
+                  or not isinstance(worker["new"].get("name"), str) or not worker["new"]["name"].strip()):
+                return {"ok": False, "message": "Choose one current worker or enter a new name."}
+            return self._capture_enrollment(sup, worker, age)
+        finally:
+            self.enrollment_lock.release()
+
+    def _send_enrollment(self, sup: dict, request: dict, payload: dict) -> dict:
+        unknown = {"ok": False, "message": "Check the previous enrollment before retrying. Verify its reference in the dashboard."}
+        try:
+            r = self.api.post("/enroll/revision", {
+                **payload, "supervisorPin": sup["pin"], "supervisorId": sup["id"],
+                "requestKey": request["requestKey"], "kioskId": request["kioskId"],
+            })
+        except ApiError as e:
+            # Only a conclusive refusal of the original submission permits immediate recapture.
+            if not payload.get("recover") and e.status in (400, 401, 403, 409, 413, 422, 429):
+                self.store.set_meta("enrollment_request", None)
+                return {"ok": False, "message": ENROLL_ERRORS.get(e.code, "Enrollment refused. Check the roster and kiosk version.")}
+            return unknown
+        if not isinstance(r, dict):
+            return unknown
+        if payload.get("recover") and not request.get("pendingId") and r.get("status") == "cancelled":
+            self.store.set_meta("enrollment_request", None)
+            return {"ok": True, "message": "The previous request did not commit and is cancelled. Confirm consent before recapture."}
+        ref, status = r.get("pendingId"), r.get("status")
+        if (not isinstance(ref, str) or not ref.strip() or status not in ("pending", "approved", "rejected", "expired")
+                or request.get("pendingId", ref) != ref):
+            return unknown
+        self.store.set_meta("enrollment_request", {**request, "pendingId": ref})
+        message = ENROLL_PENDING if status == "pending" else f"Enrollment is {status}."
+        return {"ok": True, "pendingId": ref, "message": f"{message} Reference {ref}"}
+
+    def _capture_enrollment(self, sup: dict, worker: dict, consent_age_ms: int) -> dict:
         """Kiosk enrollment (online only): capture good frames, send embeddings, server checks the PIN."""
         E = constants()["enrollment"]
         if not self.kit:
@@ -300,21 +362,16 @@ class Kiosk:
             time.sleep(E["captureSpacingMs"] / 1000)
         if len(embs) < E["captureFrames"]:
             return {"ok": False, "message": hint or "Could not see a face. Try again."}
-        body = {"requestKey": str(uuid.uuid4()), "supervisorId": sup["id"], "supervisorPin": sup["pin"],
-                "worker": worker, "embeddings": [base64.b64encode(e.tobytes()).decode() for e in embs],
-                "modelVersion": self.kit.pipeline.model_version,
-                "consentAgeMs": int(consent_age_ms + (self.clock() - t0) * 1000)}
-        try:
-            r = self.api.post("/enroll/verified", body)
-        except ApiError as e:
-            return {"ok": False, "message": ENROLL_ERRORS.get(e.code if e.status else "NETWORK",
-                                                              "Enrollment failed. Try again.")}
-        if isinstance(r, dict) and r.get("status") == "pending":  # R-PIN-04: another supervisor or an admin approves it in the dashboard
-            reference = r.get("pendingId")
-            if not isinstance(reference, str) or not reference.strip():
-                return {"ok": False, "message": "Missing enrollment reference. Check the dashboard before retrying."}
-            return {"ok": True, "message": f"{ENROLL_PENDING} Reference {reference}"}
-        return {"ok": False, "message": "Enrollment was not confirmed. Check the dashboard before retrying."}
+        age = int(consent_age_ms + (self.clock() - t0) * 1000)
+        if age > E["consentMaxAgeMs"] or self.supervisor(sup["token"]) is not sup:
+            return {"ok": False, "message": "Session or consent expired. Confirm both again."}
+        request = {"requestKey": str(uuid.uuid4()), "kioskId": self.settings["kioskId"], "supervisorId": sup["id"]}
+        # Write before sending so even a crash after commit can recover the original reference.
+        self.store.set_meta("enrollment_request", request)
+        return self._send_enrollment(sup, request, {
+            "worker": worker, "embeddings": [base64.b64encode(e.tobytes()).decode() for e in embs],
+            "modelVersion": self.kit.pipeline.model_version, "consentAgeMs": age,
+        })
 
     # ------------------------------------------------------------------ display
     def display(self) -> dict:

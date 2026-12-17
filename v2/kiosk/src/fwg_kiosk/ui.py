@@ -40,35 +40,83 @@ h2{margin:8px 0}.row{display:flex;flex-wrap:wrap;align-items:center}
 <button onclick="manual('in')">Clock in</button><button onclick="manual('out')">Clock out</button></div>
 <h2>Enroll a face</h2><div class="row"><select id="ew"></select><input id="nn" placeholder="or new name">
 <input id="nd" placeholder="department (optional)"><input id="ne" placeholder="employee ID (optional)"></div>
-<label class="row"><input type="checkbox" id="consent" onchange="consentAt=performance.now()">
+<label class="row"><input type="checkbox" id="consent">
 The worker agrees to have a face template saved for clocking in.</label>
-<button onclick="enroll()">Look at the camera and start</button>
+<button id="capture" onclick="enroll()">Look at the camera and start</button>
+<button id="recover" onclick="enroll(true)">Check previous enrollment</button>
+<div class="msg" id="reference"></div>
+<button hidden id="ack" onclick="enroll(true,pendingRef)">Reference recorded</button>
 <div class="msg" id="supmsg"></div><div id="adm"></div><button onclick="leave()">Done</button></div></div>
 <script>
-let tok=null,consentAt=0;const $=id=>document.getElementById(id);
+let tok=null;const $=id=>document.getElementById(id);
 const keys=$('keys');[1,2,3,4,5,6,7,8,9,'⌫',0,'C'].forEach(k=>{const b=document.createElement('button');
 b.textContent=k;b.onclick=()=>{const p=$('pin');p.value=k==='C'?'':k==='⌫'?p.value.slice(0,-1):(p.value+k).slice(0,8)};keys.append(b)});
 function tick(){$('clock').textContent=new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}
 setInterval(tick,1000);tick();
 async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json',
 'X-Session':tok||''},body:JSON.stringify(b||{})});return r.json()}
-function resetSup(){$('consent').checked=false;consentAt=0;for(const id of ['w','ew','nn','nd','ne'])$(id).value=''}
+function resetSup(){invalidateConsent();showReference(null);for(const id of ['w','ew','nn','nd','ne'])$(id).value=''}
 function openPad(){$('pin').value='';$('pinmsg').textContent='';$('pad').style.display='flex'}
 function closePad(){$('pad').style.display='none'}
 async function sendPin(){const r=await post('/pin',{pin:$('pin').value});$('pin').value='';
 if(!r.ok){$('pinmsg').textContent=r.message;return}tok=r.token;closePad();$('supname').textContent='Supervisor: '+r.name;
 const ws=(await post('/workers')).workers||[];for(const s of [$('w'),$('ew')]){s.replaceChildren(new Option('Choose a worker',''),
-...ws.map(w=>new Option(`${w.name} · ${w.department||'Unknown department'} · ${w.employee_id?'ID '+w.employee_id+' · ':''}Worker ${w.worker_id}${w.active?'':' (inactive)'}`,w.worker_id)))}
+...ws.map(w=>{
+ const option=new Option(`${w.name} · ${w.department||'Unknown department'} · ${w.employee_id?'ID '+w.employee_id+' · ':''}Worker ${w.worker_id}${w.active?'':' (inactive)'}`,w.worker_id);
+ option.dataset.sequence=String(w.sequence);
+ if(s.id==='ew')option.disabled=!w.active||!Number.isSafeInteger(w.sequence)||w.sequence<1;
+ return option;
+}))}
 resetSup();$('supmsg').textContent='';$('sup').style.display='flex'}
 async function manual(t){if(!$('w').value){$('supmsg').textContent='Choose a worker first.';return}
 const r=await post('/manual',{workerId:$('w').value,type:t});$('supmsg').textContent=r.message}
-async function enroll(){if(!$('consent').checked){$('supmsg').textContent='Tick the consent box first.';return}
-if($('ew').value&&['nn','nd','ne'].some(id=>$(id).value.trim())){$('supmsg').textContent='Choose an existing worker or enter a new one. Clear the other fields.';return}
-const w=$('ew').value?{id:$('ew').value}:{new:{name:$('nn').value.trim(),department:$('nd').value.trim(),employeeId:$('ne').value.trim()||null}};
-if(!w.id&&!w.new.name){$('supmsg').textContent='Choose a worker or type a name.';return}
-$('supmsg').textContent='Hold still and look at the camera…';
-const r=await post('/enroll/submit',{worker:w,consentAgeMs:Math.round(performance.now()-consentAt)});$('supmsg').textContent=r.message;
-if(r.ok)resetSup()}
+const enrollmentFields=['ew','nn','nd','ne'];
+let witnessed=null, busy=false, pendingRef=null;
+function invalidateConsent(){$('consent').checked=false;witnessed=null}
+for(const id of enrollmentFields)$(id).oninput=$(id).onchange=invalidateConsent;
+function target(){
+ const selected=$('ew').value, [name,department,employeeId]=['nn','nd','ne'].map(id=>$(id).value.trim());
+ if(selected){
+  const sequence=Number($('ew').selectedOptions[0].dataset.sequence);
+  if(name||department||employeeId||!Number.isSafeInteger(sequence)||sequence<1)return null;
+  return {id:selected,sequence};
+ }
+ return name?{new:{name,department,employeeId:employeeId||null}}:null;
+}
+$('consent').onchange=()=>{
+ const worker=target();
+ if(!$('consent').checked||!worker){
+  if(!worker)$('supmsg').textContent='Choose one current worker or enter a new name before confirming consent.';
+  invalidateConsent();return;
+ }
+ witnessed={worker,at:performance.now()};
+};
+function showReference(ref){
+ pendingRef=ref;$('ack').hidden=!ref;
+ $('reference').textContent=ref?'Enrollment reference '+ref:'';
+}
+async function enroll(recover=false,ack=null){
+ if(busy)return;
+ if(!recover&&(!witnessed||!$('consent').checked||JSON.stringify(witnessed.worker)!==JSON.stringify(target()))){
+  invalidateConsent();$('supmsg').textContent='Review the worker and confirm consent first.';return;
+ }
+ const session=tok;
+ const payload=recover?{ack}:{worker:witnessed.worker,consentAgeMs:Math.round(performance.now()-witnessed.at)};
+ busy=true;invalidateConsent();
+ const controls=[...enrollmentFields,'consent','capture','recover','ack'].map($);
+ controls.forEach(e=>e.disabled=true);
+ $('supmsg').textContent=recover?'Checking previous enrollment…':'Hold still and look at the camera…';
+ try{
+  const r=await post(recover?'/enroll/recover':'/enroll/submit',payload);
+  if(tok!==session)return;
+  $('supmsg').textContent=r.message;
+  if(r.ok){resetSup();showReference(r.pendingId||null)}
+ }catch{
+  if(tok===session)$('supmsg').textContent='Check the previous enrollment before retrying.';
+ }finally{
+  busy=false;controls.forEach(e=>e.disabled=false);
+ }
+}
 async function leave(){await post('/exit');tok=null;resetSup();$('sup').style.display='none'}
 new EventSource('/events').onmessage=ev=>{const d=JSON.parse(ev.data);document.body.className=d.kind;
 $('title').textContent=d.title;$('detail').textContent=d.detail;$('kiosk').textContent=d.kiosk;$('status').textContent=d.status;
@@ -150,8 +198,10 @@ def serve(kiosk, port: int, host: str = "127.0.0.1") -> ThreadingHTTPServer:
                 return self._json({"workers": kiosk.store.workers()})
             if self.path == "/manual":
                 return self._json(kiosk.manual_punch(sup, str(body.get("workerId", "")), body.get("type")))
-            if self.path == "/enroll/submit":
-                return self._json(kiosk.enroll(sup, body.get("worker") or {}, int(body.get("consentAgeMs") or 0)))
+            if self.path in ("/enroll/submit", "/enroll/recover"):
+                if not isinstance(body, dict):
+                    return self._json({"ok": False, "message": "Bad request."}, 400)
+                return self._json(kiosk.enrollment(sup, body, recover=self.path == "/enroll/recover"))
             self._json({"error": "not found"}, 404)
 
         def _events(self):

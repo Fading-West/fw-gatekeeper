@@ -250,9 +250,9 @@ def test_non_200_on_punches_keeps_rows_pending(fake, store, api):
 
 
 def test_enroll_errors_surface_code(fake, api):
-    fake.fail["/enroll/verified"] = [409]
+    fake.fail["/enroll/revision"] = [409]
     try:
-        api.post("/enroll/verified", {})
+        api.post("/enroll/revision", {})
     except ApiError as e:
         assert e.status == 409 and e.code == "RECEIPT_UNKNOWN"
     else:

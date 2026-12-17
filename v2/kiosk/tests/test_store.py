@@ -176,7 +176,7 @@ def test_no_image_columns(store):
 def test_sparse_full_refresh_retains_only_same_worker_metadata(store):
     old = dict(roster_row("old", unit(1)), employeeId="0001")
     store.apply_roster("full", [old, roster_row("removed", unit(2))])
-    rows = [roster_row("old", None, active=False), roster_row("other", None)]
+    rows = [roster_row("old", None, active=False, seq=3), roster_row("other", None, seq=4)]
     for row in rows:
         row["name"] = "Same"
         del row["department"], row["employeeId"]

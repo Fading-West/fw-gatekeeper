@@ -177,21 +177,33 @@ Check: the measured false-accept and false-reject rates are accepted by the owne
 ### Version and export checks before parallel use
 
 Pause imports, worker edits and enrollment during version changes. Require matched importer
-and backend protocol `sparse-workers-v1`. A changed roster or interrupted run needs a fresh
+and backend protocol `sparse-workers-v2`. A changed roster or interrupted run needs a fresh
 dry run and review of earlier committed batches. Each connected ID transfer is atomic.
 An oversized group stops planning. Reconcile it with the owner before retrying.
 
 Use a dashboard that sends the worker revision and verifies the full kiosk reference.
-Kiosks must support `/enroll/verified`. Reject and recapture older pending requests or
-requests with changed targets. Check namesakes with the submitting supervisor. For existing
+Kiosks must support `/enroll/revision`. Keep both older enrollment routes blocked.
+While enrollment and approvals are paused, run the internal `kioskEnrollments:protectPending`
+mutation with empty arguments repeatedly until it returns `protected: 0`. Each transaction
+moves at most 100 old open records to `awaiting_review` with an audit entry. It preserves
+the original target, scans, consent witness and expiry. Missing or changed target revisions
+still require rejection and recapture. Check outstanding kiosk references before switching.
+A lost response requires “Check previous enrollment” on the original kiosk with the same
+supervisor. Record the recovered reference before acknowledging it. If the original
+supervisor is unavailable, hold enrollment there for authorized reconciliation. Check namesakes with the submitting supervisor. For existing
 workers confirm the stable worker ID. Attendance uploads and roster sync keep their routes.
 
-For a V2 software rollback retain the optional `pendingEnrollments.targetSequence` validator,
+For a V2 software rollback keep the current enrollment and purge handlers, expiration cron,
+revision checks, `awaiting_review` validator, cancellation table and index, SQLite metadata,
+the optional `pendingEnrollments.targetSequence` validator,
 the ShiftBoard ledger, indexes, audit and compatible receipt reader. Neither the worker
 table nor kiosk SQLite needs a data rewrite. Preserve the exact approved projection,
 including omitted versus null fields. An older writer can refuse sparse retries even if
 it reads the receipt. Retirement preserves bindings and may be blocked by activity or drift.
-Keep incompatible writers paused. An older dashboard can also require a department to save.
+Keep incompatible writers paused. Older handlers cannot approve protected rows, but can
+create new unprotected requests or overwrite templates. Never restore those writers.
+Reject stale roster receipts and investigate revision regressions before resuming sync.
+Review ambiguous formula prefixes in V1 identifiers against the original export. An older dashboard can also require a department to save.
 
 Both default exports keep their existing filenames and eight fields with Note last.
 Use **Download with worker IDs** for the nine-column dashboard file

@@ -6,11 +6,11 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { csvCell } from "../domain/csv";
+import { csvCell, needsFormulaGuard } from "../domain/csv";
 import { addDays } from "../domain/time";
 import { callFor, parseFlags, resolveTarget, type Call } from "./import-v1";
 
-export type V1Hours = { date: string; workerId: string; name: string; employeeId: string; hasEmployeeColumn?: boolean; hours: number | null; note: string };
+export type V1Hours = { date: string; workerId: string; name: string; employeeId: string; hasEmployeeColumn?: boolean; ambiguousEmployeeId?: boolean; hours: number | null; note: string };
 export type V2Hours = { factoryDate: string; workerId: string; legacyId: string | null; name: string; employeeId: string | null; hoursMs: number | null; withheld: string[] };
 export type Compared = {
   date: string; v1WorkerId: string | null; v2WorkerId: string | null; name: string; employeeId: string; v1: number | null; v2: number | null; diff: number | null;
@@ -55,9 +55,13 @@ export function readV1Csv(text: string, date: string): V1Hours[] {
   };
   const [worker, hours, note, id] = ["Worker", "Hours", "Note", "Worker ID"].map(col);
   const emp = header.indexOf("Employee ID");
-  const strip = (s: string) => s.replace(/^'/, ""); // v1 csvField prefixes formula-like text with '
+  // The V1 guard is not reversible. A literal apostrophe before a formula prefix
+  // produces the same bytes as a guarded value. Preserve the ID and require review.
+  const guarded = (s: string) => s.startsWith("'") && needsFormulaGuard(s.slice(1));
+  const displayName = (s: string) => guarded(s) ? s.slice(1) : s;
   return rows.map((r) => ({
-    date, hasEmployeeColumn: emp >= 0, workerId: r[id], name: strip(r[worker] ?? ""), employeeId: strip(r[emp] ?? "").trim(),
+    date, hasEmployeeColumn: emp >= 0, workerId: r[id], name: displayName(r[worker] ?? ""),
+    employeeId: (r[emp] ?? "").trim(), ambiguousEmployeeId: guarded(r[emp] ?? ""),
     hours: r[hours]?.trim() ? Number(r[hours]) : null, note: r[note] ?? "",
   }));
 }
@@ -71,7 +75,8 @@ export function compareHours(v1: V1Hours[], v2: V2Hours[]): Compared[] {
     const key = JSON.stringify([r.date, "v1", r.workerId]);
     if (!r.workerId?.trim() || out.has(key)) throw new Error("Missing or duplicate V1 worker-day identity.");
     if (r.hasEmployeeColumn === false) missingColumn.add(key);
-    out.set(key, { identityWarning: false, date: r.date, v1WorkerId: r.workerId, v2WorkerId: null, name: r.name, employeeId: r.employeeId, v1: round(r.hours), v2: null, diff: null, status: "only in v1", note: r.note ? `v1: ${r.note}` : "" });
+    out.set(key, { identityWarning: !!r.ambiguousEmployeeId, date: r.date, v1WorkerId: r.workerId, v2WorkerId: null, name: r.name, employeeId: r.employeeId, v1: round(r.hours), v2: null, diff: null, status: "only in v1", note: [r.note && "v1: " + r.note,
+      r.ambiguousEmployeeId && "ambiguous V1 employee ID prefix"].filter(Boolean).join("; ") });
   }
   const seen = new Set<string>();
   for (const r of v2) {
@@ -93,7 +98,7 @@ export function compareHours(v1: V1Hours[], v2: V2Hours[]): Compared[] {
     row.v2WorkerId = r.workerId;
     // Keep the V1 label (even blank) for matched rows. Never construct a hybrid roster.
     const currentId = r.employeeId?.trim() ?? "";
-    row.identityWarning = !missingColumn.has(key) && row.employeeId.trim().toUpperCase() !== currentId.toUpperCase();
+    row.identityWarning ||= !missingColumn.has(key) && row.employeeId.trim().toUpperCase() !== currentId.toUpperCase();
     row.v2 = hours;
     row.diff = row.v1 !== null && hours !== null ? round(hours - row.v1) : null;
     row.status = row.v1 === hours ? "match" : "differs";

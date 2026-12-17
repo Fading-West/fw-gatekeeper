@@ -9,8 +9,26 @@ import { AS, audit, fail, memberActor, memberName, requireMember } from "./lib";
 import { insertWorker, writeTemplate } from "./workers";
 
 const EXPIRE_BATCH = 100;
+const openStates = ["pending", "awaiting_review"] as const;
+
+// Old approval code requires status === "pending". Move existing open rows out
+// of its reach before enabling writers. Never infer a missing selection revision.
+export const protectPending = internalMutation({
+  args: {},
+  handler: async ctx => {
+    const rows = await ctx.db.query("pendingEnrollments")
+      .withIndex("by_status_expires", q => q.eq("status", "pending")).take(EXPIRE_BATCH);
+    for (const row of rows) {
+      await ctx.db.patch(row._id, { status: "awaiting_review" });
+      await audit(ctx, { actor: { kind: "system" }, action: "kioskEnrollments.protect",
+        targetTable: "pendingEnrollments", targetId: row._id });
+    }
+    return { protected: rows.length };
+  },
+});
 
 function verifiedTarget(p: Doc<"pendingEnrollments">, worker: Doc<"workers"> | null) {
+  if (p.status !== "awaiting_review" || !p.template) return false;
   if (p.newWorker) return p.workerId === null && p.targetSequence === null;
   return worker !== null && worker.active && p.targetSequence === worker.rosterSequence;
 }
@@ -19,7 +37,8 @@ export const list = query({
   args: {},
   handler: async (ctx): Promise<PendingEnrollmentView[]> => {
     const me = await requireMember(ctx, AS);
-    const rows = await ctx.db.query("pendingEnrollments").withIndex("by_status_expires", (q) => q.eq("status", "pending")).collect();
+    const rows = (await Promise.all(openStates.map(status =>
+      ctx.db.query("pendingEnrollments").withIndex("by_status_expires", q => q.eq("status", status)).collect()))).flat();
     const out: PendingEnrollmentView[] = [];
     for (const p of rows) {
       const w = p.workerId ? await ctx.db.get(p.workerId) : null;
@@ -40,7 +59,7 @@ export const list = query({
 async function getPending(ctx: MutationCtx, id: Id<"pendingEnrollments">) {
   const p = await ctx.db.get(id);
   if (!p) fail("NOT_FOUND", "This enrollment was not found.");
-  if (p.status !== "pending") fail("INVALID_ARGUMENT", `This enrollment was already ${p.status}.`);
+  if (p.status !== "pending" && p.status !== "awaiting_review") fail("INVALID_ARGUMENT", `This enrollment was already ${p.status}.`);
   return p;
 }
 
@@ -89,8 +108,12 @@ export const expire = internalMutation({
   returns: v.null(),
   handler: async (ctx) => {
     const now = Date.now();
-    const rows = await ctx.db.query("pendingEnrollments")
-      .withIndex("by_status_expires", (q) => q.eq("status", "pending").lte("expiresAt", now)).take(EXPIRE_BATCH);
+    const rows: Doc<"pendingEnrollments">[] = [];
+    for (const status of openStates) {
+      if (rows.length === EXPIRE_BATCH) break;
+      rows.push(...await ctx.db.query("pendingEnrollments")
+        .withIndex("by_status_expires", q => q.eq("status", status).lte("expiresAt", now)).take(EXPIRE_BATCH - rows.length));
+    }
     for (const p of rows) {
       await ctx.db.patch(p._id, { status: "expired", template: null, decidedAt: now });
       await audit(ctx, { actor: { kind: "system" }, action: "kioskEnrollments.expire", targetTable: "pendingEnrollments", targetId: p._id, details: decided(p) });

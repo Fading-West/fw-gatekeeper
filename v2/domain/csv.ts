@@ -13,8 +13,12 @@ export const WITHHELD_TEXT: Record<WithheldReason, string> = {
 };
 
 /** Leading whitespace is kept behind the marker: some importers skip it before looking for "=" (v1 src/lib/csv.ts). */
+export function needsFormulaGuard(value: string): boolean {
+  return /^\s*[=+\-@＝＋－＠]/u.test(value) || /^[\t\r\n]/.test(value);
+}
+
 export function csvCell(value: string): string {
-  const safe = /^\s*[=+\-@＝＋－＠]/u.test(value) || /^[\t\r\n]/.test(value) ? `'${value}` : value;
+  const safe = needsFormulaGuard(value) ? `'${value}` : value;
   return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 

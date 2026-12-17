@@ -197,6 +197,11 @@ export default defineSchema({
     .index("by_enroll_request_key", ["enrollRequestKey"])
     .index("by_legacy_id", ["legacyId"]),
 
+  // A recovery that found no commit fences a delayed original request.
+  cancelledEnrollmentKeys: defineTable({
+    kioskId: v.id("kiosks"), requestKey: v.string(), supervisorId: v.id("members"), cancelledAt: v.number(),
+  }).index("by_kiosk_request_key", ["kioskId", "requestKey"]),
+
   /** A kiosk enrollment waiting for a second member's approval (R-PIN-04). Not in the roster, never matched. */
   pendingEnrollments: defineTable({
     kioskId: v.id("kiosks"),
@@ -210,7 +215,7 @@ export default defineSchema({
     newWorker: nullable(v.object({ name: v.string(), employeeId: nullable(v.string()), department: v.string() })),
     /** Mean template; null once decided (approval moves it to the worker). */
     template: nullable(v.object({ embedding: v.array(v.float64()), modelVersion: v.string(), consentAt: v.number(), kept: v.array(v.number()) })),
-    status: v.union(v.literal("pending"), v.literal("approved"), v.literal("rejected"), v.literal("expired")),
+    status: v.union(v.literal("pending"), v.literal("awaiting_review"), v.literal("approved"), v.literal("rejected"), v.literal("expired")),
     submittedAt: v.number(),
     expiresAt: v.number(),
     decidedAt: nullable(v.number()),

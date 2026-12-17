@@ -4,7 +4,7 @@ import { C, type WorkerDetail } from "../../../domain";
 import Enroll from "./Enroll";
 import Worker from "./Worker";
 
-const worker = { workerId: "sample", name: "Worker A", active: true, assignmentToday: "none" } as WorkerDetail;
+const worker = { workerId: "sample", rosterSequence: 7, name: "Worker A", active: true, assignmentToday: "none" } as WorkerDetail;
 const mocks = vi.hoisted(() => ({ save: vi.fn(), load: vi.fn() }));
 vi.mock("convex/react", () => ({
   useQuery: (_ref: unknown, args: { date?: string }) => args.date ? worker : [],
@@ -89,7 +89,7 @@ it.each(["consistent", "inconsistent"])("checks consent and handles %s synthetic
     const unit = Array(C.face.recognizer.embeddingDim).fill(0);
     unit[0] = 1;
     expect(mocks.save).toHaveBeenCalledExactlyOnceWith({
-      workerId: worker.workerId, modelVersion: "synthetic",
+      workerId: worker.workerId, expectedSequence: 7, modelVersion: "synthetic",
       embeddings: Array(C.enrollment.captureFrames).fill(unit),
       consentAgeMs: C.enrollment.captureFrames * C.enrollment.captureSpacingMs,
     });
@@ -189,5 +189,17 @@ it("releases the stream on preview playback failure", async () => {
   await click("Start camera");
   expect(stop).toHaveBeenCalledOnce();
   expect(JSON.stringify(tree.toJSON())).toContain("preview couldn't start");
+  expect(mocks.save).not.toHaveBeenCalled();
+});
+
+it("drops consent when a namesake or another revision appears", async () => {
+  const show = (w: WorkerDetail) => <Enroll worker={w} onClose={vi.fn()} />;
+  await act(async () => { tree = create(show(worker)); });
+  for (const next of [{ ...worker, rosterSequence: 8 }, { ...worker, workerId: "other" as WorkerDetail["workerId"], rosterSequence: 8 }]) {
+    await act(async () => tree.root.findByType("input").props.onChange({ target: { checked: true } }));
+    await act(async () => tree.update(show(next)));
+    expect(tree.root.findByType("input").props.checked).toBe(false);
+    expect(tree.root.findAllByType("button").find(b => b.children.includes("Start camera"))!.props.disabled).toBe(true);
+  }
   expect(mocks.save).not.toHaveBeenCalled();
 });

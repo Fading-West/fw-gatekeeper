@@ -12,7 +12,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { comparePunches, isSupportedSchedule, pairPunches, resolveSchedule } from "../domain/engine";
 import { addDays, factoryDateOf, wallTimeOf } from "../domain/time";
 import type { EffectivePunch, Id, PunchRef, ScheduleDef } from "../domain/types";
-import { IMPORT_PROTOCOL, type ImportRoster, parseV1Days, parseV1Timestamp, V1_KIOSK_DIRECTION } from "../domain/v1";
+import { IMPORT_MAX_BYTES as MAX_BYTES, IMPORT_MAX_ROWS as MAX_ROWS, IMPORT_PROTOCOL, type ImportRoster, parseV1Days, parseV1Timestamp, V1_KIOSK_DIRECTION } from "../domain/v1";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type Call = (fn: string, args: Record<string, unknown>) => Promise<any>;
@@ -25,8 +25,6 @@ type Row = Record<string, any>;
  * case is about 50 index ranges per row (a dry-run punch after a department change), so 25 rows use about 1,300 of
  * Convex's 4,096 per transaction. Connected employee ID transfers must fit in one batch.
  */
-const MAX_ROWS = 25;
-const MAX_BYTES = 90_000; // stays under the OS limit for one `npx convex run` argument
 const TABLES = ["workers", "schedules", "kiosks", "attendance", "corrections"] as const;
 type Table = (typeof TABLES)[number];
 const SUNDAY = "2026-01-04";
@@ -426,6 +424,7 @@ export async function runImport(opts: { dir: string; actorEmail: string; dryRun?
   const data = prepare(opts.dir);
   if (data.workers.some(w => typeof w.name !== "string" || !w.name.trim())) throw new Error("Missing worker name in V1 export.");
   if (data.workers.some(w => typeof w.active !== "boolean")) throw new Error("Missing worker status in V1 export.");
+  if (data.workers.some(w => !Number.isFinite(w._creationTime))) throw new Error("Missing worker creation time in V1 export.");
   const { timezone, timezoneLocked, protocol } = await opts.call("importV1:status", {});
   if (protocol !== IMPORT_PROTOCOL) throw new Error("Incompatible import protocol. Use a matching importer and backend.");
   const roster: ImportRoster = await opts.call("importV1:employeeIds", { protocol });

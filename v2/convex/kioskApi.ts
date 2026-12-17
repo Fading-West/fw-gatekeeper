@@ -310,7 +310,8 @@ export const enrollBegin = internalMutation({
     const s = await begin(ctx, a);
     if (!s) return UNAUTHORIZED;
     const b = a.body;
-    if (!isStr(b?.requestKey) || !isStr(b?.supervisorPin, 16) || !b?.worker || typeof b.worker !== "object") return INVALID("enroll request is not valid");
+    if (b?.kioskId !== s.kiosk._id) return INVALID("refresh kiosk settings before enrollment");
+    if (!isStr(b?.requestKey) || !isStr(b?.supervisorPin, 16) || (b.recover !== true && (!b.worker || typeof b.worker !== "object"))) return INVALID("enroll request is not valid");
     const sup = await activeSupervisor(ctx, b.supervisorId);
     if (!sup || !sup.kioskPin) return err(403, "PIN_INVALID", "Supervisor PIN is not correct.");
     if ((sup.pinFailures?.lockedUntil ?? 0) > s.now) return err(429, "PIN_LOCKED", "Too many wrong PINs. Try again in 5 minutes.");
@@ -320,7 +321,7 @@ export const enrollBegin = internalMutation({
 
 const APPROVAL_MESSAGE = `Saved. It waits for approval in the dashboard by another supervisor or an admin (within ${C.enrollment.kioskApprovalDays} days).`;
 const pendingBody = (p: Doc<"pendingEnrollments">) =>
-  ({ status: p.status, pendingId: p._id, workerId: p.workerId, expiresAt: p.expiresAt, message: APPROVAL_MESSAGE });
+  ({ status: p.status === "awaiting_review" ? "pending" : p.status, pendingId: p._id, workerId: p.workerId, expiresAt: p.expiresAt, message: APPROVAL_MESSAGE });
 
 /**
  * Step 2: record the PIN result (R-PIN-02/04); on success replay, or check the scans and store a pending enrollment.
@@ -328,7 +329,7 @@ const pendingBody = (p: Doc<"pendingEnrollments">) =>
  * Throws ConvexError on template errors.
  */
 export const enrollFinish = internalMutation({
-  args: { ...routeArgs, pinOk: v.boolean(), embeddings: v.array(v.array(v.float64())) },
+  args: { ...routeArgs, pinOk: v.boolean(), checkedPinHash: v.string(), embeddings: v.array(v.array(v.float64())) },
   handler: async (ctx, a): Promise<HttpResult> => {
     const s = await begin(ctx, a);
     if (!s) return UNAUTHORIZED;
@@ -336,6 +337,8 @@ export const enrollFinish = internalMutation({
     const sup = await activeSupervisor(ctx, b.supervisorId);
     if (!sup) return err(403, "PIN_INVALID", "Supervisor PIN is not correct.");
     if ((sup.pinFailures?.lockedUntil ?? 0) > s.now) return err(429, "PIN_LOCKED", "Too many wrong PINs. Try again in 5 minutes.");
+    if (b.kioskId !== s.kiosk._id) return INVALID("kiosk changed during enrollment");
+    if (!sup.kioskPin || sup.kioskPin.hash !== a.checkedPinHash) return err(403, "PIN_INVALID", "Supervisor PIN changed.");
     if (!a.pinOk) {
       const count = (sup.pinFailures?.lockedUntil ? 0 : sup.pinFailures?.count ?? 0) + 1;
       const locked = count >= C.pin.maxFailedAttempts;
@@ -343,9 +346,30 @@ export const enrollFinish = internalMutation({
       return locked ? err(429, "PIN_LOCKED", "Too many wrong PINs. Try again in 5 minutes.") : err(403, "PIN_INVALID", "Supervisor PIN is not correct.");
     }
     if (sup.pinFailures) await ctx.db.patch(sup._id, { pinFailures: null });
+    const prior = await ctx.db.query("pendingEnrollments")
+      .withIndex("by_kiosk_request_key", q => q.eq("kioskId", s.kiosk._id).eq("requestKey", b.requestKey)).unique();
+    const cancelled = await ctx.db.query("cancelledEnrollmentKeys")
+      .withIndex("by_kiosk_request_key", q => q.eq("kioskId", s.kiosk._id).eq("requestKey", b.requestKey)).unique();
+    if ((prior && prior.supervisorId !== sup._id) || (cancelled && cancelled.supervisorId !== sup._id)) {
+      return INVALID("enrollment supervisor changed");
+    }
+    if (b.recover === true) {
+      if (b.worker !== undefined || b.embeddings !== undefined) return INVALID("recovery takes no capture");
+      if (prior) return ok(pendingBody(prior));
+      // Both reads and the cancellation share the submission transaction's conflict set.
+      if (!cancelled) await ctx.db.insert("cancelledEnrollmentKeys", {
+        kioskId: s.kiosk._id, supervisorId: sup._id, requestKey: b.requestKey, cancelledAt: s.now,
+      });
+      return ok({ status: "cancelled" });
+    }
+    if (cancelled) return err(409, "CANCELLED", "Request was cancelled during recovery.");
     const target = b.worker;
-    if (!target || typeof target !== "object" || Object.keys(target).length !== 1 ||
-        !("id" in target || "new" in target)) return INVALID("choose exactly one enrollment target");
+    if (!target || typeof target !== "object" || Array.isArray(target) ||
+        !("new" in target ? Object.keys(target).length === 1 :
+          Object.keys(target).length === 2 && typeof target.id === "string" &&
+          Number.isSafeInteger(target.sequence) && target.sequence > 0)) {
+      return INVALID("choose a new worker or one existing worker and its revision");
+    }
     let newWorker: Doc<"pendingEnrollments">["newWorker"] = null;
     if ("new" in target) {
       const n = target.new;
@@ -357,11 +381,9 @@ export const enrollFinish = internalMutation({
       newWorker = { name: requireText(n.name, "Name"), employeeId: normalizeEmployeeId(n.employeeId), department: normalizeDepartment(n.department) };
     }
     // A replay must identify the same target even after a new worker has been approved.
-    const prior = await ctx.db.query("pendingEnrollments")
-      .withIndex("by_kiosk_request_key", (q) => q.eq("kioskId", s.kiosk._id).eq("requestKey", b.requestKey)).unique();
     if (prior) {
       if (prior.supervisorId !== sup._id || canonicalJson(prior.newWorker) !== canonicalJson(newWorker) ||
-          (!newWorker && prior.workerId !== target.id)) return INVALID("enrollment target changed on retry");
+          (!newWorker && (prior.workerId !== target.id || prior.targetSequence !== target.sequence))) return INVALID("enrollment target changed on retry");
       return ok(pendingBody(prior));
     }
     if (!isNum(b.consentAgeMs) || typeof b.modelVersion !== "string") return INVALID("consentAgeMs and modelVersion are required");
@@ -375,12 +397,13 @@ export const enrollFinish = internalMutation({
       if (!worker) return INVALID("worker is not known");
       requireActiveForEnroll(worker);
       workerId = worker._id;
+      if (worker.rosterSequence !== target.sequence) return err(409, "STALE_TARGET", "Refresh the roster and confirm consent again.");
       targetSequence = worker.rosterSequence;
     }
     const t = buildTemplate({ modelVersion: b.modelVersion, embeddings: a.embeddings, consentAgeMs: b.consentAgeMs });
     const pendingId = await ctx.db.insert("pendingEnrollments", {
       kioskId: s.kiosk._id, requestKey: b.requestKey, supervisorId: sup._id, workerId, newWorker, targetSequence,
-      template: { ...t, consentAt: s.now - b.consentAgeMs }, status: "pending", submittedAt: s.now,
+      template: { ...t, consentAt: s.now - b.consentAgeMs }, status: "awaiting_review", submittedAt: s.now,
       expiresAt: s.now + C.enrollment.kioskApprovalDays * 86_400_000, decidedAt: null, decidedBy: null,
     });
     await audit(ctx, {

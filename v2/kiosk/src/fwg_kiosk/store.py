@@ -80,33 +80,62 @@ class Store:
             self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, json.dumps(value)))
 
     # ------------------------------------------------------------------ roster
-    def apply_roster(self, mode: str, workers: list[dict]) -> None:
-        """One transaction: upsert all; full mode deletes absent workers; inactive rows lose templates."""
+    def apply_roster(self, mode: str, workers: list[dict], receipt_sequence: int | None = None) -> None:
+        """Validate and commit one complete receipt, including its replay watermark."""
+        if mode not in ("full", "delta"):
+            raise ValueError("invalid roster mode")
         with self.tx() as db:
-            # Older senders can omit metadata. Keep only that same worker's
-            # omitted fields, even on a full refresh. Never carry over a template.
-            previous = {}
-            for w in workers:
-                if not isinstance(w["id"], str) or not w["id"].strip() or type(w["active"]) is not bool:
-                    raise ValueError("invalid roster identity or status")
-                if "employeeId" not in w or "department" not in w:
-                    previous[w["id"]] = db.execute(
-                        "SELECT employee_id, department FROM roster WHERE worker_id=?", (w["id"],)).fetchone()
+            previous = {r["worker_id"]: r for r in db.execute("SELECT * FROM roster")}
+            high = self.meta("roster_sequence", max((r["sequence"] for r in previous.values()), default=0))
+            if receipt_sequence is None and mode == "full":
+                receipt_sequence = max((w["sequence"] for w in workers), default=0)
+            if receipt_sequence is not None and (type(receipt_sequence) is not int or receipt_sequence < high):
+                raise ValueError("stale roster receipt")
+            # Remember sparse, disputed labels until this worker gets an explicit correction.
+            # The raw value remains intact. Never guess which namesake owns a label.
+            hidden = set(self.meta("roster_hidden", []))
+            sparse = set(self.meta("roster_sparse", []))
+            old_counts = Counter(r["employee_id"].upper() for r in previous.values() if r["employee_id"])
+            if self.meta("roster_sparse") is None:  # upgrade an existing cache conservatively
+                hidden.update(i for i, r in previous.items() if r["employee_id"] and old_counts[r["employee_id"].upper()] > 1)
+            seen = set()
             if mode == "full":
                 db.execute("DELETE FROM roster")
             for w in workers:
-                prior = previous.get(w["id"])
+                wid, seq = w["id"], w["sequence"]
+                if (not isinstance(wid, str) or not wid.strip() or wid in seen or type(w["active"]) is not bool
+                        or type(seq) is not int or seq < 1 or (receipt_sequence is not None and seq > receipt_sequence)):
+                    raise ValueError("invalid roster identity, status or revision")
+                seen.add(wid)
+                prior = previous.get(wid)
                 employee = w.get("employeeId", prior["employee_id"] if prior else None)
                 department = w.get("department", prior["department"] if prior else None)
                 if any(x is not None and not isinstance(x, str) for x in (employee, department)):
                     raise ValueError("invalid roster metadata")
                 t = w.get("template") if w["active"] else None
-                db.execute(
-                    "INSERT OR REPLACE INTO roster VALUES (?,?,?,?,?,?,?,?)",
-                    (w["id"], w["name"], (employee or "").strip() or None,
-                     (department or "").strip(), int(w["active"]),
-                     w["sequence"], t and t["modelVersion"], t and base64.b64decode(t["embedding"])))
-            db.execute("INSERT OR REPLACE INTO meta VALUES ('roster_applied', 'true')")
+                row = (wid, w["name"], (employee or "").strip() or None, (department or "").strip(),
+                       int(w["active"]), seq, t and t["modelVersion"], t and base64.b64decode(t["embedding"], validate=True))
+                if prior and (seq < prior["sequence"] or (seq == prior["sequence"] and row != tuple(prior))):
+                    raise ValueError("stale or conflicting worker revision")
+                if mode == "delta" and seq <= high and (not prior or seq != prior["sequence"]):
+                    raise ValueError("out-of-order roster delta")
+                if "employeeId" in w:
+                    hidden.discard(wid)
+                    sparse.discard(wid)
+                elif employee:
+                    sparse.add(wid)
+                db.execute("INSERT OR REPLACE INTO roster VALUES (?,?,?,?,?,?,?,?)", row)
+            if mode == "full":
+                hidden.intersection_update(seen)
+                sparse.intersection_update(seen)
+            labels = {i: e.upper() for i, e in db.execute("SELECT worker_id, employee_id FROM roster WHERE employee_id IS NOT NULL")}
+            counts = Counter(labels.values())
+            hidden.update(i for i, label in labels.items() if counts[label] > 1 and (i in sparse or i not in seen))
+            newest = max((w["sequence"] for w in workers), default=0)
+            self.set_meta("roster_hidden", sorted(hidden))
+            self.set_meta("roster_sparse", sorted(sparse))
+            self.set_meta("roster_sequence", max(high, newest, receipt_sequence or 0))
+            self.set_meta("roster_applied", True)
 
     def templates(self, model_version: str) -> dict[str, bytes]:
         rows = self.q("SELECT worker_id, embedding FROM roster WHERE active=1 AND embedding IS NOT NULL"
@@ -114,14 +143,16 @@ class Store:
         return {r["worker_id"]: bytes(r["embedding"]) for r in rows}
 
     def workers(self) -> list[dict]:
-        rows = [dict(r) for r in self.q(
-            "SELECT worker_id, name, employee_id, department, active, embedding IS NOT NULL AS enrolled"
-            " FROM roster ORDER BY name, worker_id")]
+        with self.lock:
+            hidden = set(self.meta("roster_hidden", []))
+            rows = [dict(r) for r in self.q(
+                "SELECT worker_id, name, employee_id, department, active, sequence, embedding IS NOT NULL AS enrolled"
+                " FROM roster ORDER BY name, worker_id")]
         # A sparse sender may report a new holder without explicitly clearing the
         # old one. Hide ambiguous labels until corrected. Still apply deactivations.
         counts = Counter(r["employee_id"].upper() for r in rows if r["employee_id"])
         for row in rows:
-            if row["employee_id"] and counts[row["employee_id"].upper()] > 1:
+            if row["worker_id"] in hidden or (row["employee_id"] and counts[row["employee_id"].upper()] > 1):
                 row["employee_id"] = None
         return rows
 

@@ -14,7 +14,6 @@ type Phase =
   | { kind: "permission" }
   | { kind: "capturing" }
   | { kind: "saving" }
-  | { kind: "done" }
   | { kind: "error"; message: string; retry: "camera" | "capture" | "consent" };
 
 const HINT: Record<QualityIssue, string> = {
@@ -45,6 +44,22 @@ export function modelErrorText(e: unknown): string {
 const { captureFrames, captureSpacingMs, consentMaxAgeMs } = C.enrollment;
 
 export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onClose: () => void }) {
+  const [savedFor, setSavedFor] = useState<string | null>(null);
+  if (savedFor === worker.workerId) return (
+    <div className="mt-3 flex flex-col gap-3">
+      <Notice tone="ok">Face saved for worker {savedFor}. Kiosks receive the change on their next update.</Notice>
+      <Button variant="primary" onClick={onClose}>Done</Button>
+    </div>
+  );
+  if (!Number.isSafeInteger(worker.rosterSequence) || worker.rosterSequence < 1 || !worker.active) {
+    return <Notice tone="crit">Enrollment needs a current active worker record. Reload before continuing.</Notice>;
+  }
+  // A new revision unmounts the entire capture, including camera, consent and asynchronous callbacks.
+  return <Capture key={worker.workerId + "/" + worker.rosterSequence} worker={worker} onClose={onClose}
+    onSaved={() => setSavedFor(worker.workerId)} />;
+}
+
+function Capture({ worker, onClose, onSaved }: { worker: WorkerDetail; onClose: () => void; onSaved: () => void }) {
   const save = useMutation(api.workers.saveTemplate);
   const [phase, setPhase] = useState<Phase>({ kind: "consent" });
   const [consent, setConsent] = useState(false);
@@ -121,19 +136,23 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
     setPhase({ kind: "saving" });
     try {
       await save({
-        workerId: worker.workerId,
+        workerId: worker.workerId, expectedSequence: worker.rosterSequence,
         modelVersion: engine.current!.modelVersion,
         embeddings: frames.map((e) => Array.from(e)),
         consentAgeMs: Math.round(age),
       });
-      setPhase({ kind: "done" });
+      onSaved();
     } catch (e) {
       const code = apiError(e)?.code;
-      if (code === "CONSENT_STALE") setConsent(false);
+      const restart = code === "CONSENT_STALE" || code === "INVALID_ARGUMENT";
+      if (restart) {
+        consentAt.current = null;
+        setConsent(false);
+      }
       setPhase({
         kind: "error",
         message: code === "QUALITY_REJECTED" ? "The frames didn't match each other well enough. Keep still in even light and try again." : errorText(e),
-        retry: code === "CONSENT_STALE" ? "consent" : "capture",
+        retry: restart ? "consent" : "capture",
       });
     }
   };
@@ -235,7 +254,7 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
   return (
     <section aria-labelledby="enroll-title" className="mx-auto max-w-xl rounded-xl border border-line bg-surface p-5">
       <h2 id="enroll-title" className="text-xl font-bold tracking-tight">
-        Enroll {worker.name}'s face
+        Enroll {worker.name}'s face · Worker {worker.workerId}
       </h2>
 
       {phase.kind === "consent" && (
@@ -294,17 +313,6 @@ export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onCl
           </div>
           <p className="mt-1 text-[13px] text-muted">Look straight at the camera in even light. Glasses are fine. Remove hats or masks.</p>
           <Button variant="quiet" className="mt-2 -ml-3" onClick={cancel}>Cancel</Button>
-        </div>
-      )}
-
-      {phase.kind === "done" && (
-        <div className="mt-3 flex flex-col gap-3">
-          <Notice tone="ok">Face saved. Kiosks recognize {worker.name} after their next update, usually within a minute.</Notice>
-          <div>
-            <Button variant="primary" onClick={onClose}>
-              Done
-            </Button>
-          </div>
         </div>
       )}
 
