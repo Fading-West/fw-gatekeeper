@@ -5,7 +5,7 @@ import { C, type MemberRow, type Role } from "../../../domain";
 import { api } from "../convex";
 import { ROLE_HELP, ROLE_TEXT } from "../lib/labels";
 import { useSession } from "../lib/session";
-import { formatDate, factoryDateOf } from "../lib/time";
+import { formatDate, formatDateTime, factoryDateOf } from "../lib/time";
 import { passwordProblem, pinProblem } from "../lib/validate";
 import { Boundary, Button, Confirm, Dialog, Empty, List, Loading, Notice, PageHeader, Pill, Section, Select, TextInput, useRun } from "../ui";
 import { PasswordForm } from "./PasswordForm";
@@ -15,6 +15,9 @@ export default function Settings() {
   return (
     <div>
       <PageHeader title="Settings" />
+      <Boundary>
+        <Recompute />
+      </Boundary>
       <div className="grid grid-cols-1 gap-x-8 lg:grid-cols-2">
         <div>
           <Section title="Your password">
@@ -97,6 +100,39 @@ function KioskPin() {
         danger
         onConfirm={() => clearPin({ memberId: me.memberId })}
       />
+    </Section>
+  );
+}
+
+// ---------------------------------------------------------------- attendance updates (R-SYS-01)
+
+/** Shown only while a schedule-change recompute has stopped without finishing. Admins can restart it. */
+function Recompute() {
+  const { isAdmin, tz } = useSession();
+  const status = useQuery(api.jobs.status, {});
+  const retry = useMutation(api.jobs.retry);
+  const [done, setDone] = useState(false);
+  const { run, busy, error } = useRun();
+  if (!status?.stopped) return done ? <Notice tone="ok">Attendance is updating again.</Notice> : null;
+  return (
+    <Section title="Attendance updates">
+      <div className="flex flex-col gap-3 rounded-lg border border-crit bg-surface p-4">
+        <p className="text-sm">
+          <span className="font-semibold text-crit">Attendance stopped updating after a schedule change</span>
+          {status.stoppedSince !== null && <> (last progress {formatDateTime(status.stoppedSince, tz)})</>}. Some days may still show the old schedule.
+          Signing off days is not held up by it.
+        </p>
+        {isAdmin ? (
+          <div>
+            <Button variant="primary" busy={busy} onClick={() => run(() => retry({}).then(() => setDone(true)))}>
+              Recompute again
+            </Button>
+          </div>
+        ) : (
+          <p className="text-[13px] text-muted">Ask an admin to recompute it from this page.</p>
+        )}
+        {error && <Notice tone="crit">{error}</Notice>}
+      </div>
     </Section>
   );
 }

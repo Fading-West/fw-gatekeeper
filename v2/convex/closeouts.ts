@@ -8,6 +8,8 @@ import { addDays, daySpan, factoryDateOf, wallTimeToInstant } from "../domain/ti
 import type { BlockerId, CloseoutSnapshot, SignedEvidence } from "../domain/types";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type QueryCtx } from "./_generated/server";
+import { evaluatedAt } from "./engine";
+import { recomputeRunning } from "./jobs";
 import { ALL, AS, audit, fail, getSettings, memberActor, memberName, requireDate, requireMember } from "./lib";
 
 /** Current blockers, snapshot and digest for a factory date (R-CLOSE-02). */
@@ -55,19 +57,22 @@ export async function currentEvidence(ctx: QueryCtx, date: string, state?: Await
 }
 
 /**
- * S4: a row of an active worker computed at or before a scheduled start/end that has since passed is stale
+ * S4: a row of an active worker evaluated at or before a scheduled start/end that has since passed is stale
  * until the engine cron reaches it (today and yesterday only; older days were refreshed while they were recent).
  * S9: a row with an open clock-in is stale once its scheduled end passed, even for an inactive worker.
+ * A row was evaluated at its `computedAt` (last write) or, if later, the cron's pass over the date (recomputeMarks):
+ * the cron leaves an unchanged row as it is.
  */
 async function hasStaleRows(ctx: QueryCtx, date: string, shifts: Doc<"shifts">[], now: number): Promise<boolean> {
   const { timezone } = await getSettings(ctx);
   if (date < addDays(factoryDateOf(now, timezone), -1)) return false;
+  const marked = await evaluatedAt(ctx, date);
   for (const s of shifts) {
     const sch = s.assignment !== "unique" ? null : s.scheduleCandidates?.[0] ?? (s.scheduleId && await ctx.db.get(s.scheduleId));
     if (!sch) continue;
     const passed = (time: string) => {
       const at = wallTimeToInstant(date, time, timezone);
-      return s.computedAt <= at && at < now;
+      return Math.max(s.computedAt, marked) <= at && at < now;
     };
     if (s.openInAt !== null && passed(sch.end)) return true;
     if ([sch.start, sch.end].some(passed) && (await ctx.db.get(s.workerId))?.active) return true;
@@ -118,7 +123,7 @@ export const list = query({
     const out: CloseoutListRow[] = [];
     for (let d = from; d <= to; d = addDays(d, 1)) {
       const row = await ctx.db.query("closeouts").withIndex("by_date", (q) => q.eq("factoryDate", d)).unique();
-      const open = await ctx.db.query("exceptions").withIndex("by_date_status", (q) => q.eq("factoryDate", d).eq("status", "open")).collect();
+      const open = await ctx.db.query("exceptions").withIndex("by_date_status", (q) => q.eq("factoryDate", d).eq("status", "open")).take(C.records.maxDayRows);
       out.push({ date: d, status: row?.status ?? "none", openExceptions: open.length, criticalExceptions: open.filter((e) => e.severity === "critical").length, completedAt: row?.completedAt ?? null });
     }
     return out;
@@ -146,7 +151,8 @@ export const save = mutation({
       // After the revision check and the completed-day no-op (R-CLOSE-04).
       const settings = await getSettings(ctx);
       if (a.date > factoryDateOf(now, settings.timezone)) fail("INVALID_ARGUMENT", "A day can only be completed once it has started.");
-      if (settings.doc?.scheduleRecompute || (settings.doc?.forwardJobs ?? 0) > 0) {
+      // Only chains still pending or running wait; a failed one is shown to admins instead (R-SYS-01).
+      if (await recomputeRunning(ctx)) {
         fail("INVALID_ARGUMENT", "Attendance is still updating after a schedule change. Try again in a minute.");
       }
     }

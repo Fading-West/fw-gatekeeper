@@ -10,6 +10,7 @@ import {
   type ExceptionDetail,
   type ExceptionView,
   type FactoryDate,
+  type HoursPage,
   type HoursRow,
   type Id,
   type KioskRow,
@@ -287,6 +288,16 @@ function punchRows(date: FactoryDate): PunchRow[] {
   );
   return rows.sort((a, b) => b.occurredAt - a.occurredAt);
 }
+/** ?recompute=stopped: a schedule-change recompute that failed (R-SYS-01). */
+const RECOMPUTE_STOPPED = harnessParam("recompute") === "stopped";
+
+/** Two pages, like a large export: the dashboard follows the cursor and joins them. */
+function hoursPage(from: FactoryDate, to: FactoryDate, cursor: string | null): HoursPage {
+  const all = hours(from, to);
+  const half = Math.ceil(all.length / 2);
+  return cursor === null ? { rows: all.slice(0, half), cursor: half < all.length ? "page-2" : null } : { rows: all.slice(half), cursor: null };
+}
+
 function hours(from: FactoryDate, to: FactoryDate): HoursRow[] {
   const out: HoursRow[] = [];
   for (let d = from; d <= to; d = addDays(d, 1)) {
@@ -298,6 +309,7 @@ function hours(from: FactoryDate, to: FactoryDate): HoursRow[] {
         factoryDate: d, workerId: w.workerId, employeeId: w.employeeId, name: w.name, department: w.department,
         firstInAt: at(d, `06:5${i}`), lastOutAt: withheld.length ? null : at(d, `15:3${i}`),
         hoursMs: withheld.length ? null : (8 * 60 + 35 + i) * 60_000, withheld: [...withheld], overnightFrom: null,
+        inProgress: d === TODAY, // today's shifts are still running at 09:42; yesterday's open one needs review
       });
     });
   }
@@ -348,6 +360,9 @@ const queries: Fx = {
         { department: "Finish", scheduleName: "Finish late", scheduledStart: "10:00", scheduledEnd: "18:30", expected: 2, present: 0, late: 0, missing: 0, notYetDue: 2, status: "not_yet_due" },
       ],
       attention: [
+        ...(RECOMPUTE_STOPPED
+          ? [{ kind: "system" as const, severity: "critical" as const, label: "Attendance stopped updating after a schedule change", href: "/settings", count: 1 }]
+          : []),
         { kind: "exception", severity: "critical", label: "Marcus Bell hasn't clocked in. Shift started 7:00 AM.", href: "/review?exception=x1", count: 1 },
         { kind: "exception", severity: "critical", label: "Priya Nair clocked in 34 min late", href: "/review?exception=x2", count: 1 },
         { kind: "kiosk", severity: "critical", label: "Side Door is offline and its camera isn't working", href: "/kiosks", count: 1 },
@@ -415,7 +430,7 @@ const queries: Fx = {
   kiosks: {
     list: () => KIOSKS,
     attempts: ({ date }) => ({
-      date, attempts: ATTEMPTS,
+      date, attempts: ATTEMPTS, truncated: false,
       stats: {
         total: 63, lowMarginAccepted: 1,
         byDecision: { accepted: 54, near_miss: 3, rejected_unknown: 4, rejected_ambiguous: 1, rejected_liveness: 0, rejected_quality: 1 },
@@ -423,7 +438,10 @@ const queries: Fx = {
       },
     }),
   },
-  records: { punches: ({ date, workerId }) => punchRows(date).filter((p) => !workerId || p.workerId === workerId), hours: ({ from, to }) => hours(from, to) },
+  records: { punches: ({ date, workerId }) => punchRows(date).filter((p) => !workerId || p.workerId === workerId), hours: ({ from, to, cursor }) => hoursPage(from, to, cursor ?? null) },
+  jobs: {
+    status: () => (RECOMPUTE_STOPPED ? { running: 0, stopped: 2, stoppedSince: NOW - 25 * 60_000 } : { running: 0, stopped: 0, stoppedSince: null }),
+  },
 };
 
 const mutations: Fx = {
@@ -436,6 +454,7 @@ const mutations: Fx = {
   kioskEnrollments: { approve: () => ({ workerId: id("w9") }) },
   corrections: { create: () => ({ correctionId: id("c9") }) },
   closeouts: { save: () => ({ revision: 3, status: "completed" }) },
+  jobs: { retry: () => ({ restarted: 2 }) },
 };
 
 type AnyHandler = (args: never) => unknown;

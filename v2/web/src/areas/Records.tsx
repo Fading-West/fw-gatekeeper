@@ -3,8 +3,9 @@ import { useQuery } from "convex/react";
 import { useState } from "react";
 import type { FactoryDate, HoursRow, Id, PunchRow } from "../../../domain";
 import { api } from "../convex";
-import { hoursCsv, hoursNote } from "../../../domain/csv";
+import { hoursCsv, hoursNote, needsReview } from "../../../domain/csv";
 import { downloadCsv } from "../lib/csv";
+import { useHoursRows } from "../lib/hours";
 import { setQuery, useLocation } from "../lib/router";
 import { useSession, useToday } from "../lib/session";
 import { addDays, daysBetween, formatDate, formatDuration, formatTime } from "../lib/time";
@@ -168,13 +169,14 @@ function Hours() {
   const [to, setTo] = useState(today);
   const [shown, setShown] = useState<{ from: FactoryDate; to: FactoryDate } | null>(null);
   const problem = rangeProblem(from, to, MAX_EXPORT_DAYS, daysBetween);
-  const rows = useQuery(api.records.hours, shown ?? "skip");
-  const withheld = rows?.filter((r) => r.hoursMs === null) ?? [];
+  const rows = useHoursRows(shown);
+  const withheld = rows?.filter(needsReview) ?? [];
+  const running = rows?.filter((r) => r.inProgress) ?? [];
   return (
     <>
       <p className="mb-3 max-w-prose text-sm text-muted">
         One row per worker per day with a scan, up to {MAX_EXPORT_DAYS} days. Days with a missing or doubled scan are left blank and marked "Needs review"
-        rather than guessed.
+        rather than guessed. A shift still in progress says "still clocked in" and needs no review unless it runs past its scheduled end.
       </p>
       <div className="mb-3 flex flex-wrap items-end gap-3">
         <label className="flex flex-col gap-1 text-sm font-medium">
@@ -202,7 +204,8 @@ function Hours() {
           <>
             <p className="mb-2 text-sm">
               {rows.length} worker-days from {formatDate(shown.from)} to {formatDate(shown.to)}
-              {withheld.length > 0 && <span className="text-warn">, {withheld.length} need review before payroll</span>}.
+              {withheld.length > 0 && <span className="text-warn">, {withheld.length} need review before payroll</span>}
+              {running.length > 0 && <span className="text-muted">, {running.length} still clocked in</span>}.
             </p>
             <HoursTable rows={rows} />
           </>
@@ -237,7 +240,7 @@ function HoursTable({ rows }: { rows: HoursRow[] }) {
               <td className="px-3 py-2 max-sm:hidden">{r.lastOutAt != null ? formatTime(r.lastOutAt, tz) : "–"}</td>
               <td className="px-3 py-2 text-right">
                 {r.hoursMs != null ? <span className="font-semibold">{formatDuration(r.hoursMs)}</span> : null}
-                {hoursNote(r) && <span className={cx("block text-xs", r.hoursMs === null ? "text-warn" : "text-muted")}>{hoursNote(r)}</span>}
+                {hoursNote(r) && <span className={cx("block text-xs", needsReview(r) ? "text-warn" : "text-muted")}>{hoursNote(r)}</span>}
               </td>
             </tr>
           ))}
