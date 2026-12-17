@@ -44,9 +44,17 @@ function equal(actual: unknown, expected: unknown) {
   requireSafe(canonicalJson(actual) === canonicalJson(expected));
 }
 
+// These challenges exercise freshness in a trusted simulation. Both callbacks
+// are in-process. No independent monitor identity is verified locally or on wire.
+type ClockReading = {
+  challenge: string; at: number; source: "uncached-fixture"; synced: boolean; errorMs: number;
+};
 export type Sample = {
+  challenge: string; clock: ClockReading;
+  queues: { source: "direct-fixture"; at: number; queuedLogs: number; retryableLogs: number;
+    rejectedLogs: number; queuedAttempts: number; rejectedAttempts: number };
   device: string; grant: string; at: number; boot: string; pid: number; started: number; restarts: number;
-  healthy: boolean; watchdog: boolean; queuesClear: boolean; resources: boolean; v2Off: boolean; settingsOff: boolean;
+  healthy: boolean; watchdog: boolean; resources: boolean; v2Off: boolean; settingsOff: boolean;
 };
 export type LocalRun = {
   t: T; signer: Awaited<ReturnType<typeof signer>>; root: string;
@@ -54,7 +62,7 @@ export type LocalRun = {
   issuedAt: number;
   // Separate test operator, never a device credential. Query after quiescence.
   operator: (owner: string, reserveSeal: () => void) => Promise<unknown>;
-  observe: () => Sample; ntp: () => boolean;
+  observe: (challenge: string) => Sample; ntp: (challenge: string) => ClockReading;
 };
 
 function checkRoot(r: LocalRun) {
@@ -87,6 +95,28 @@ function read(path: string, name: string) {
   return JSON.parse(readFileSync(file, "utf8")) as unknown;
 }
 
+const assurance = {
+  scope: "provisional-synthetic-only", healthSource: "simulated-device-assertions",
+  independentMonitorAuthenticated: false, connectedEligible: false,
+} as const;
+
+function checkClock(clock: ClockReading, challenge: string, after: number, through: number) {
+  requireSafe(clock.challenge === challenge && clock.source === "uncached-fixture" &&
+    clock.synced === true && Number.isSafeInteger(clock.errorMs) && clock.errorMs >= 0 && clock.errorMs <= 100 &&
+    Number.isFinite(clock.at) && clock.at > after && clock.at <= through);
+}
+
+// The signing clock is checked even for terminal status, which may need to
+// seal a grant after the simulated V1 source has failed.
+function signingClock(r: LocalRun) {
+  const challenge = randomBytes(16).toString("hex");
+  const after = performance.now();
+  const clock = r.ntp(challenge);
+  const now = performance.now();
+  requireSafe(now - after < 1000);
+  checkClock(clock, challenge, after, now);
+}
+
 class Watch {
   private baseline?: string;
   private last = -Infinity;
@@ -98,8 +128,10 @@ class Watch {
   private previousWall = this.wall;
   private previousMono = this.started;
   private readonly binding: string;
+  private readonly signingSource: LocalRun["ntp"];
   constructor(private r: LocalRun) {
     this.binding = canonicalJson(r.pins);
+    this.signingSource = r.ntp;
     this.limitTo(r.issuedAt + 300000, this.started, this.wall);
   }
   limitTo(deadline: number, mono: number, signedAt: number) {
@@ -115,17 +147,28 @@ class Watch {
   }
   check() {
     try {
-      requireSafe(!this.failed && this.r.ntp() === true);
-      const s = this.r.observe();
+      requireSafe(!this.failed && this.r.ntp === this.signingSource);
+      const challenge = randomBytes(16).toString("hex");
+      const after = performance.now();
+      signingClock(this.r);
+      const s = this.r.observe(challenge);
       const now = performance.now();
       const wall = Date.now();
+      // A fresh envelope around cached queue counts or an unknown V1 clock
+      // cannot establish source freshness, even if the UI reports OK.
+      requireSafe(s.challenge === challenge && Number.isFinite(s.at) && now - after < 1000);
+      checkClock(s.clock, challenge, after, s.at);
+      const q = s.queues;
+      requireSafe(q.source === "direct-fixture" && Number.isFinite(q.at) && q.at > after && q.at <= s.at);
+      equal(q, { source: "direct-fixture", at: q.at, queuedLogs: 0, retryableLogs: 0,
+        rejectedLogs: 0, queuedAttempts: 0, rejectedAttempts: 0 });
       requireSafe(wall >= this.previousWall && now >= this.previousMono &&
         canonicalJson(this.r.pins) === this.binding && this.r.signer.device === this.r.pins.device &&
         wall >= this.r.issuedAt && wall < this.expiresAt && now < this.until && Math.abs(wall - this.wall - (now - this.started)) < 2000 &&
-        s.device === this.r.pins.device && s.grant === fixed.grant && s.at >= this.last && s.at <= now && now - s.at <= 2000 &&
+        s.device === this.r.pins.device && s.grant === fixed.grant && s.at > this.last && s.at <= now &&
         s.boot && Number.isSafeInteger(s.pid) && s.pid > 0 && Number.isSafeInteger(s.restarts) && s.restarts >= 0 &&
         Number.isSafeInteger(s.started) && s.started > 0 &&
-        [s.healthy, s.watchdog, s.queuesClear, s.resources, s.v2Off, s.settingsOff].every(v => v === true));
+        [s.healthy, s.watchdog, s.resources, s.v2Off, s.settingsOff].every(v => v === true));
       const identity = canonicalJson([s.boot, s.pid, s.started, s.restarts]);
       this.baseline ??= identity;
       requireSafe(identity === this.baseline);
@@ -169,6 +212,7 @@ async function wire(r: LocalRun, owner: string, op: string, payload: Json, at: n
   const headers = await bounded(r.signer.sign(path, body, fixed.origin), signing);
   requireSafe(sha(Buffer.from(headers["x-bench-key"], "base64")) === r.pins.device);
   const budget = watch?.remaining(3000);
+  if (!watch) signingClock(r);
   requireSafe(Date.now() >= at && Date.now() - at <= 5000);
   const call = r.t.fetch(path, { method: "POST", headers, body, redirect: "error" });
   const reply = await bounded(track(owner, call), budget);
@@ -532,7 +576,7 @@ async function reconcile(r: LocalRun, path: string, watch?: Watch): Promise<Outc
     await quiet(owner);
     if (!existsSync(join(path, "preflight.intent"))) {
       // A local failure before reservation must never seal an unused grant.
-      mark(path, "outcome", { scope: "provisional-synthetic-only", outcome: "hold-incomplete" });
+      mark(path, "outcome", { ...assurance, outcome: "hold-incomplete" });
       return "hold-incomplete";
     }
     let signed: Json | undefined;
@@ -540,7 +584,8 @@ async function reconcile(r: LocalRun, path: string, watch?: Watch): Promise<Outc
       const at = Date.now();
       mark(path, "status.intent", { at });
       try {
-        if (r.ntp() === true) signed = await wire(r, owner, "status", {}, at);
+        signingClock(r);
+        signed = await wire(r, owner, "status", {}, at);
       } catch { /* Lost terminal reply. No second signed status. */ }
     }
     await quiet(owner);
@@ -559,7 +604,7 @@ async function reconcile(r: LocalRun, path: string, watch?: Watch): Promise<Outc
         watch.check();
       }
     } catch { outcome = "hold-divergent"; }
-    mark(path, "outcome", { scope: "provisional-synthetic-only", protocol, outcome,
+    mark(path, "outcome", { ...assurance, protocol, outcome,
       count: Array.isArray(state.commits) ? state.commits.length : null,
       signedStatus: !!signed, evidenceSha: sha(canonicalJson(state)), stop: state.stop ?? null });
     return outcome;
@@ -600,7 +645,12 @@ export async function runLocal(r: LocalRun): Promise<Outcome> {
   } catch (error) { return (error as NodeJS.ErrnoException).code === "EEXIST" ? "claimed" : "blocked"; }
   // If a caller changes the binding mid-run, freeze effects and use the original
   // local authority for terminal reconciliation. Never adopt the new identity.
-  const evidence = { ...r, pins: { ...r.pins } };
+  const source = r.ntp;
+  const evidence: LocalRun = { ...r, pins: { ...r.pins }, ntp(challenge) {
+    // A swapped clock must also block terminal signing on the frozen authority.
+    requireSafe(r.ntp === source);
+    return r.ntp(challenge);
+  } };
   return locked(path, async () => {
     const owner = randomBytes(16).toString("hex");
     try {

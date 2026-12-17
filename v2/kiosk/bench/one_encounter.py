@@ -27,7 +27,7 @@ from isolation import (APPROVED, MODEL, STEPS, TEMPLATE, FakeBackend, Stop, chec
 
 @dataclass(frozen=True)
 class Sample:
-    """Synthetic input from the independent monitor described in README.md."""
+    """Legacy guard fixture only. No independent monitor or source freshness proof."""
     device: str
     grant: str
     at: float

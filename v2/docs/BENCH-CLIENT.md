@@ -6,6 +6,45 @@ exercises the [offline backend](BENCH-BACKEND.md) at commit
 live credential source, physical camera, real model loader, service control
 or deployment entry point. Success is labeled `provisional-synthetic-pass`.
 
+## V1 evidence and the connected hold
+
+V1 can return OK with stale or initial zero queue counters and an unknown
+clock. Queue updates follow a sync loop with a 30-second sleep. Roster sync
+time does not date the counters. Clock state may come from a 30-second cache
+or an earlier boot marker. A new HTTP response cannot refresh these sources.
+See the separate monitor review at commit
+`ff0e271c1c9d13e6793c3c7c7ff0a592c5a90603`, packet
+`v1-monitor-C1lpvzsy/DESIGN.md` lines 20–23 and 133–158.
+
+The client uses synthetic callbacks in its own process. Each check requires
+a fresh challenge echo and monotonic acquisition times after the challenge,
+through the sample time, within a response window under one second. The
+direct fixture must provide all five zero counters for queued, retryable and
+rejected attendance records plus queued and rejected attempts. Both the
+simulated V1 clock and the signing clock must report uncached synchronization
+and a known error of 0–100 ms. These are fixture limits only. A failed V1
+check latches a hold. Terminal sealing after quiescence can still use the
+signing clock when V1 has failed. A failed signing clock blocks signed
+status and leaves the separate synthetic operator reconciliation path.
+
+The challenge and source labels can detect accidental replay in this model.
+The client can also invent them. The monitor prototype is disconnected.
+The device signature authenticates the device assertions `ntp` and `v1`.
+The backend accepts both true without seeing a monitor key, challenge,
+source timestamps, queue counters or clock reading. See `convex/bench.ts`
+lines 215 and 250–258. A regression case demonstrates a reservation with
+no observer invocation. Reconciliation verifies grant and event state only.
+Every recorded outcome carries `independentMonitorAuthenticated: false` and
+`connectedEligible: false`, including a synthetic pass.
+
+Connected use requires trusted read-only source aggregates and clock error
+bounds, a reviewed exclusive signing and sending authority, and a revised
+protocol that atomically verifies separately trusted monitor evidence bound
+to the run, exact request, sequence, freshness and deadline on each effect,
+including reservation. Independent expiry or revocation and reconciliation
+must handle host loss and effects already in flight. A separate process
+alone cannot enforce this when the client holds a usable device key.
+
 ## Compatibility
 
 Start with the exact revised backend commit. The client patch adds the local
@@ -46,8 +85,8 @@ guard tests. It does not serve any integrated protocol request.
   the returned cutoff back to the preflight intent time. Reply latency
   spends that budget. Neither open nor restart extends it.
 * Before preflight and each of open, snapshot, confirm_cache, rejection
-  and finish, obtain fresh positive NTP and V1 samples. Recheck after
-  signing and at reply handling. The supervisor samples separately every
+  and finish, check the simulated clock and V1 sources above. Recheck after
+  signing and at reply handling. The supervisor schedules checks every
   100 ms while the worker runs. It latches missing or stale samples,
   identity or restart changes, clock rollback or excessive drift, queue
   growth, lost watchdog, resource pressure or V2 activation. It may kill
@@ -136,7 +175,7 @@ experimental SQLite binding.
 
 ## Independent review still needed
 
-The monitor, NTP, operator and authority are synthetic. The clock comparisons
+The V1 inputs, NTP, operator and authority are synthetic. The clock comparisons
 assume a shared simulator clock. The simulator serializes top-level
 transactions. Restart cases reconstruct selected committed documents with
 deterministic IDs or use copied journal boundaries. They do not test device

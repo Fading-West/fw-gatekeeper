@@ -16,6 +16,10 @@ const root = () => {
   return dir;
 };
 
+function clock(challenge: string) {
+  return { challenge, at: performance.now(), source: "uncached-fixture" as const, synced: true, errorMs: 25 };
+}
+
 async function rig(age = 0) {
   const instant = Date.now() - age;
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -25,10 +29,12 @@ async function rig(age = 0) {
   const grant = await r.authorize();
   vi.useRealTimers();
   if (!grant) throw new Error("grant denied");
-  const sample: Sample = { grant, device: r.device.device, at: performance.now(), pid: 12, started: 123, boot: "test",
-    restarts: 0, healthy: true, queuesClear: true, resources: true, watchdog: true, v2Off: true, settingsOff: true };
+  const sample = { grant, device: r.device.device, at: performance.now(), pid: 12, started: 123, boot: "test",
+    restarts: 0, healthy: true, resources: true, watchdog: true, v2Off: true, settingsOff: true };
   const run: LocalRun = { root: root(), issuedAt: instant, pins: { ...r.pins, grant }, signer: r.device, t: r.t,
-    observe: () => ({ ...sample, at: performance.now() }), ntp: () => true,
+    observe: challenge => ({ ...sample, challenge, clock: clock(challenge),
+      queues: { source: "direct-fixture", at: performance.now(), queuedLogs: 0, retryableLogs: 0,
+        rejectedLogs: 0, queuedAttempts: 0, rejectedAttempts: 0 }, at: performance.now() }), ntp: clock,
     async operator(owner, reserveSeal) {
       const status = () => this.t.query(internal.bench.reconcile, { grant });
       const evidence = await status();
@@ -91,7 +97,9 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     expect(r.read("rejection.intent").event).toEqual({
       attemptKey: state.attemptKey, occurredAt: state.occurredAt, bestScore: state.bestScore,
     });
-    expect(r.read("outcome")).toMatchObject({ protocol: "fwg-bench-v2", signedStatus: true, scope: "provisional-synthetic-only", outcome: result, count: 5 });
+    expect(r.read("outcome")).toMatchObject({ protocol: "fwg-bench-v2", signedStatus: true, scope: "provisional-synthetic-only",
+      healthSource: "simulated-device-assertions", independentMonitorAuthenticated: false, connectedEligible: false,
+      outcome: result, count: 5 });
     expect(r.read("worker")).toBe(4);
     expect(await r.status()).toMatchObject({ finished: true, acknowledged: true, ordinaryUnchanged: true });
     expect(await ordinary(r.t)).toEqual(r.before);
@@ -232,14 +240,17 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     });
 
   test.each(["pid", "boot", "restarts", "started", "healthy", "watchdog", "v2Off", "settingsOff",
-    "queuesClear", "resources", "stale", "unavailable"])("independent observer latches %s during a blocked reply", async fault => {
+    "staleQueue", "unknownClock", "resources", "stale", "unavailable"])("synthetic observer latches %s during a blocked reply", async fault => {
     const r = await rig();
     let failed = false;
-    r.run.observe = () => {
+    const observe = r.run.observe;
+    r.run.observe = challenge => {
       if (failed && fault === "unavailable") throw new Error("monitor lost");
-      const s = { ...r.sample, at: performance.now() };
+      const s = observe(challenge);
       if (failed) {
         if (fault === "stale") s.at -= 2100;
+        else if (fault === "staleQueue") s.queues.at -= 1;
+        else if (fault === "unknownClock") Object.assign(s.clock, { synced: null });
         else Object.assign(s, { [fault]: ["pid", "started", "restarts"].includes(fault) ? 42 : fault === "boot" ? "other" : false });
       }
       return s;
@@ -257,10 +268,103 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     expect((await r.status())!.commits).toHaveLength(1);
   });
 
+  test.each(["OK alone", "cached queues", "initial zero", "future queues", "missing counter", "old clock",
+    "unknown clock", "boot marker", "unbounded error", "clock replay", "envelope replay",
+    "queuedLogs", "retryableLogs", "rejectedLogs", "queuedAttempts", "rejectedAttempts"])(
+    "green V1 with %s cannot reserve even when the signing clock is good", async fault => {
+      const r = await rig();
+      const observe = r.run.observe;
+      const old = observe("previous");
+      r.run.observe = challenge => {
+        const s = observe(challenge);
+        switch (fault) {
+          case "OK alone": return { ...r.sample, at: s.at, challenge, queuesClear: true } as unknown as Sample;
+          case "cached queues": s.queues = old.queues; break;
+          case "initial zero": Object.assign(s.queues, { source: "ui" }); break;
+          case "future queues": s.queues.at += 1; break;
+          case "missing counter": Reflect.deleteProperty(s.queues, "rejectedAttempts"); break;
+          case "old clock": s.clock.at = old.clock.at; break;
+          case "unknown clock": Object.assign(s.clock, { synced: null }); break;
+          case "boot marker": Object.assign(s.clock, { source: "boot-marker" }); break;
+          case "unbounded error": s.clock.errorMs = 101; break;
+          case "clock replay": s.clock.challenge = old.challenge; break;
+          case "envelope replay": s.challenge = old.challenge; break;
+          default: Object.assign(s.queues, { [fault]: 1 });
+        }
+        return s;
+      };
+      expect(await runLocal(r.run)).toBe("blocked");
+      expect(r.calls).toEqual([]);
+      expect((await r.status())!.reservedAt).toBeNull();
+      expect(existsSync(r.path)).toBe(false);
+    });
+
+  test("refreshing the envelope cannot reuse a prior queue acquisition after signing", async () => {
+    const r = await rig();
+    const observe = r.run.observe;
+    const original = r.device.sign;
+    let stale: Sample["queues"] | undefined;
+    r.run.signer = { ...r.device, async sign(path, raw, origin) {
+      if (path.endsWith("/open")) stale = observe("old").queues;
+      return original(path, raw, origin);
+    } };
+    r.run.observe = challenge => {
+      const s = observe(challenge);
+      if (stale) s.queues = stale;
+      return s;
+    };
+    expect(await runLocal(r.run)).toMatch(/^hold-/);
+    expect(r.calls).toEqual(["preflight", "status"]);
+    expect((await r.status())!.commits).toEqual([]);
+    expect(r.read("outcome").independentMonitorAuthenticated).toBe(false);
+  });
+
+  test("unknown V1 clock during terminal inspection prevents a pass even on finished records", async () => {
+    const r = await rig();
+    const observe = r.run.observe;
+    r.hooks.before = async op => {
+      if (op === "status") r.run.observe = challenge => {
+        const s = observe(challenge);
+        Object.assign(s.clock, { synced: null });
+        return s;
+      };
+    };
+    expect(await runLocal(r.run)).toBe("hold-incomplete");
+    expect(r.calls).toEqual(["preflight", ...steps, "status"]);
+    expect((await r.status())!.finished).toBe(true);
+  });
+
+  test.each(["cached", "replaced"])("a %s signing clock cannot authorize terminal status", async fault => {
+    const r = await rig();
+    let cached = false;
+    r.run.ntp = challenge => cached ? Object.assign(clock(challenge), { source: "cached" }) : clock(challenge);
+    r.hooks.after = async (op, reply) => {
+      if (op === "open" && fault === "cached") cached = true;
+      if (op === "open" && fault === "replaced") r.run.ntp = clock;
+      return reply;
+    };
+    expect(await runLocal(r.run)).toMatch(/^hold-/);
+    expect(r.calls).toEqual(["preflight", "open"]);
+    expect(r.read("outcome").signedStatus).toBe(false);
+  });
+
+  test("the actual backend accepts device booleans without any monitor proof", async () => {
+    const r = await rig();
+    const observe = vi.spyOn(r.run, "observe");
+    const owner = "a".repeat(32);
+    const url = "/kiosk/v1/bench/preflight";
+    const body = JSON.stringify({ at: Date.now(), grant: r.grant, kioskId: r.kioskId, owner,
+      payload: { ntp: true, v1: true } });
+    const headers = await r.device.sign(url, body);
+    expect((await r.t.fetch(url, { method: "POST", body, headers })).status).toBe(200);
+    expect((await r.status())!.owner).toBe(owner);
+    expect(observe).not.toHaveBeenCalled();
+  });
+
   test.each(["initial", "rejection", "finish"])("fresh clock failure at %s prevents completion", async fault => {
     const r = await rig();
     let synced = fault !== "initial";
-    r.run.ntp = () => synced;
+    r.run.ntp = challenge => ({ ...clock(challenge), synced });
     r.hooks.after = async (op, res) => {
       if (op === fault) synced = false;
       return res;
@@ -383,7 +487,7 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     const r = await rig(285000);
     let samples = 0;
     let previous = 0;
-    r.run.ntp = () => { samples++; return true; };
+    r.run.ntp = challenge => { samples++; return clock(challenge); };
     const sign = r.device.sign;
     const assertions: boolean[] = [];
     r.run.signer = { ...r.device, async sign(path, body, origin) {
