@@ -148,6 +148,7 @@ export default defineSchema({
     details: nullable(v.string()), // JSON
     at: v.number(),
   })
+    .index("by_table", ["targetTable"]) // creation order, independent of actor wall time
     .index("by_target", ["targetTable", "targetId", "at"])
     .index("by_at", ["at"])
     // Activity feed (CONTRACT 6.8): one bounded scan per allowlisted action.
@@ -234,6 +235,7 @@ export default defineSchema({
 
   // ------------------------------------------------------------ kiosks
   kiosks: defineTable({
+    registrationRevision: v.optional(v.number()), // internal, advanced on refresh and credential changes
     name: v.string(),
     location: v.string(),
     direction: kioskDirection,
@@ -277,6 +279,32 @@ export default defineSchema({
     .index("by_active", ["active"])
     .index("by_credential_hash", ["credentialHash"])
     .index("by_legacy_id", ["legacyId"]),
+
+  // One immutable authorization for the isolated negative fixture. No ordinary receipt fields.
+  benchGrants: defineTable({
+    slot: v.literal("kiosk3"),
+    origin: v.string(),
+    device: v.string(), // fingerprint of independently enrolled signing key
+    kioskId: v.id("kiosks"),
+    workerId: v.id("workers"),
+    templateSha: v.string(),
+    manifestSha: v.string(),
+    baseline: v.string(),
+    applied: nullable(v.number()),
+    purge: nullable(v.number()),
+    ticketSalt: v.string(), // private, never returned over HTTP
+    issuedAt: v.number(),
+    expiresAt: v.number(),
+    owner: nullable(v.string()),
+    reservedAt: nullable(v.number()),
+    lastSignedAt: nullable(v.number()),
+    deadline: nullable(v.number()),
+    stop: nullable(v.object({ reason: v.string(), observedAt: v.number() })),
+    // Length is the committed ordinal. Append once per operation, at most five times.
+    commits: v.array(v.number()),
+    receipt: nullable(v.string()),
+    attempt: nullable(v.object({ key: v.string(), bestScore: v.number(), occurredAt: v.number() })),
+  }).index("by_slot", ["slot"]),
 
   alertEpisodes: defineTable({
     kioskId: v.id("kiosks"),

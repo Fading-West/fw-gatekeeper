@@ -472,6 +472,25 @@ base URL and path. Consumer setup: `docs/activity-feed.md`.
 - **Never** included: templates, consent, attendance, punches, credentials, employee IDs,
   departments, audit `reason`/`details`.
 
+### 6.9 Private bench (offline only)
+
+The isolated negative-fixture protocol uses seven exact POST routes under
+`/kiosk/v1/bench/`. Its [wire contract, gates and reconciliation rules](docs/BENCH-BACKEND.md)
+are separate from §§6.1–6.8. Bench signatures cannot authenticate ordinary requests.
+Ordinary kiosk routes refuse requests carrying either reserved bench header before
+authentication effects. Existing bearer-only clients keep their wire format. Kiosks may
+have an internal `registrationRevision` counter, absent on older rows. Member audit rows are indexed
+by target table in creation order. Neither change adds fields to ordinary responses.
+
+The new `benchGrants` table has one permanent slot indexed by `by_slot`. It holds
+a pinned authority, a one-time reservation, up to five ordered private steps and an
+optional first terminal stop. Signed status seals unfinished grants. Privileged
+`bench.reconcile` reads persisted evidence without a clock. This revision accepts only the synthetic Vitest
+origin and protocol `fwg-bench-v2`. Earlier grants and clients are incompatible.
+Only internal authorization can create the row. No ordinary kiosk, health, receipt, purge, attendance, supervisor,
+alert or audit write is allowed through these handlers. No public grant management,
+reset, legacy fallback or background work is part of this protocol.
+
 ## 7. Face pipeline (B ↔ C ↔ D)
 
 One pipeline, two implementations (Python `fwg_face`, TS `face/web`) that must agree (§7.9).

@@ -105,7 +105,7 @@ export const heartbeat = internalMutation({
 
 // ------------------------------------------------------------------ 6.2 roster
 
-function rosterWorker(w: Doc<"workers">) {
+export function rosterWorker(w: Doc<"workers">) {
   const t = w.active && w.template && w.template.modelVersion === C.face.modelVersion ? w.template : null;
   return {
     id: w._id, name: w.name, employeeId: w.employeeId, department: w.department, active: w.active, sequence: w.rosterSequence,

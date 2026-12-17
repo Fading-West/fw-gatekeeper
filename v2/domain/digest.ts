@@ -23,7 +23,10 @@ const K = new Uint32Array([
 
 /** Synchronous SHA-256 (hex) of UTF-8 text. Used inside the engine, which must stay synchronous. */
 export function sha256HexSync(text: string): string {
-  const msg = new TextEncoder().encode(text);
+  return sha256BytesHexSync(new TextEncoder().encode(text));
+}
+
+export function sha256BytesHexSync(msg: Uint8Array): string {
   const len = msg.length;
   const total = Math.ceil((len + 9) / 64) * 64;
   const buf = new Uint8Array(total);

@@ -12,6 +12,7 @@ import type * as access from "../access.js";
 import type * as activity from "../activity.js";
 import type * as alerts from "../alerts.js";
 import type * as auth from "../auth.js";
+import type * as bench from "../bench.js";
 import type * as closeouts from "../closeouts.js";
 import type * as corrections from "../corrections.js";
 import type * as crons from "../crons.js";
@@ -43,6 +44,7 @@ declare const fullApi: ApiFromModules<{
   activity: typeof activity;
   alerts: typeof alerts;
   auth: typeof auth;
+  bench: typeof bench;
   closeouts: typeof closeouts;
   corrections: typeof corrections;
   crons: typeof crons;

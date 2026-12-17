@@ -1,0 +1,607 @@
+// Run exclusively through the socket-denied integration launcher.
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { tmpdir } from "node:os";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { internal } from "./_generated/api";
+import { seed, ordinary, restart } from "./bench.helpers";
+import { type LocalRun, recover, runLocal, type Sample } from "../scripts/bench-client";
+
+const roots: string[] = [];
+const steps = ["open", "snapshot", "confirm_cache", "rejection", "finish"];
+const root = () => {
+  const dir = mkdtempSync(join(tmpdir(), "synthetic-client-"));
+  roots.push(dir);
+  return dir;
+};
+
+async function rig(age = 0) {
+  const instant = Date.now() - age;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(instant);
+  const r = await seed();
+  r.enable();
+  const grant = await r.authorize();
+  vi.useRealTimers();
+  if (!grant) throw new Error("grant denied");
+  const sample: Sample = { grant, device: r.device.device, at: performance.now(), pid: 12, started: 123, boot: "test",
+    restarts: 0, healthy: true, queuesClear: true, resources: true, watchdog: true, v2Off: true, settingsOff: true };
+  const run: LocalRun = { root: root(), issuedAt: instant, pins: { ...r.pins, grant }, signer: r.device, t: r.t,
+    observe: () => ({ ...sample, at: performance.now() }), ntp: () => true,
+    async operator(owner, reserveSeal) {
+      const status = () => this.t.query(internal.bench.reconcile, { grant });
+      const evidence = await status();
+      if (evidence?.owner === owner && !evidence.finished && !evidence.stop) {
+        reserveSeal();
+        await this.t.mutation(internal.bench.seal, { grant });
+        return status();
+      }
+      return evidence;
+    } };
+  const path = join(run.root, grant);
+  const before = await ordinary(r.t);
+  const read = (name: string) => JSON.parse(readFileSync(join(path, name), "utf8"));
+  const calls: string[] = [];
+  const fetch = r.t.fetch.bind(r.t);
+  const hooks = {
+    before: async (_op: string) => {},
+    after: async (_op: string, res: Response) => res,
+  };
+  r.t.fetch = async (url, init) => {
+    const op = url.slice(url.lastIndexOf("/") + 1);
+    calls.push(op);
+    await hooks.before(op);
+    return hooks.after(op, await fetch(url, init));
+  };
+  const status = () => r.t.query(internal.bench.reconcile, { grant });
+  return { ...r, instant, grant, run, sample, before, read, calls, hooks, status, path };
+}
+
+describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Convex HTTP routes", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+    for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("one negative encounter, one private rejection, clean final evidence", async () => {
+    const r = await rig();
+    const tickets: string[] = [];
+    r.hooks.after = async (_, res) => {
+      const reply = await res.clone().json();
+      if (reply.ticket || reply.nextTicket) tickets.push(reply.ticket || reply.nextTicket);
+      return res;
+    };
+    const result = await runLocal(r.run);
+    expect(new Set(tickets).size).toBe(5);
+    for (const file of readdirSync(r.path)) {
+      const bytes = readFileSync(join(r.path, file));
+      expect(tickets.some(t => bytes.includes(t))).toBe(false);
+    }
+    expect(r.calls).toEqual(["preflight", ...steps, "status"]);
+    expect(result).toBe("provisional-synthetic-pass");
+    const state = (await r.status())!;
+    expect(state.stop).toBeNull();
+    expect(state.reservedAt).toBe(r.read("preflight.ack").reservedAt);
+    expect(state.lastSignedAt).toBe(r.read("finish.intent").at);
+    expect(state.commits).toEqual(steps.map(step => r.read(step + ".ack").observedAt));
+    expect(r.read("rejection.intent").event).toEqual({
+      attemptKey: state.attemptKey, occurredAt: state.occurredAt, bestScore: state.bestScore,
+    });
+    expect(r.read("outcome")).toMatchObject({ protocol: "fwg-bench-v2", signedStatus: true, scope: "provisional-synthetic-only", outcome: result, count: 5 });
+    expect(r.read("worker")).toBe(4);
+    expect(await r.status()).toMatchObject({ finished: true, acknowledged: true, ordinaryUnchanged: true });
+    expect(await ordinary(r.t)).toEqual(r.before);
+  });
+
+  for (const [i, step] of steps.entries()) {
+    test(`interruption before ${step} leaves a held claim and reconciles`, async () => {
+      const r = await rig();
+      r.hooks.before = async op => { if (op === step) throw new Error("interrupt"); };
+      expect(await runLocal(r.run)).toBe("hold-incomplete");
+      expect(r.calls).toEqual(["preflight", ...steps.slice(0, i + 1), "status"]);
+      expect((await r.status())!.commits).toHaveLength(i);
+      expect((await r.status())!.stop?.reason).toBe("reconcile");
+      expect(await runLocal(r.run)).toBe("claimed");
+      expect(r.calls).toHaveLength(i + 3);
+      expect(await ordinary(r.t)).toEqual(r.before);
+    });
+
+    test(`lost ${step} reply cannot replay on restart or release the next ticket`, async () => {
+      const r = await rig();
+      r.hooks.after = async (op, res) => {
+        if (op === step) throw new Error("lost reply");
+        return res;
+      };
+      const result = await runLocal(r.run);
+      expect(result).toBe(step === "rejection" ? "hold-committed-pending" : "hold-lost-reply");
+      expect(r.calls).toEqual(["preflight", ...steps.slice(0, i + 1), "status"]);
+      const ledger = await r.status();
+      expect(ledger!.commits).toHaveLength(i + 1);
+      expect(ledger!.stop?.reason ?? null).toBe(i === 4 ? null : "reconcile");
+      expect(existsSync(join(r.path, step + ".ack"))).toBe(false);
+      if (step === "rejection") {
+        const db = new DatabaseSync(join(r.path, "kiosk.db"), { readOnly: true });
+        try {
+          expect(db.prepare("SELECT status FROM outbox_attempts").all()).toEqual([{ status: "pending" }]);
+          expect(db.prepare("SELECT 1 FROM outbox_punches").all()).toEqual([]);
+          expect(r.read("rejection.intent").event.attemptKey).toBe(ledger!.attemptKey);
+        } finally { db.close(); }
+      }
+      expect(await runLocal(r.run)).toBe("claimed");
+      expect(await recover(r.run)).toBe("claimed");
+      expect(r.calls).toHaveLength(i + 3);
+      expect(await ordinary(r.t)).toEqual(r.before);
+    });
+  }
+
+  test("cold restart with only the journal prefix and persisted backend documents performs terminal recovery only", async () => {
+    const r = await rig();
+    const orphan = root();
+    r.hooks.after = async (op, res) => {
+      if (op === "finish") {
+        // Process-loss boundary after commit and worker close, before reply or status.
+        cpSync(r.path, join(orphan, r.grant), { recursive: true });
+        throw new Error("interrupted");
+      }
+      return res;
+    };
+    expect(await runLocal(r.run)).toBe("hold-lost-reply");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(r.instant);
+    const t = await restart(r.t);
+    vi.useRealTimers();
+    const spy = vi.spyOn(t, "fetch");
+    const cold = { ...r.run, t, root: orphan };
+    expect(await runLocal(cold)).toBe("hold-lost-reply");
+    expect(await runLocal(cold)).toBe("claimed");
+    expect(spy.mock.calls.map(args => args[0])).toEqual(["/kiosk/v1/bench/status"]);
+    expect(await ordinary(t)).toEqual(r.before);
+  });
+
+  test("two invocations and a concurrent recovery share one private claim", async () => {
+    const r = await rig();
+    let concurrent;
+    r.hooks.before = async op => {
+      if (op === "snapshot") concurrent = await recover(r.run);
+    };
+    const results = await Promise.all([runLocal(r.run), runLocal(r.run)]);
+    expect(results.sort()).toEqual(["claimed", "provisional-synthetic-pass"]);
+    expect(concurrent).toBe("claimed");
+    expect(r.calls).toEqual(["preflight", ...steps, "status"]);
+  });
+
+  test("different caches compete for one durable backend grant", async () => {
+    const r = await rig();
+    const results = await Promise.all([runLocal(r.run), runLocal({ ...r.run, root: root() })]);
+    expect(results.sort()).toEqual(["hold-divergent", "provisional-synthetic-pass"]);
+    expect((await r.status())!.commits).toHaveLength(5);
+    expect(r.calls.filter(op => op === "rejection")).toHaveLength(1);
+    expect(await ordinary(r.t)).toEqual(r.before);
+  });
+
+  test.each(["device", "kioskId", "origin", "grant", "templateSha", "manifestSha", "workerId"])(
+    "local %s pin mismatch blocks before requests", async field => {
+      const r = await rig();
+      const pins = { ...r.run.pins, [field]: "foreign" };
+      expect(await runLocal({ ...r.run, pins })).toBe("blocked");
+      expect(r.calls).toEqual([]);
+      expect(readdirSync(r.run.root)).toEqual([]);
+    });
+
+  test.each(["device", "grant", "kioskId", "owner", "workerId", "manifestSha", "negative", "enrolled", "templateSha"])(
+    "untrusted preflight %s mismatch spends no effect", async field => {
+      const r = await rig();
+      r.hooks.after = async (op, res) => op === "preflight"
+        ? new Response(JSON.stringify({ ...await res.json(), [field]: "foreign" }), { headers: res.headers }) : res;
+      expect(await runLocal(r.run)).toBe("hold-lost-reply");
+      expect(r.calls).toEqual(["preflight", "status"]);
+      expect((await r.status())!.commits).toHaveLength(0);
+    });
+
+  test("wrong synthetic file fails before preflight or cache creation", async () => {
+    const r = await rig();
+    const bad = join(root(), "unregistered-test.png");
+    writeFileSync(bad, "not the approved bytes");
+    vi.stubEnv("FWG_NEGATIVE_PNG", bad);
+    expect(await runLocal(r.run)).toBe("hold-incomplete");
+    expect(r.calls).toEqual([]);
+    expect(existsSync(join(r.path, "kiosk.db"))).toBe(false);
+  });
+
+  test.each(["supervisor", "worker", "receipt", "partial", "ticket", "redirect"])(
+    "rejects unsafe snapshot %s before cache application", async fault => {
+      const r = await rig();
+      r.hooks.after = async (op, res) => {
+        if (op !== "snapshot") return res;
+        if (fault === "redirect") return new Response("", { status: 307, headers: { location: "https://invalid.invalid" } });
+        const body = await res.json();
+        if (fault === "supervisor") body.result.supervisors = [{}];
+        if (fault === "worker") body.result.rows[0].name = "changed";
+        if (fault === "receipt") body.result.receipt = null;
+        if (fault === "partial") body.result.done = false;
+        if (fault === "ticket") body.nextTicket = null;
+        return new Response(JSON.stringify(body), { headers: res.headers });
+      };
+      expect(await runLocal(r.run)).toBe("hold-lost-reply");
+      expect(r.calls).toEqual(["preflight", "open", "snapshot", "status"]);
+      expect(existsSync(join(r.path, "kiosk.db"))).toBe(false);
+    });
+
+  test.each(["pid", "boot", "restarts", "started", "healthy", "watchdog", "v2Off", "settingsOff",
+    "queuesClear", "resources", "stale", "unavailable"])("independent observer latches %s during a blocked reply", async fault => {
+    const r = await rig();
+    let failed = false;
+    r.run.observe = () => {
+      if (failed && fault === "unavailable") throw new Error("monitor lost");
+      const s = { ...r.sample, at: performance.now() };
+      if (failed) {
+        if (fault === "stale") s.at -= 2100;
+        else Object.assign(s, { [fault]: ["pid", "started", "restarts"].includes(fault) ? 42 : fault === "boot" ? "other" : false });
+      }
+      return s;
+    };
+    r.hooks.after = async (op, res) => {
+      if (op === "open") {
+        failed = true;
+        await new Promise(done => setTimeout(done, 220));
+        failed = false; // A transient failure must remain latched.
+      }
+      return res;
+    };
+    expect(await runLocal(r.run)).toMatch(/^hold-/);
+    expect(r.calls).toEqual(["preflight", "open", "status"]);
+    expect((await r.status())!.commits).toHaveLength(1);
+  });
+
+  test.each(["initial", "rejection", "finish"])("fresh clock failure at %s prevents completion", async fault => {
+    const r = await rig();
+    let synced = fault !== "initial";
+    r.run.ntp = () => synced;
+    r.hooks.after = async (op, res) => {
+      if (op === fault) synced = false;
+      return res;
+    };
+    const expected = fault === "initial" ? "blocked" : fault === "rejection" ? "hold-committed-pending" : "hold-lost-reply";
+    expect(await runLocal(r.run)).toBe(expected);
+    if (fault === "rejection") {
+      expect(await runLocal(r.run)).toBe("claimed");
+      expect(r.calls.filter(op => op === "rejection")).toHaveLength(1);
+      expect(r.read("rejection.intent").event.attemptKey).toBe((await r.status())!.attemptKey);
+    }
+    expect((await r.status())!.commits).toHaveLength(fault === "initial" ? 0 : fault === "rejection" ? 4 : 5);
+    if (fault !== "initial") expect(r.read("operator.intent")).toBe(true);
+    expect(r.calls).not.toContain("status");
+  });
+
+  test("status loss uses one bounded operator query and never declares success", async () => {
+    const r = await rig();
+    r.hooks.after = async (op, res) => {
+      if (op === "status") throw new Error("response lost");
+      return res;
+    };
+    expect(await runLocal(r.run)).toBe("hold-incomplete");
+    expect(r.read("operator.intent")).toBe(true);
+    expect(await runLocal(r.run)).toBe("claimed");
+    expect(r.calls).toHaveLength(7);
+  });
+
+  test("lost status and unavailable operator evidence remain unresolved across restart", async () => {
+    const r = await rig();
+    r.hooks.before = async op => { if (op === "status") throw new Error("no report"); };
+    const query = r.t.query;
+    r.t.query = async () => { throw new Error("operator unavailable"); };
+    try {
+      expect(await runLocal(r.run)).toBe("hold-unresolved");
+      expect(await runLocal(r.run)).toBe("hold-unresolved");
+      expect(r.calls.filter(op => op === "status")).toHaveLength(1);
+    } finally { r.t.query = query; }
+  });
+
+  test("drifting ordinary receipt holds the private ack without replacing the ordinary one", async () => {
+    const r = await rig();
+    r.hooks.before = async op => {
+      if (op === "confirm_cache") await r.t.run(ctx => ctx.db.patch(r.kioskId, {
+        pendingReceipt: { id: "ordinary", sequence: 53, issuedAt: Date.now(), sinceSequence: 7 },
+      }));
+    };
+    expect(await runLocal(r.run)).toBe("hold-divergent");
+    expect(await r.status()).toMatchObject({ pendingNow: true, acknowledged: false, appliedNow: 7, purgeNow: 12 });
+    expect((await r.t.run(ctx => ctx.db.get(r.kioskId)))!.pendingReceipt!.id).toBe("ordinary");
+  });
+
+  test.each(["key", "receipt", "sequence", "count", "local-journal", "deadline", "future", "changed-schema"])("divergent %s cannot pass reconciliation", async fault => {
+    const r = await rig();
+    r.hooks.after = async (op, res) => {
+      if (op !== "status") return res;
+      const state = await res.json();
+      if (fault === "key") state.attemptKey = "a".repeat(32);
+      if (fault === "receipt") state.receipt = "abbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+      if (fault === "sequence") state.appliedNow = 53;
+      if (fault === "count") state.commits.pop();
+      if (fault === "deadline") delete state.deadline;
+      if (fault === "future") state.commits[4] = Date.now() + 10000;
+      if (fault === "changed-schema") state.unreviewedEvidence = true;
+      if (fault === "local-journal") writeFileSync(join(r.path, "snapshot.ack"), "{");
+      return new Response(JSON.stringify(state), { headers: res.headers });
+    };
+    expect(await runLocal(r.run)).toBe("hold-divergent");
+    expect(await runLocal(r.run)).toBe("claimed");
+    expect(r.calls).toHaveLength(7);
+  });
+
+  test("a changed local binding stops effects and reconciles only the original claim", async () => {
+    const r = await rig();
+    const original = r.run.pins.workerId;
+    r.hooks.after = async (op, res) => {
+      if (op === "open") r.run.pins.workerId = "foreign";
+      return res;
+    };
+    expect(await runLocal(r.run)).toBe("hold-lost-reply");
+    expect((await r.status())!.stop?.reason).toBe("reconcile");
+    r.run.pins.workerId = original;
+    expect(await runLocal(r.run)).toBe("claimed");
+    expect(r.calls).toEqual(["preflight", "open", "status"]);
+    expect((await r.status())!.commits).toHaveLength(1);
+  });
+
+  test("expiry during signing prevents dispatch even when the ticket was obtained", async () => {
+    const r = await rig();
+    const original = r.run.signer.sign;
+    r.run.signer = { ...r.run.signer, async sign(path, raw, origin) {
+      const headers = await original(path, raw, origin);
+      if (path.endsWith("/open")) {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(r.instant + 300000);
+      }
+      return headers;
+    } };
+    expect(await runLocal(r.run)).toBe("hold-incomplete");
+    expect(r.calls).toEqual(["preflight", "status"]);
+    expect((await r.status())!.commits).toHaveLength(0);
+  });
+
+  test("preflight loss ends the run and uses only the status reservation", async () => {
+    const r = await rig();
+    r.hooks.after = async (op, res) => {
+      if (op === "preflight") throw new Error("interrupted");
+      return res;
+    };
+    expect(await runLocal(r.run)).toBe("hold-lost-reply");
+    expect(r.calls).toEqual(["preflight", "status"]);
+    const ledger = (await r.status())!;
+    expect(ledger.owner).toBe(r.read("claim").owner);
+    expect(ledger.commits).toEqual([]);
+    expect(ledger.stop?.reason).toBe("reconcile");
+    expect(await runLocal(r.run)).toBe("claimed");
+  });
+
+  test("one fresh signed assertion per operation, empty terminal status, durable intent precedes dispatch", async () => {
+    const r = await rig(285000);
+    let samples = 0;
+    let previous = 0;
+    r.run.ntp = () => { samples++; return true; };
+    const sign = r.device.sign;
+    const assertions: boolean[] = [];
+    r.run.signer = { ...r.device, async sign(path, body, origin) {
+      const op = path.slice(path.lastIndexOf("/") + 1);
+      const { payload, owner, at } = JSON.parse(body);
+      const intent = r.read(op + ".intent");
+      assertions.push(samples > previous && owner === r.read("claim").owner && at === intent.at &&
+        (op === "status" ? Object.keys(payload).length === 0 :
+          payload.ntp === true && payload.v1 === true && intent.ntp === true && intent.v1 === true));
+      previous = samples;
+      return sign(path, body, origin);
+    } };
+    expect(await runLocal(r.run)).toBe("provisional-synthetic-pass");
+    expect(assertions).toEqual(Array(7).fill(true));
+    const deadline = r.instant + 300000;
+    expect(r.read("preflight.ack").deadline).toBe(deadline);
+    for (const op of steps) expect(r.read(op + ".ack").deadline).toBe(deadline);
+  });
+
+  test("a short grant consumes time during reply wait even if the wall clock still looks valid", async () => {
+    const r = await rig(290000);
+    r.hooks.after = async (op, res) => {
+      if (op === "open") {
+        const remaining = r.instant + 300000 - Date.now();
+        const clock = performance.now.bind(performance);
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(r.instant + 299600);
+        vi.spyOn(performance, "now").mockImplementation(() => clock() + remaining + 200);
+      }
+      return res;
+    };
+    expect(await runLocal(r.run)).toBe("hold-lost-reply");
+    expect(r.calls).toEqual(["preflight", "open", "status"]);
+    expect((await r.status())!.stop?.reason).toBe("reconcile");
+  });
+
+  test.each(["reservedAt", "expiresAt", "deadline", "observedAt", "extend"])(
+    "refuses changed transaction proof %s", async fault => {
+      const r = await rig();
+      const step = fault === "observedAt" || fault === "extend" ? "open" : "preflight";
+      r.hooks.after = async (op, res) => {
+        if (op !== step) return res;
+        const proof = await res.json();
+        if (fault === "observedAt") proof.observedAt = 0;
+        else proof[fault === "extend" ? "deadline" : fault] += 1;
+        return new Response(JSON.stringify(proof), { headers: res.headers });
+      };
+      expect(await runLocal(r.run)).toBe("hold-lost-reply");
+      expect((await r.status())!.stop?.reason).toBe("reconcile");
+      expect(r.calls).toEqual(step === "open" ? ["preflight", "open", "status"] : ["preflight", "status"]);
+    });
+
+  test.each(["bestScore", "occurredAt", "lastSignedAt", "reservedAt", "stop", "commits"])(
+    "rejects matching but wrong status and operator evidence for %s", async field => {
+      const r = await rig();
+      const change = (value: unknown) => {
+        const state = structuredClone(value) as Record<string, unknown>;
+        if (field === "commits") (state.commits as number[])[4]--;
+        else if (field === "stop") state.stop = { reason: "health", observedAt: Date.now() };
+        else state[field] = Number(state[field]) + (field === "bestScore" ? 1e-10 : 1);
+        return state;
+      };
+      r.hooks.after = async (op, res) => op === "status" ?
+        new Response(JSON.stringify(change(await res.json())), { headers: res.headers }) : res;
+      const operator = r.run.operator.bind(r.run);
+      r.run.operator = async (...args) => change(await operator(...args));
+      expect(await runLocal(r.run)).toBe("hold-divergent");
+      expect(r.calls).toHaveLength(7);
+    });
+
+  test.each(["preflight", "open", "snapshot", "confirm_cache", "rejection", "finish"])(
+    "current signed health failure at %s seals and preserves earlier evidence", async step => {
+      const r = await rig();
+      // Simulate a faulty signer producing a valid signature over a failed assertion.
+      const fetch = r.t.fetch;
+      r.t.fetch = async (path, init) => {
+        if (!path.endsWith("/" + step)) return fetch(path, init);
+        const body = String(init!.body).replace('"ntp":true', '"ntp":false');
+        return fetch(path, { ...init, body, headers: await r.device.sign(path, body) });
+      };
+      expect(await runLocal(r.run)).toMatch(/^hold-/);
+      const state = (await r.status())!;
+      expect(state.stop?.reason).toBe("health");
+      expect(state.commits).toHaveLength(Math.max(0, steps.indexOf(step)));
+      expect(r.calls[r.calls.length - 1]).toBe("status");
+      expect(await runLocal(r.run)).toBe("claimed");
+      expect(await ordinary(r.t)).toEqual(r.before);
+    });
+
+  test("disabled gate after reservation requires a scoped operator seal and independent evidence", async () => {
+    const r = await rig();
+    r.hooks.after = async (op, res) => {
+      if (op === "preflight") vi.stubEnv("FWG_BENCH_ENABLED", "");
+      return res;
+    };
+    expect(await runLocal(r.run)).toBe("hold-incomplete");
+    expect(r.read("seal.intent")).toBe(true);
+    expect((await r.status())!.stop?.reason).toBe("operator");
+    r.enable();
+    expect(await runLocal(r.run)).toBe("claimed");
+    expect(r.calls).toEqual(["preflight", "open", "status"]);
+  });
+
+  test("lost signed stop cannot be repeated or overwritten by operator", async () => {
+    const r = await rig();
+    r.hooks.before = async op => { if (op === "snapshot") throw new Error("interrupted"); };
+    r.hooks.after = async (op, res) => {
+      if (op === "status") throw new Error("lost terminal response");
+      return res;
+    };
+    expect(await runLocal(r.run)).toBe("hold-incomplete");
+    expect((await r.status())!.stop?.reason).toBe("reconcile");
+    expect(existsSync(join(r.path, "seal.intent"))).toBe(false);
+    expect(await recover(r.run)).toBe("claimed");
+    expect(r.calls).toEqual(["preflight", "open", "snapshot", "status"]);
+  });
+
+  test("quiescence precedes signed status even when a transaction outlasts the request timeout", async () => {
+    const r = await rig();
+    let live = false;
+    let overlapped = false;
+    r.hooks.before = async op => {
+      if (op === "open") {
+        live = true;
+        await new Promise(done => setTimeout(done, 3150));
+      }
+      if (op === "status" && live) overlapped = true;
+    };
+    r.hooks.after = async (op, res) => { if (op === "open") live = false; return res; };
+    expect(await runLocal(r.run)).toBe("hold-lost-reply");
+    expect(overlapped).toBe(false);
+    expect(r.calls).toEqual(["preflight", "open", "status"]);
+    expect((await r.status())!.stop?.reason).toBe("reconcile");
+  });
+
+  test("restart after a lost reservation reply seals once and never advances", async () => {
+    const r = await rig();
+    const orphan = root();
+    r.hooks.after = async (op, res) => {
+      if (op === "preflight") {
+        cpSync(r.path, join(orphan, r.grant), { recursive: true });
+        throw new Error("lost reservation");
+      }
+      return res;
+    };
+    // Preserve the backend at the loss boundary by dropping status before
+    // dispatch and making the independent operator unavailable.
+    r.hooks.before = async op => { if (op === "status") throw new Error("no dispatch"); };
+    const operator = r.run.operator;
+    r.run.operator = async () => { throw new Error("operator unavailable"); };
+    expect(await runLocal(r.run)).toBe("hold-unresolved");
+    expect((await r.status())!.stop).toBeNull();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(r.instant);
+    const t = await restart(r.t);
+    vi.useRealTimers();
+    const spy = vi.spyOn(t, "fetch");
+    const cold = { ...r.run, t, operator, root: orphan };
+    const lock = new DatabaseSync(join(orphan, r.grant, "worker.db"));
+    try {
+      lock.exec("BEGIN EXCLUSIVE");
+      expect(await recover(cold)).toBe("claimed");
+      expect(spy).not.toHaveBeenCalled();
+    } finally { lock.close(); }
+    expect(await runLocal(cold)).toBe("hold-lost-reply");
+    expect(await recover(cold)).toBe("claimed");
+    expect(spy.mock.calls.map(args => args[0])).toEqual(["/kiosk/v1/bench/status"]);
+    const state = await t.query(internal.bench.reconcile, { grant: r.grant });
+    expect(state!.stop?.reason).toBe("reconcile");
+    expect(state!.commits).toHaveLength(0);
+  });
+
+  test("expired local grant cannot sign even the first reservation", async () => {
+    const r = await rig(300000);
+    expect(await runLocal(r.run)).toBe("blocked");
+    expect(r.calls).toEqual([]);
+    expect((await r.status())!.reservedAt).toBeNull();
+  });
+
+  test("a lost reservation cannot be recovered by a fresh cache or cancel a competing owner", async () => {
+    const r = await rig();
+    const owner = "d".repeat(32);
+    const url = "/kiosk/v1/bench/preflight";
+    const body = JSON.stringify({ at: Date.now(), grant: r.grant, kioskId: r.kioskId, owner,
+      payload: { ntp: true, v1: true } });
+    const headers = await r.device.sign(url, body);
+    expect((await r.t.fetch(url, { method: "POST", body, headers })).status).toBe(200);
+    const reserved = await r.status();
+    expect(await runLocal(r.run)).toBe("hold-divergent");
+    expect(await r.status()).toEqual(reserved);
+    expect(existsSync(join(r.path, "seal.intent"))).toBe(false);
+  });
+
+  test.each(["bestScore", "occurredAt"])("a changed cached %s cannot pass with the original rejection key", async field => {
+    const r = await rig();
+    r.hooks.before = async op => {
+      if (op !== "status") return;
+      const db = new DatabaseSync(join(r.path, "kiosk.db"));
+      try {
+        const row = db.prepare("SELECT payload FROM outbox_attempts").get()!;
+        const payload = JSON.parse(String(row.payload));
+        payload[field] += field === "bestScore" ? 1e-9 : 1;
+        db.prepare("UPDATE outbox_attempts SET payload=?").run(JSON.stringify(payload));
+      } finally { db.close(); }
+    };
+    expect(await runLocal(r.run)).toBe("hold-divergent");
+    expect(r.calls.filter(op => op === "rejection")).toHaveLength(1);
+  });
+
+  test("a crash after journaling terminal status spends that reservation permanently", async () => {
+    const r = await rig();
+    const copy = root();
+    r.hooks.before = async op => {
+      if (op === "status") cpSync(r.path, join(copy, r.grant), { recursive: true });
+    };
+    expect(await runLocal(r.run)).toBe("provisional-synthetic-pass");
+    const orphan = { ...r.run, root: copy };
+    expect(await runLocal(orphan)).toBe("hold-incomplete");
+    expect(await recover(orphan)).toBe("claimed");
+    expect(r.calls.filter(op => op === "status")).toHaveLength(1);
+  });
+});

@@ -2,11 +2,12 @@
 import { httpRouter, type FunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { C } from "../domain/constants";
-import { pbkdf2Pin, sha256HexSync } from "../domain/digest";
+import { base64ToBytes, pbkdf2Pin, sha256BytesHexSync, sha256HexSync } from "../domain/digest";
 import { embeddingFromBase64 } from "../face/web/math";
 import { internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { auth } from "./auth";
+import { enabled, operations } from "./bench";
 import type { HttpResult } from "./kioskApi";
 
 const http = httpRouter();
@@ -25,6 +26,11 @@ type Envelope = { tokenHash: string; clockMs: number; body: any }; // eslint-dis
 
 /** Bearer token, clock header, size limit and JSON parsing shared by every kiosk route. */
 async function envelope(req: Request): Promise<Envelope | Response> {
+  // A misrouted signed bench request may never reach ordinary begin(), even
+  // if an intermediary also attached a valid kiosk bearer.
+  if (req.headers.has("x-bench-key") || req.headers.has("x-bench-signature")) {
+    return error(401, "UNAUTHORIZED", "Kiosk not authorized.");
+  }
   const m = /^Bearer (\S+)$/.exec(req.headers.get("Authorization") ?? "");
   if (!m || !m[1].startsWith(C.kioskProtocol.credentialPrefix)) return error(401, "UNAUTHORIZED", "Kiosk not authorized.");
   const clock = req.headers.get(C.kioskProtocol.clockHeader);
@@ -62,7 +68,49 @@ route("/supervisors", internal.kioskApi.supervisors);
 route("/punches", internal.kioskApi.punches);
 route("/attempts", internal.kioskApi.attempts);
 
-// Older kiosks cannot show a request reference. Never submit to an older server's direct-write route.
+// Separate device proof. Never accept an ordinary bearer or call envelope/begin.
+// Verify the exact bytes, target origin and route before any mutation. The
+// transaction independently checks the verified key against the pinned grant.
+for (const op of operations) {
+  const path = `${C.kioskProtocol.apiPrefix}/bench/${op}`;
+  http.route({
+    method: "POST", path,
+    handler: httpAction(async (ctx, req) => {
+      const url = new URL(req.url);
+      const denied = () => error(403, "BENCH_DENIED", "Bench request denied.");
+      if (!enabled(url.origin)) return error(404, "NOT_FOUND", "Not found.");
+      if (url.href !== url.origin + path || req.headers.has("authorization") ||
+          req.headers.get("content-type") !== "application/json" ||
+          Number(req.headers.get("content-length")) > 4096) return denied();
+      try {
+        const bytes = new Uint8Array(await req.arrayBuffer());
+        if (bytes.length > 4096) return denied();
+        const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+        const point = base64ToBytes(req.headers.get("x-bench-key") ?? "");
+        const sig = base64ToBytes(req.headers.get("x-bench-signature") ?? "");
+        if (point.length !== 65 || point[0] !== 4 || sig.length !== 64) return denied();
+        const device = sha256BytesHexSync(point);
+        // Verify first. Only the grant's original key can report a rotated
+        // device pin, which permanently stops that grant in the transaction.
+        const publicKey = await crypto.subtle.importKey("raw", point as BufferSource,
+          { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+        const message = new TextEncoder().encode(`fwg-bench-v2\nPOST\n${url.origin}\n${path}\n${raw}`);
+        if (!(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey,
+          sig as BufferSource, message))) return denied();
+        const signed = { origin: url.origin, device, raw };
+        const reply = op === "preflight" || op === "status"
+          ? await ctx.runMutation(internal.bench.observe, { ...signed, op })
+          : await ctx.runMutation(internal.bench.advance, { ...signed, op });
+        return reply === null ? denied() : json(200, reply);
+      } catch {
+        // A missing reply can also follow a commit. Reconcile instead of retrying.
+        return denied();
+      }
+    }),
+  });
+}
+
+// Older kiosks cannot show a request reference. Never submit to an older server’s direct-write route.
 http.route({
   path: `${C.kioskProtocol.apiPrefix}/enroll`, method: "POST",
   handler: httpAction(async () => error(409, "UPDATE_REQUIRED", "Update the kiosk before enrolling.")),

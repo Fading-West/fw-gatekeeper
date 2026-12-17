@@ -28,7 +28,12 @@ export async function refreshKiosk(ctx: MutationCtx, k: Doc<"kiosks">, now: numb
   const merged = { ...k, ...extra };
   const s = kioskState(merged, now);
   const changed = s.status !== k.status || s.warnings.join() !== k.warnings.join();
-  if (changed || Object.keys(extra).length) await ctx.db.patch(k._id, { ...extra, ...s });
+  if (changed || Object.keys(extra).length) {
+    // Covers ordinary clock/health updates and receipt transactions, even
+    // when a second request restores the same fields in the same millisecond.
+    merged.registrationRevision = (k.registrationRevision ?? 0) + 1;
+    await ctx.db.patch(k._id, { ...extra, ...s, registrationRevision: merged.registrationRevision });
+  }
   return { ...merged, ...s };
 }
 
@@ -101,7 +106,10 @@ export const storeCredential = internalMutation({
     const k = await ctx.db.get(a.kioskId);
     if (!k || !k.active) fail("NOT_FOUND", "Kiosk not found.");
     const now = Date.now();
-    await ctx.db.patch(k._id, { credentialHash: a.hash, credentialIssuedAt: now, credentialRevokedAt: null });
+    await ctx.db.patch(k._id, {
+      registrationRevision: (k.registrationRevision ?? 0) + 1,
+      credentialHash: a.hash, credentialIssuedAt: now, credentialRevokedAt: null,
+    });
     await audit(ctx, { actor: { kind: "member", id: a.actorId }, action: "kiosks.issueCredential", targetTable: "kiosks", targetId: k._id });
     return now;
   },
@@ -118,7 +126,10 @@ export const issueCredential = action({
 });
 
 async function revoke(ctx: MutationCtx, k: Doc<"kiosks">, extra: Partial<Doc<"kiosks">> = {}) {
-  await ctx.db.patch(k._id, { credentialHash: null, credentialRevokedAt: k.credentialHash ? Date.now() : k.credentialRevokedAt, ...extra });
+  await ctx.db.patch(k._id, {
+    ...extra, registrationRevision: (k.registrationRevision ?? 0) + 1,
+    credentialHash: null, credentialRevokedAt: k.credentialHash ? Date.now() : k.credentialRevokedAt,
+  });
 }
 
 export const revokeCredential = mutation({
