@@ -24,6 +24,18 @@ export function useQuery(ref: FunctionReference<"query">, args?: Record<string, 
   return cache.get(key);
 }
 
+// Imperative readiness checks must stay on the same local fixtures as subscriptions.
+export function useConvex() {
+  return {
+    async query(ref: FunctionReference<"query">, args: Record<string, unknown>) {
+      const name = getFunctionName(ref);
+      const fx = FIXTURES[name];
+      if (!fx || harnessParam("fail") === name) throw new Error("harness: unavailable query " + name);
+      return fx(args);
+    },
+  };
+}
+
 function call(kind: string) {
   return (ref: FunctionReference<"mutation" | "action">) => {
     const name = getFunctionName(ref);
