@@ -32,7 +32,15 @@ for (const model of [C.face.detector, C.face.recognizer]) {
   const staged = `${target}.${randomUUID()}.part`;
   try {
     await writeFile(staged, buf);
-    await rename(staged, target);
+    try {
+      await rename(staged, target);
+    } catch (error) {
+      // Windows can refuse replacing a file another fetch just published.
+      // Accept that winner only after verifying its complete pinned bytes.
+      const published = await readFile(target).catch(() => null);
+      if (!published || sha256(published) !== model.sha256) throw error;
+      await rm(staged, { force: true });
+    }
   } catch (error) {
     await rm(staged, { force: true }).catch(() => undefined);
     throw error;
