@@ -587,12 +587,20 @@ const pendingBody = (p: Doc<"pendingEnrollments">) =>
  * Template errors come back as error results (not thrown), so the right PIN's lockout reset is kept.
  */
 export const enrollFinish = internalMutation({
-  args: { ...routeArgs, pinOk: v.boolean(), embeddings: v.array(v.array(v.float64())) },
+  args: { ...routeArgs, pinOk: v.boolean(), verifiedPin: v.optional(v.object({ iterations: v.number(), salt: v.string(), hash: v.string() })), embeddings: v.array(v.array(v.float64())) },
   handler: async (ctx, a): Promise<HttpResult> => {
     const s = await begin(ctx, a);
     if (!s) return UNAUTHORIZED;
     const sup = await activeSupervisor(ctx, a.body.supervisorId);
     if (!sup) return err(403, "PIN_INVALID", "Supervisor PIN is not correct.");
+    // The HTTP check runs outside this transaction. Never apply a result from
+    // a verifier that was cleared or replaced while PBKDF2 was running, and do
+    // not let that obsolete result reset failures against the new PIN.
+    const pin = sup.kioskPin;
+    if (!pin || !a.verifiedPin || pin.salt !== a.verifiedPin.salt ||
+        pin.hash !== a.verifiedPin.hash || pin.iterations !== a.verifiedPin.iterations) {
+      return err(403, "PIN_INVALID", "Supervisor PIN changed. Enter the current PIN again.");
+    }
     if (!a.pinOk) {
       // enrollBegin already counted this check; say "locked" once it used the last try.
       const row = await pinFailureRow(ctx, s.kiosk._id, sup._id);

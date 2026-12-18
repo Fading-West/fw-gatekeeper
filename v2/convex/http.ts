@@ -144,7 +144,7 @@ http.route({
     const actual = await pbkdf2Pin(String(env.body.supervisorPin), Uint8Array.from(atob(pin.salt), (c) => c.charCodeAt(0)), pin.iterations);
     const pinOk = actual.length === pin.hash.length && [...actual].reduce((d, c, i) => d | (c.charCodeAt(0) ^ pin.hash.charCodeAt(i)), 0) === 0;
     try {
-      const r = await ctx.runMutation(internal.kioskApi.enrollFinish, { ...env, pinOk, embeddings });
+      const r = await ctx.runMutation(internal.kioskApi.enrollFinish, { ...env, pinOk, verifiedPin: pin, embeddings });
       return json(r.status, r.body);
     } catch (e) {
       const r = convexErrorResult(e);
