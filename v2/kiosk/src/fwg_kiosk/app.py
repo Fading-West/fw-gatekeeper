@@ -346,15 +346,19 @@ class Kiosk:
         E = constants()["enrollment"]
         if not self.kit:
             return {"ok": False, "message": "The face scanner is not working."}
+        max_age = constants()["recognition"]["scanMaxAgeSeconds"]
         embs, seen_ts, hint, deadline = [], 0.0, "", self.clock() + 15
         t0 = self.clock()
         while len(embs) < E["captureFrames"] and self.clock() < deadline:
             frame = self.latest
-            if frame is None or frame.ts_mono <= seen_ts:
+            if frame is None or frame.ts_mono <= seen_ts or self.clock() - frame.ts_mono > max_age:
                 time.sleep(0.05)
                 continue
             seen_ts = frame.ts_mono
             a = self.kit.pipeline.analyze(frame.bgr)
+            # A slow inference can expire a frame that was fresh at capture.
+            if self.clock() - frame.ts_mono > max_age:
+                continue
             issue = issue_code(a.issue)
             if issue:
                 hint = S.HINTS.get(issue, "Look straight at the camera")
