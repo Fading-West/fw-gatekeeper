@@ -73,6 +73,9 @@ function Scans() {
           Worker
           <select value={workerId ?? ""} onChange={(e) => setQuery({ worker: e.target.value || null })} className="min-h-10 rounded-md border border-line bg-surface px-2">
             <option value="">Everyone</option>
+            {workerId && !workers?.some((w) => w.workerId === workerId) && (
+              <option value={workerId}>{rows?.find((p) => p.workerId === workerId)?.workerName || `Worker ${workerId}`}</option>
+            )}
             {workers?.map((w) => (
               <option key={w.workerId} value={w.workerId}>
                 {w.name}
