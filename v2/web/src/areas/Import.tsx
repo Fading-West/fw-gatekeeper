@@ -87,9 +87,10 @@ function Importer() {
   const importRoster = useMutation(api.workers.importRoster);
   // Leaving the page stops the run after the batch in flight (rows already sent are applied; nothing more is sent).
   const mounted = useRef(true);
+  const fileRead = useRef(0);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => { mounted.current = false; fileRead.current += 1; };
   }, []);
   // Started from the click (never from an effect, which React may run twice): one batch at a time, from wherever the
   // last attempt stopped. A retried batch is safe: rows already applied come back "unchanged".
@@ -109,14 +110,17 @@ function Importer() {
 
   const open = async (file: File | undefined) => {
     if (!file) return;
+    const request = ++fileRead.current;
+    const current = () => mounted.current && request === fileRead.current;
     setReadError(null);
     setReading(true);
     try {
-      setSource(await readFile(file));
+      const next = await readFile(file);
+      if (current()) setSource(next);
     } catch (e) {
-      setReadError(e instanceof Error ? e.message : String(e));
+      if (current()) setReadError(e instanceof Error ? e.message : String(e));
     } finally {
-      setReading(false);
+      if (current()) setReading(false);
     }
   };
 

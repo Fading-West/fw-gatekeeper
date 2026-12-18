@@ -220,3 +220,28 @@ it("the Columns panel stays open once a name column is picked; the file picker s
   expect(text(tree.root)).not.toContain("Choose which column holds the names.");
   expect(details().props.open).toBe(true);
 });
+
+
+it.each(["success", "failure"])("ignores an older file read's %s after a newer file is ready", async (outcome) => {
+  mocks.workers = [];
+  const tree = await render();
+  let resolve!: (value: ArrayBuffer) => void;
+  let reject!: (error: Error) => void;
+  const pending = new Promise<ArrayBuffer>((yes, no) => { resolve = yes; reject = no; });
+  const first = new File([], "older.csv");
+  vi.spyOn(first, "arrayBuffer").mockReturnValue(pending);
+  const choose = (file: File) => act(async () => tree.root.findByProps({ type: "file" }).props.onChange({ target: { files: [file], value: "" } }));
+  await choose(first);
+  await choose(new File(["Name,Department\nNew Worker,Paint"], "newer.csv"));
+  await flush(() => text(tree.root).includes("newer.csv"));
+  expect(text(tree.root)).toContain("New Worker");
+  await act(async () => {
+    if (outcome === "failure") reject(new Error("Old read failed"));
+    else resolve(new TextEncoder().encode("Name,Department\nOld Worker,Yard").buffer);
+  });
+  expect(text(tree.root)).toContain("newer.csv");
+  expect(text(tree.root)).toContain("New Worker");
+  expect(text(tree.root)).not.toContain("Old Worker");
+  expect(text(tree.root)).not.toContain("Old read failed");
+  await act(async () => tree.unmount());
+});
