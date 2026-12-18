@@ -438,3 +438,42 @@ def test_tap_your_name_over_the_local_page(tmp_path, fake, face_png):
         assert post({"choice": r["choice"], "memberId": "m1"})["ok"] is True
     finally:
         server.shutdown()
+
+
+def test_display_draws_the_face_box_and_shows_the_factory_clock(tmp_path, fake, face_png):
+    seed(fake, face_png)
+    clock = Clock()
+    k = Kiosk(make_cfg(tmp_path, fake, face_png), clock=clock,
+              camera=FileCamera(str(face_png), still=True, clock=clock, sleep=clock.sleep))
+    k.load_kit()
+    assert k.sync.cycle()
+    assert k.display()["timezone"] == "America/Chicago"  # the heartbeat's factory zone, as punch times use
+    while k.state.mode != S.TRACKING:
+        k.step_once()
+    assert k.display()["face"] == [0.0, 0.0, 1.0, 1.0]  # the fake kit "detects" the whole frame
+    clock.t += 2  # no newer detection: the box goes, even before the screen does
+    assert k.state.mode == S.TRACKING and k.display()["face"] is None
+    while k.state.mode != S.RECORDED:
+        k.step_once()
+    clock.t += 2  # a result screen keeps the box of the face it is about
+    assert k.display()["face"] == [0.0, 0.0, 1.0, 1.0]
+    tok = k.pin(PIN)["token"]
+    assert k.supervisor(tok) and k.display()["face"] is None
+
+
+def test_face_box_is_fractions_of_the_frame():
+    from fwg_kiosk.app import _face_box
+
+    class Det:
+        box = (-8.0, 48.0, 320.0, 500.0)
+
+    assert _face_box(Det(), (480, 640, 3), 5.0) == ([0.0, 0.1, 0.5, 1.0], 5.0)
+    assert _face_box((64, 48, 128, 96), (480, 640, 3), 5.0) == ([0.1, 0.1, 0.2, 0.2], 5.0)
+    assert _face_box(None, (480, 640, 3), 5.0) is None
+
+
+def test_page_keeps_the_v1_camera_view():
+    from fwg_kiosk.ui import PAGE
+    assert "cursor:none" in PAGE  # as V1's unclutter: no pointer over the door screen
+    assert "timeZone:tz" in PAGE and "d.timezone" in PAGE  # the clock follows the factory zone
+    assert 'id="face"' in PAGE and "scaleX(-1)" in PAGE  # mirrored feed with a face box, as V1

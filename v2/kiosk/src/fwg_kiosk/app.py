@@ -53,6 +53,10 @@ REJECTED_TEXT = {
 # How long "Tap your name" (one PIN fitting two supervisors) holds the typed PIN before it is dropped.
 CHOICE_IDLE_S = 30
 
+# The display's face box: drawn while scanning only from a detection this recent (seconds); a result screen keeps
+# the box of the face it is about.
+FACE_BOX_FRESH_S = 1.0
+
 ENROLL_PENDING = ("Face saved. It waits for approval: another supervisor or an admin must approve it "
                   "in the dashboard before it works at the door.")
 
@@ -98,6 +102,7 @@ class Kiosk:
         # browser) only while the kiosk asks who it is, for CHOICE_IDLE_S at most.
         self.choice: dict | None = None
         self.latest = None  # last camera Frame (memory only)
+        self.face_box: tuple[list[float], float] | None = None  # (x1,y1,x2,y2 as fractions of the frame, clock())
         self.last_scan_ms: int | None = None
         self._ntp = (0.0, False)
         self.stopping = threading.Event()
@@ -230,6 +235,7 @@ class Kiosk:
 
     def _analyse(self, frame):
         a = self.kit.pipeline.analyze(frame.bgr)
+        self.face_box = _face_box(getattr(a, "detection", None), frame.bgr.shape, self.clock())
         issue = issue_code(a.issue)
         if issue == "no_face":
             return S.NoFace(self.clock(), frame.ts_mono, frame.generation)
@@ -459,10 +465,15 @@ class Kiosk:
         rejected = ", ".join(f"{g['count']} {'manual' if g['source'] == 'manual' else 'face'}: "
                              f"{REJECTED_TEXT.get(g['code'], g['code'])}" for g in self.store.rejected_groups())
         waiting = ", ".join(f"{g['count']}: {REJECTED_TEXT.get(g['code'], g['code'])}" for g in self.store.waiting_groups())
+        mode, box = self.state.mode, self.face_box
+        if box and not (mode in (S.RECORDING, S.RECORDED, S.REJECTED)
+                        or (mode in S.SCANNING and self.clock() - box[1] < FACE_BOX_FRESH_S)):
+            box = None
         return {**S.screen(self.state), "status": line, "kiosk": self.settings.get("name", ""),
                 "recent": recent, "queued": counts["queuedPunches"], "quarantined": counts["quarantinedPunches"],
                 "rejected": rejected, "waiting": waiting, "manualOff": not self.manual_punches_on(),
-                "clockOffsetMs": st["clockOffsetMs"], "clockStatus": st["clockStatus"]}
+                "clockOffsetMs": st["clockOffsetMs"], "clockStatus": st["clockStatus"],
+                "timezone": self.settings.get("timezone"), "face": box[0] if box else None}
 
     # ------------------------------------------------------------------ run
     def run(self) -> None:
@@ -489,3 +500,14 @@ class Kiosk:
 
 def _f(x) -> float | None:
     return None if x is None else float(x)
+
+
+def _face_box(detection, shape, now: float) -> tuple[list[float], float] | None:
+    """A detection (fwg_face Detection or a bare (x1, y1, x2, y2)) as fractions of the frame, for the display."""
+    box = getattr(detection, "box", detection)
+    if box is None:
+        return None
+    h, w = shape[:2]
+    x1, y1, x2, y2 = (float(v) for v in box)
+    clip = lambda v: round(min(max(v, 0.0), 1.0), 3)  # noqa: E731
+    return [clip(x1 / w), clip(y1 / h), clip(x2 / w), clip(y2 / h)], now
