@@ -6,6 +6,7 @@ import {
   type InputHTMLAttributes,
   type ReactNode,
   type SelectHTMLAttributes,
+  type SyntheticEvent,
   type TextareaHTMLAttributes,
   useCallback,
   useEffect,
@@ -275,12 +276,17 @@ export function Dialog({ open, onClose, title, children }: { open: boolean; onCl
     if (open && !d.open) d.showModal();
     if (!open && d.open) d.close();
   }, [open]);
+  // React bubbles close and cancel from a <dialog> nested inside this one (a Confirm opened from a Dialog);
+  // only this dialog's own events close it.
+  const own = (e: SyntheticEvent<HTMLDialogElement>) => {
+    if (e.target === e.currentTarget) onClose();
+  };
   return (
     <dialog
       ref={ref}
       aria-labelledby={titleId}
-      onClose={onClose}
-      onCancel={onClose}
+      onClose={own}
+      onCancel={own}
       className="m-auto w-[min(32rem,calc(100vw-2rem))] rounded-xl border border-line bg-surface p-0 text-ink shadow-xl backdrop:bg-ink/40"
     >
       {open && (
