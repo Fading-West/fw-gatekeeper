@@ -327,11 +327,21 @@ export function Confirm({
       setError(null);
     }
   }
+  // A request can still be pending after Cancel; its result belongs to the opening that sent it, not a later one.
+  const opening = useRef(0);
+  useEffect(() => {
+    if (open) opening.current++;
+  }, [open]);
   const submit = async () => {
+    const sentBy = opening.current;
     const ok = await run(async () => {
       await onConfirm(reason.trim());
       return true;
     });
+    if (opening.current !== sentBy) {
+      setError(null);
+      return;
+    }
     if (ok) {
       setReason("");
       onClose();

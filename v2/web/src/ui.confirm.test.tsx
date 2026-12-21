@@ -6,10 +6,10 @@ import { Confirm } from "./ui";
 // day). Each opening must start empty, or a reason typed for one correction is submitted for the next.
 const text = (n: ReactTestInstance): string => n.children.map((c) => (typeof c === "string" ? c : text(c))).join("");
 
-async function mount(onConfirm: (reason: string) => Promise<unknown>) {
+async function mount(onConfirm: (reason: string) => Promise<unknown>, onClose: () => void = () => {}) {
   let tree!: ReactTestRenderer;
   const render = (open: boolean, title: string) => (
-    <Confirm open={open} onClose={() => {}} title={title} body="" confirmLabel="Undo correction" reasonLabel="Why?" onConfirm={onConfirm} />
+    <Confirm open={open} onClose={onClose} title={title} body="" confirmLabel="Undo correction" reasonLabel="Why?" onConfirm={onConfirm} />
   );
   await act(async () => {
     tree = create(render(true, "Undo A?"), { createNodeMock: () => ({ open: true, showModal() {}, close() {} }) });
@@ -22,6 +22,14 @@ async function mount(onConfirm: (reason: string) => Promise<unknown>) {
     type: (value: string) => act(async () => tree.root.findByType("textarea").props.onChange({ target: { value } })),
     reason: () => tree.root.findByType("textarea").props.value,
     confirm: () => act(async () => tree.root.findAllByType("button").find((b) => text(b) === "Undo correction")!.props.onClick()),
+    // Clicks without waiting for the request, so the caller can cancel and reopen while it is pending.
+    startConfirm: () => {
+      let done!: Promise<unknown>;
+      act(() => {
+        done = tree.root.findAllByType("button").find((b) => text(b) === "Undo correction")!.props.onClick();
+      });
+      return done;
+    },
     confirmDisabled: () => tree.root.findAllByType("button").find((b) => text(b) === "Undo correction")!.props.disabled,
     alerts: () => tree.root.findAll((n) => n.type === "p" && n.props.role === "alert").map(text),
   };
@@ -47,10 +55,53 @@ it("an error from a failed attempt is gone when the confirm opens again", async 
   expect(c.alerts()).toEqual([]);
 });
 
+function deferred() {
+  let resolve!: () => void, reject!: (e: Error) => void;
+  const promise = new Promise<void>((res, rej) => ((resolve = res), (reject = rej)));
+  return { promise, resolve, reject };
+}
+
+it("a request still pending after Cancel does not show its error on the next opening", async () => {
+  const a = deferred();
+  const c = await mount(() => a.promise);
+  await c.type("Duplicate scan");
+  const sent = c.startConfirm();
+  await c.reopen("Undo B?");
+  await act(async () => {
+    a.reject(new Error("boom"));
+    await sent;
+  });
+  expect(c.alerts()).toEqual([]);
+});
+
+it("a request still pending after Cancel does not close the next opening or drop its reason", async () => {
+  const a = deferred();
+  const onClose = vi.fn();
+  const c = await mount(() => a.promise, onClose);
+  await c.type("Duplicate scan");
+  const sent = c.startConfirm();
+  await c.reopen("Undo B?");
+  await c.type("Wrong worker");
+  await act(async () => {
+    a.resolve();
+    await sent;
+  });
+  expect(onClose).not.toHaveBeenCalled();
+  expect(c.reason()).toBe("Wrong worker");
+});
+
 it("a successful confirm still sends the trimmed reason", async () => {
   const onConfirm = vi.fn(async () => {});
   const c = await mount(onConfirm);
   await c.type("  Duplicate scan  ");
   await c.confirm();
   expect(onConfirm).toHaveBeenCalledWith("Duplicate scan");
+});
+
+it("a successful confirm still closes the opening that sent it", async () => {
+  const onClose = vi.fn();
+  const c = await mount(async () => {}, onClose);
+  await c.type("Duplicate scan");
+  await c.confirm();
+  expect(onClose).toHaveBeenCalledTimes(1);
 });
