@@ -1,20 +1,23 @@
+import { StrictMode } from "react";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Confirm } from "./ui";
 
 // One Confirm stays mounted while its target changes (review/shared CorrectionList: Undo on any correction of the
 // day). Each opening must start empty, or a reason typed for one correction is submitted for the next.
 const text = (n: ReactTestInstance): string => n.children.map((c) => (typeof c === "string" ? c : text(c))).join("");
 
-async function mount(onConfirm: (reason: string) => Promise<unknown>, onClose: () => void = () => {}) {
+async function mount(onConfirm: (reason: string) => Promise<unknown>, onClose: () => void = () => {}, strict = false) {
   let tree!: ReactTestRenderer;
-  const render = (open: boolean, title: string) => (
-    <Confirm open={open} onClose={onClose} title={title} body="" confirmLabel="Undo correction" reasonLabel="Why?" onConfirm={onConfirm} />
-  );
+  const render = (open: boolean, title: string) => {
+    const c = <Confirm open={open} onClose={onClose} title={title} body="" confirmLabel="Undo correction" reasonLabel="Why?" onConfirm={onConfirm} />;
+    return strict ? <StrictMode>{c}</StrictMode> : c;
+  };
   await act(async () => {
     tree = create(render(true, "Undo A?"), { createNodeMock: () => ({ open: true, showModal() {}, close() {} }) });
   });
   return {
+    close: () => act(async () => tree.update(render(false, "Undo A?"))),
     reopen: async (title: string) => {
       await act(async () => tree.update(render(false, title)));
       await act(async () => tree.update(render(true, title)));
@@ -61,33 +64,50 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-it("a request still pending after Cancel does not show its error on the next opening", async () => {
-  const a = deferred();
-  const c = await mount(() => a.promise);
-  await c.type("Duplicate scan");
-  const sent = c.startConfirm();
-  await c.reopen("Undo B?");
-  await act(async () => {
-    a.reject(new Error("boom"));
-    await sent;
+describe.each([false, true])("a request still pending after Cancel (StrictMode: %s)", (strict) => {
+  it("does not show its error on the next opening", async () => {
+    const a = deferred();
+    const c = await mount(() => a.promise, () => {}, strict);
+    await c.type("Duplicate scan");
+    const sent = c.startConfirm();
+    await c.reopen("Undo B?");
+    await act(async () => {
+      a.reject(new Error("boom"));
+      await sent;
+    });
+    expect(c.alerts()).toEqual([]);
   });
-  expect(c.alerts()).toEqual([]);
-});
 
-it("a request still pending after Cancel does not close the next opening or drop its reason", async () => {
-  const a = deferred();
-  const onClose = vi.fn();
-  const c = await mount(() => a.promise, onClose);
-  await c.type("Duplicate scan");
-  const sent = c.startConfirm();
-  await c.reopen("Undo B?");
-  await c.type("Wrong worker");
-  await act(async () => {
-    a.resolve();
-    await sent;
+  it("does not close the next opening or drop its reason", async () => {
+    const a = deferred();
+    const onClose = vi.fn();
+    const c = await mount(() => a.promise, onClose, strict);
+    await c.type("Duplicate scan");
+    const sent = c.startConfirm();
+    await c.reopen("Undo B?");
+    await c.type("Wrong worker");
+    await act(async () => {
+      a.resolve();
+      await sent;
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(c.reason()).toBe("Wrong worker");
   });
-  expect(onClose).not.toHaveBeenCalled();
-  expect(c.reason()).toBe("Wrong worker");
+
+  // Kiosks keeps one dialog state for Revoke, Retire and Edit: a late close would dismiss whatever opened next.
+  it("does not call onClose once its opening has closed, even if nothing reopened", async () => {
+    const a = deferred();
+    const onClose = vi.fn();
+    const c = await mount(() => a.promise, onClose, strict);
+    await c.type("Duplicate scan");
+    const sent = c.startConfirm();
+    await c.close();
+    await act(async () => {
+      a.resolve();
+      await sent;
+    });
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });
 
 it("a successful confirm still sends the trimmed reason", async () => {
