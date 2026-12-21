@@ -10,6 +10,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -316,12 +317,34 @@ export function Confirm({
   onConfirm: (reason: string) => Promise<unknown>;
 }) {
   const [reason, setReason] = useState("");
-  const { run, busy, error } = useRun();
+  const { run, busy, error, setError } = useRun();
+  // One Confirm can serve many targets (Undo on any correction of the day), so each opening starts empty: no reason
+  // or error left from the last target. Adjusted while rendering, React's "state from previous renders" pattern.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setReason("");
+      setError(null);
+    }
+  }
+  // A request can still be pending after Cancel. Its result belongs to the opening that sent it: once that opening
+  // closes, a late error or success must not reach a later opening or close whatever the parent shows next (one
+  // dialog state serves several dialogs in Kiosks). Advanced during commit, before any later result can arrive.
+  const opening = useRef(0);
+  useLayoutEffect(() => {
+    opening.current++;
+  }, [open]);
   const submit = async () => {
+    const sentBy = opening.current;
     const ok = await run(async () => {
       await onConfirm(reason.trim());
       return true;
     });
+    if (opening.current !== sentBy) {
+      setError(null);
+      return;
+    }
     if (ok) {
       setReason("");
       onClose();
