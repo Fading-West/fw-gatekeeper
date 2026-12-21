@@ -316,7 +316,17 @@ export function Confirm({
   onConfirm: (reason: string) => Promise<unknown>;
 }) {
   const [reason, setReason] = useState("");
-  const { run, busy, error } = useRun();
+  const { run, busy, error, setError } = useRun();
+  // One Confirm can serve many targets (Undo on any correction of the day), so each opening starts empty: no reason
+  // or error left from the last target. Adjusted while rendering, React's "state from previous renders" pattern.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setReason("");
+      setError(null);
+    }
+  }
   const submit = async () => {
     const ok = await run(async () => {
       await onConfirm(reason.trim());
