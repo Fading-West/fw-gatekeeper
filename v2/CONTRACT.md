@@ -132,7 +132,9 @@ Every handler's return type is annotated with the `domain/api.ts` type shown. Ro
 member with `mustChangePassword` (`PASSWORD_CHANGE_REQUIRED`). Arg types are TS shorthand for Convex
 validators; `?` = optional. Lists are bounded by the date argument; a per-day list of rows that grow
 with traffic (scan log, recognition attempts, exceptions) returns at most `records.maxDayRows`
-(**2000**), newest/open first. The hours export is paged (§5.5).
+(**2000**): scans and attempts newest first; exceptions open ones first, then settled ones, each group
+most severe first (R-EXC-05), so within a group the cap drops a warning before a critical. Per-day
+exception counts read the same capped open rows. The hours export is paged (§5.5).
 
 ### 5.1 Auth, members, settings
 
