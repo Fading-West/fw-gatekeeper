@@ -1,5 +1,5 @@
-// Per-day exception reads are capped at records.maxDayRows (CONTRACT 5); the cap must drop the least severe rows
-// (R-EXC-05 order), never a critical one, and the critical counts must still see every open critical.
+// Per-day exception reads are capped at records.maxDayRows (CONTRACT 5); within the open and the settled rows the cap
+// drops less severe rows first (R-EXC-05 order), and the counts read the same capped open rows.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { C } from "../domain/constants";
 import { api } from "./_generated/api";
