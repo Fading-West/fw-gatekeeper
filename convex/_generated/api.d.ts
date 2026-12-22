@@ -12,6 +12,7 @@ import type * as access from "../access.js";
 import type * as activityFeed from "../activityFeed.js";
 import type * as alerts from "../alerts.js";
 import type * as attendance from "../attendance.js";
+import type * as attendanceCorrectionIds from "../attendanceCorrectionIds.js";
 import type * as attendanceCorrections from "../attendanceCorrections.js";
 import type * as attendanceValidation from "../attendanceValidation.js";
 import type * as audit from "../audit.js";
@@ -47,6 +48,7 @@ declare const fullApi: ApiFromModules<{
   activityFeed: typeof activityFeed;
   alerts: typeof alerts;
   attendance: typeof attendance;
+  attendanceCorrectionIds: typeof attendanceCorrectionIds;
   attendanceCorrections: typeof attendanceCorrections;
   attendanceValidation: typeof attendanceValidation;
   audit: typeof audit;
