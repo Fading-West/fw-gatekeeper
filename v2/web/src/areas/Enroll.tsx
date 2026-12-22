@@ -43,12 +43,21 @@ export function modelErrorText(e: unknown): string {
 
 const { captureFrames, captureSpacingMs, consentMaxAgeMs } = C.enrollment;
 
-export default function Enroll({ worker, onClose }: { worker: WorkerDetail; onClose: () => void }) {
+export default function Enroll({ worker, onClose, onDone = onClose, onNext }: {
+  worker: WorkerDetail;
+  onClose: () => void;
+  /** Leave after a saved face; the same as onClose unless given. */
+  onDone?: () => void;
+  onNext?: () => void;
+}) {
   const [savedFor, setSavedFor] = useState<string | null>(null);
   if (savedFor === worker.workerId) return (
     <div className="mt-3 flex flex-col gap-3">
-      <Notice tone="ok">Face saved for worker {savedFor}. Kiosks receive the change on their next update.</Notice>
-      <Button variant="primary" onClick={onClose}>Done</Button>
+      <Notice tone="ok">Face saved for {worker.name} (worker {savedFor}). Kiosks receive the change on their next update.</Notice>
+      <div className="flex flex-wrap gap-2">
+        {onNext && <Button variant="primary" autoFocus onClick={onNext}>Enroll next person</Button>}
+        <Button variant={onNext ? "secondary" : "primary"} onClick={onDone}>Done</Button>
+      </div>
     </div>
   );
   if (!Number.isSafeInteger(worker.rosterSequence) || worker.rosterSequence < 1 || !worker.active) {

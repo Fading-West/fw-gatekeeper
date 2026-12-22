@@ -28,6 +28,12 @@ font:16px/1.3 "Segoe UI","Helvetica Neue",sans-serif;background:radial-gradient(
 transparent 60%),radial-gradient(800px 400px at -10% 120%,#b8860b1f,transparent 70%),var(--bg-0)}
 header,footer{display:flex;justify-content:space-between;align-items:center;gap:14px;overflow:hidden;background:#0c0c0dd9}
 header{min-height:52px;padding:10px 14px;border-bottom:1px solid var(--line)}
+/* What this kiosk records fills the top bar, readable from a few steps away without shrinking the camera view.
+   Out is blue: red means "not recognized" here. */
+header{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}.when{grid-column:3;justify-self:end}
+#dir{font-size:clamp(1.8rem,8vh,5.5rem);font-weight:800;line-height:1.05;letter-spacing:.06em;white-space:nowrap}
+header.in{background:#1f7a4d}header.out{background:#1f5fae}header.auto{background:#6d5520}
+header:is(.in,.out,.auto) :is(#dir,b,#kiosk,#date){color:#fff}
 .brand{display:flex;align-items:baseline;gap:10px;min-width:0}
 .brand b{font-size:1.05rem;letter-spacing:.12rem;color:var(--gold);flex-shrink:0}
 #kiosk,#date{color:var(--muted);font-size:.78rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -61,7 +67,7 @@ min-height:0;flex:1}
 gap:8px;font-size:.78rem;align-items:center}
 #recent li>:nth-child(2){overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .pill{font-size:.65rem;border-radius:999px;padding:2px 6px;text-transform:uppercase;letter-spacing:.03rem;white-space:nowrap}
-.pill.in{background:#2fa36b33;color:#87dfb3}.pill.out{background:#bf493433;color:#ff9e8f}
+.pill.in{background:#2fa36b33;color:#87dfb3}.pill.out{background:#1f5fae55;color:#a9cdff}
 footer{border-top:1px solid var(--line);color:var(--muted);font-size:.74rem;padding:6px 12px}
 footer span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #status.ok{color:#87dfb3}#status.warn{color:var(--amber)}#status.bad{color:#ff9e8f}
@@ -80,7 +86,7 @@ max-height:94vh;overflow:auto;box-shadow:0 20px 60px #0009}
 #kiosk,#date{font-size:.74rem}#clock{font-size:1.08rem}main{grid-template-columns:minmax(0,1fr) 228px;gap:8px;padding:8px 10px}
 .stage,.side{padding:8px;border-radius:10px}.card{gap:10px;padding:8px 10px}footer{font-size:.7rem;padding:5px 10px}}
 </style></head><body class="ready">
-<header><div class="brand"><b>FW GATEKEEPER</b><span id="kiosk"></span></div>
+<header id="head"><div class="brand"><b>FW GATEKEEPER</b><span id="kiosk"></span></div><div id="dir" hidden></div>
 <div class="when"><span id="clock">--:--:--</span><span id="date"></span></div></header>
 <main><section class="stage"><div class="cam"><img id="prev" alt=""><div id="face" hidden></div></div>
 <div class="card"><div id="glyph" aria-hidden="true"></div><div class="words"><h1 id="title">Starting…</h1><div id="detail"></div></div></div>
@@ -116,6 +122,7 @@ let face=null;function placeFace(){const b=$('face'),img=$('prev'),W=b.parentEle
  const nw=img.naturalWidth||4,nh=img.naturalHeight||3,k=Math.max(W/nw,H/nh),w=nw*k,h=nh*k,[x1,y1,x2,y2]=face;
  Object.assign(b.style,{left:(W-w)/2+(1-x2)*w+'px',top:(H-h)/2+y1*h+'px',width:(x2-x1)*w+'px',height:(y2-y1)*h+'px'});b.hidden=false}
 addEventListener('resize',placeFace);
+const DIRECTION={in:'CLOCK IN',out:'CLOCK OUT',auto:'CLOCK IN / OUT'};
 const GLYPH={welcome:'✓',not_recognized:'✗',unavailable:'✗'},esc=t=>String(t).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json',
 'X-Session':tok||''},body:JSON.stringify(b||{})});return r.json()}
@@ -193,6 +200,7 @@ if(o.startsWith('blob:'))URL.revokeObjectURL(o)}}catch{}finally{clearTimeout(t);
 preview();
 new EventSource('/events').onmessage=ev=>{const d=JSON.parse(ev.data);document.body.className=d.kind;
 $('title').textContent=d.title;$('detail').textContent=d.detail;$('kiosk').textContent=d.kiosk;$('status').textContent=d.status;
+$('dir').textContent=DIRECTION[d.direction]||'';$('head').className=d.direction||'';$('dir').hidden=!DIRECTION[d.direction];
 $('glyph').textContent=GLYPH[d.kind]||'';face=d.face||null;placeFace();
 if((d.timezone||undefined)!==tz){tz=d.timezone||undefined;tick()}
 $('status').className=d.status==='Online'?'ok':d.status.startsWith('Offline')?'warn':'bad';

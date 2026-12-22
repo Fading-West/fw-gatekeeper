@@ -187,9 +187,9 @@ def step(s: State, e) -> tuple[State, list]:
             return s, []
         until = e.now + R["displaySuccessSeconds"]
         if e.status == "created":
-            verb = "clocked in" if e.type == "in" else "clocked out"
+            greeting, verb = ("Welcome", "clocked in") if e.type == "in" else ("Goodbye", "clocked out")
             return replace(s, mode=RECORDED, until=until, last=None,
-                           title=f"Welcome, {e.name.split(' ')[0]} — {verb} {e.time_text}", detail=""), []
+                           title=f"{greeting}, {e.name.split(' ')[0]} — {verb} {e.time_text}", detail=""), []
         if e.status == "debounced":
             return replace(s, mode=RECORDED, until=until, last=None,
                            title=f"Already recorded at {e.time_text}", detail=e.name), []

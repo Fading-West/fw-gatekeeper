@@ -77,7 +77,7 @@ function Workers() {
           <PendingEnrollments />
         </Boundary>
       )}
-      <div className="mb-3 flex flex-col gap-2 xl:flex-row xl:items-center">
+      <div className="mb-3 flex flex-col gap-2">
         <div role="group" aria-label="Show" className="flex flex-wrap gap-1.5">
           {chips.map(([id, label]) => (
             <button
@@ -91,7 +91,7 @@ function Workers() {
             </button>
           ))}
         </div>
-        <div className="flex flex-wrap gap-2 xl:ml-auto">
+        <div className="flex flex-wrap gap-2">
           <label className="min-w-40 basis-full sm:basis-auto sm:flex-1 sm:w-56">
             <span className="sr-only">Search workers</span>
             <input
@@ -104,6 +104,11 @@ function Workers() {
           </label>
           {isAdmin && show !== "inactive" && (
             <BulkDeactivate key={me?.memberId} search={search} needsFace={show === "needs_face"} />
+          )}
+          {canEdit && enrollmentEnabled && needFace > 0 && (
+            <Button onClick={() => navigate("/people/enroll")} className="flex-1 sm:flex-none">
+              Enroll faces
+            </Button>
           )}
           {canEdit && (
             <>

@@ -447,6 +447,7 @@ def test_display_draws_the_face_box_and_shows_the_factory_clock(tmp_path, fake, 
               camera=FileCamera(str(face_png), still=True, clock=clock, sleep=clock.sleep))
     k.load_kit()
     assert k.sync.cycle()
+    assert k.display()["direction"] == "in"
     assert k.display()["timezone"] == "America/Chicago"  # the heartbeat's factory zone, as punch times use
     while k.state.mode != S.TRACKING:
         k.step_once()

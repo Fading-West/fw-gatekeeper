@@ -847,7 +847,7 @@ No Flask, no requests, no dlib, no photos on disk.
 |---|---|---|
 | Idle | face analysed, no issue | Tracking (matcher.match) |
 | Idle/Tracking | issue `face_too_small`/`multiple_faces` | Idle, show hint |
-| Tracking | match approved, liveness off or passed | Recorded: write punch (+attempt), show "Welcome, Ana — clocked in 7:02" for 2 s |
+| Tracking | match approved, liveness off or passed | Recorded: write punch (+attempt), show "Welcome, Ana — clocked in 7:02" (or "Goodbye, Ana — clocked out 4:01") for 2 s |
 | Tracking | approved but same worker punched here < 5 min ago | Recorded (no write), "Already recorded at 6:59" |
 | Tracking | 3 consecutive rejected frames | Rejected: write attempt, "Not recognized — see a supervisor" for 5 s |
 | Tracking | approved, liveness required and failed | Rejected (`rejected_liveness`), no punch |

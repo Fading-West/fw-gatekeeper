@@ -470,6 +470,8 @@ class Kiosk:
                         or (mode in S.SCANNING and self.clock() - box[1] < FACE_BOX_FRESH_S)):
             box = None
         return {**S.screen(self.state), "status": line, "kiosk": self.settings.get("name", ""),
+                # None until the server has said what this kiosk records: never show a guess on the door.
+                "direction": self.settings["direction"] if self.settings.get("kioskId") else None,
                 "recent": recent, "queued": counts["queuedPunches"], "quarantined": counts["quarantinedPunches"],
                 "rejected": rejected, "waiting": waiting, "manualOff": not self.manual_punches_on(),
                 "clockOffsetMs": st["clockOffsetMs"], "clockStatus": st["clockStatus"],

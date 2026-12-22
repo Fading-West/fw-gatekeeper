@@ -101,6 +101,30 @@ it.each(["consistent", "inconsistent"])("checks consent and handles %s synthetic
   expect(stop).toHaveBeenCalledTimes(1);
 });
 
+it("offers the next person only after the face is saved", async () => {
+  const onNext = vi.fn(), onDone = vi.fn(), onClose = vi.fn();
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => Object.assign(new EventTarget(), { getTracks: () => [{ stop: vi.fn() }] }) } });
+  vi.stubGlobal("document", { createElement: () => ({ getContext: () => ({ drawImage: vi.fn(), getImageData: () => ({}) }) }) });
+  vi.stubGlobal("requestAnimationFrame", (callback: () => void) => queueMicrotask(callback));
+  let now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const embedding = new Float32Array(C.face.recognizer.embeddingDim);
+  embedding[0] = 1;
+  mocks.load.mockResolvedValue({ modelVersion: "synthetic", analyze: async () => { now += C.enrollment.captureSpacingMs; return { issue: null, embedding }; } });
+  const video = { readyState: 2, videoWidth: 1, videoHeight: 1, get currentTime() { return now / 1000; }, play: async () => {} };
+  await act(async () => {
+    tree = create(<Enroll worker={worker} onClose={onClose} onDone={onDone} onNext={onNext} />, { createNodeMock: el => el.type === "video" ? video : null });
+  });
+  const button = (name: string) => tree.root.findAllByType("button").find(b => b.children.includes(name));
+  expect(button("Enroll next person")).toBeUndefined();
+  await act(async () => tree.root.findByType("input").props.onChange({ target: { checked: true } }));
+  await act(async () => button("Start camera")!.props.onClick());
+  await vi.waitFor(() => expect(button("Enroll next person")).toBeTruthy());
+  await act(async () => button("Enroll next person")!.props.onClick());
+  await act(async () => button("Done")!.props.onClick());
+  expect([onNext, onDone, onClose].map(f => f.mock.calls.length)).toEqual([1, 1, 0]);
+});
+
 async function setupCamera() {
   const stop = vi.fn();
   const camera = Object.assign(new EventTarget(), { getTracks: () => [{ stop }] });

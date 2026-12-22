@@ -5,7 +5,7 @@ import { type FormEvent, lazy, Suspense, useState } from "react";
 import type { Id, ScheduleAssignmentKind, ShiftView, WorkerDetail } from "../../../domain";
 import { api } from "../convex";
 import { ARRIVAL_TEXT, WITHHELD_TEXT } from "../lib/labels";
-import { Link, setQuery, useLocation } from "../lib/router";
+import { Link, navigate, setQuery, useLocation, withQuery } from "../lib/router";
 import { useSession, useToday } from "../lib/session";
 import { addDays, formatDate, formatDateTime, formatDuration, formatTime, formatWallTime } from "../lib/time";
 import { Boundary, Button, Confirm, Empty, Loading, Notice, Pill, Section, TextInput, useRun } from "../ui";
@@ -34,6 +34,10 @@ function WorkerPage({ w }: { w: WorkerDetail }) {
   const { query } = useLocation();
   const enrolling = Enroll && query.get("enroll") === "1" && canEdit && w.active;
   const f = faceStatus(w);
+  // ?queue=1: opened from Enroll faces, so cancelling returns to that list instead of this worker.
+  const queued = query.get("queue") === "1";
+  const openQueue = () => navigate(withQuery("/people/enroll", { dept: query.get("dept") }));
+  const closeEnroll = () => setQuery({ enroll: null });
   return (
     <div>
       <Link href="/people" className="mb-2 inline-flex min-h-8 items-center text-sm font-semibold text-action">
@@ -51,7 +55,8 @@ function WorkerPage({ w }: { w: WorkerDetail }) {
       {enrolling ? (
         <Suspense fallback={<Loading rows={4} label="Opening enrollment" />}>
           <Boundary label="Enrollment couldn't start.">
-            <Enroll key={w.workerId} worker={w} onClose={() => setQuery({ enroll: null })} />
+            <Enroll key={w.workerId} worker={w} onClose={queued ? openQueue : closeEnroll}
+              onDone={queued ? () => navigate("/people") : closeEnroll} onNext={openQueue} />
           </Boundary>
         </Suspense>
       ) : (

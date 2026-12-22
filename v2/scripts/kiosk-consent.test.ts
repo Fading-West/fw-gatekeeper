@@ -13,7 +13,7 @@ test("consent follows the selected revision, expires on edits, and double clicks
   const get = (id: string) => elements[id] ??= element();
   const calls: unknown[] = [];
   const ui = createContext({
-    document: { getElementById: get, createElement: element }, EventSource: class {}, setInterval() {}, addEventListener() {},
+    document: { getElementById: get, createElement: element }, EventSource: class {}, AbortController, setInterval() {}, setTimeout() {}, clearTimeout() {}, addEventListener() {},
     performance: { now: () => 500 },
     fetch: async (url: string, init: { body: string }) => {
       calls.push([url, JSON.parse(init.body)]);

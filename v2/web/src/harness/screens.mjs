@@ -80,6 +80,13 @@ const SHOTS = [
     await p.getByRole("button", { name: /^Import \d+ workers$/ }).click();
     await p.getByText("Import finished").waitFor();
   }],
+  ["enroll-queue", "/people/enroll"],
+  ["enroll-next", "/people/enroll?dept=Finish", async (p) => {
+    await p.getByRole("link", { name: /Ray Castillo/ }).click();
+    await consent(p);
+    await p.getByRole("button", { name: "Enroll next person" }).click({ timeout: 15000 });
+    await p.getByText("Everyone in Finish has a face").waitFor();
+  }],
   ["worker", "/people/w2"],
   ["enroll-consent", "/people/w9?enroll=1"],
   ["enroll-hint", "/people/w9?enroll=1&face=small", async (p) => (await consent(p), p.waitForTimeout(1500))],

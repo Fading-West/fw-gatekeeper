@@ -45,6 +45,12 @@ def test_approved_records_punch_then_welcome():
     assert s.mode == S.IDLE
 
 
+def test_clock_out_says_goodbye():
+    s, _ = S.step(S.State(mode=S.TRACKING), frame(APPROVED))
+    s, _ = S.step(s, S.PunchDone(10.1, "created", "Ana Ruiz", "out", "4:01 PM"))
+    assert s.mode == S.RECORDED and s.title == "Goodbye, Ana — clocked out 4:01 PM"
+
+
 def test_approved_but_debounced_shows_already_recorded():
     s, _ = S.step(S.State(mode=S.TRACKING), frame(APPROVED))
     s, fx = S.step(s, S.PunchDone(10.1, "debounced", "Ana Ruiz", None, "6:59 AM"))
