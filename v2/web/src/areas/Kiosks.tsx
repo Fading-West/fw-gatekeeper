@@ -1,6 +1,6 @@
 // /kiosks: status and warnings, credentials, recognition tuning, recognition stats.
 import { useAction, useMutation, useQuery } from "convex/react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { C, type AttemptDecision, type AttemptsView, type IssuedCredential, type KioskDirection, type KioskRow } from "../../../domain";
 import { api } from "../convex";
 import { DECISION_TEXT, DEGRADED_TEXT, DIRECTION_TEXT, KIOSK_WARNING_TEXT, rejectedText } from "../lib/labels";
@@ -255,6 +255,15 @@ function KioskForm({ kiosk, onClose }: { kiosk?: KioskRow; onClose: () => void }
   const [margin, setMargin] = useState<number | null>(kiosk?.settings.minMargin ?? null);
   const [liveness, setLiveness] = useState(kiosk?.settings.livenessRequired ?? false);
   const { run, busy, error, setError } = useRun();
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => { closed.current = true; };
+  }, []);
+  const close = () => {
+    closed.current = true;
+    onClose();
+  };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !location.trim()) return setError("Enter a name and a location.");
@@ -264,10 +273,10 @@ function KioskForm({ kiosk, onClose }: { kiosk?: KioskRow; onClose: () => void }
         : create({ name: name.trim(), location: location.trim(), direction })
       ).then(() => true),
     );
-    if (ok) onClose();
+    if (ok && !closed.current) close();
   };
   return (
-    <Dialog open onClose={onClose} title={kiosk ? `Edit ${kiosk.name}` : "Add a kiosk"}>
+    <Dialog open onClose={close} title={kiosk ? `Edit ${kiosk.name}` : "Add a kiosk"}>
       <form onSubmit={submit} className="flex flex-col gap-4">
         <TextInput label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Main entry" required />
         <TextInput label="Location" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="North door" required />
@@ -307,7 +316,7 @@ function KioskForm({ kiosk, onClose }: { kiosk?: KioskRow; onClose: () => void }
         )}
         {error && <Notice tone="crit">{error}</Notice>}
         <div className="flex justify-end gap-2">
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={close}>Cancel</Button>
           <Button type="submit" variant="primary" busy={busy}>
             {kiosk ? "Save settings" : "Add kiosk"}
           </Button>
