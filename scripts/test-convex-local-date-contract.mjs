@@ -8,6 +8,7 @@ import {
   getNextFactoryLocalDateKey,
   getPreviousFactoryLocalDateKey,
   isValidFactoryLocalDateKey,
+  listFactoryLocalDateKeys,
   timestampBelongsToFactoryLocalDate,
 } from '../convex/localDate.ts';
 
@@ -24,6 +25,10 @@ assert.equal(getPreviousFactoryLocalDateKey('2026-06-26'), '2026-06-25');
 assert.equal(getNextFactoryLocalDateKey('2026-06-26'), '2026-06-27');
 assert.equal(getNextFactoryLocalDateKey('2024-02-28'), '2024-02-29');
 assert.equal(getNextFactoryLocalDateKey('2026-12-31'), '2027-01-01');
+assert.deepEqual(listFactoryLocalDateKeys('0099-12-31', '0100-01-01'), ['0099-12-31', '0100-01-01']);
+assert.deepEqual(buildConservativeFactoryLocalTimestampRanges('0099-06-26'), [
+  { startTimestamp: '0099-06-25', endTimestamp: '0099-06-28' },
+]);
 
 const cases = [
   ['date-only factory prefix', '2026-06-26', '2026-06-26'],
