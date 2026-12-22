@@ -368,20 +368,24 @@ function buildSuggestedResolution(exception: Omit<ShiftException, "suggested_res
   };
 }
 
-// Bind reviews to relevant evidence. Arrival checks read the date's clock-ins;
+// Bind reviews to relevant evidence. Late arrivals read the date's first clock-in;
+// missing arrivals read the date's clock-ins;
 // missing exits cannot be affected by next-day scans past the pairing horizon;
 // schedule coverage depends only on the worker's schedule and candidates.
 // source_fingerprint keeps the full pairing window for correction stale checks.
 const SCHEDULE_COVERAGE_TYPES = new Set(["ambiguous_schedule", "unassigned_schedule", "unsupported_schedule"]);
 const reviewFingerprints = new WeakMap<ShiftException, string>();
+const legacyReviewMatchers = new WeakMap<ShiftException, (fingerprint: string) => boolean>();
 export function getReviewFingerprint(exception: ShiftException): string {
   return reviewFingerprints.get(exception) ?? exception.source_fingerprint;
 }
 
-function withReview(exception: ShiftException, review: any, reviewFingerprint = exception.source_fingerprint): ShiftException {
+function withReview(exception: ShiftException, review: any, reviewFingerprint = exception.source_fingerprint, legacyReviewMatches?: (fingerprint: string) => boolean): ShiftException {
   // Stable keys and timestamps cannot attribute legacy reviews to this evidence.
-  // A full-window match (reviews stored before arrival binding) also proves it.
-  if (review?.sourceFingerprint !== reviewFingerprint && review?.sourceFingerprint !== exception.source_fingerprint) review = null;
+  // A full-window match (reviews stored before arrival binding) also proves it,
+  // as does an earlier, broader binding whose evidence is still present.
+  if (review?.sourceFingerprint !== reviewFingerprint && review?.sourceFingerprint !== exception.source_fingerprint &&
+    !(typeof review?.sourceFingerprint === "string" && legacyReviewMatches?.(review.sourceFingerprint))) review = null;
   return {
     ...exception,
     status: getReviewStatus(review),
@@ -868,19 +872,31 @@ export async function buildShiftExceptions(ctx: any, date: string) {
     }
     const dayEvents = eventsByWorker.get(exception.worker_id || "") ?? [];
     const lastEvent = dayEvents[dayEvents.length - 1];
+    const dayClockIns = dayEvents.filter(event => event.eventType === "clock_in");
     const reviewEvents = exception.type === "missing_clock_out"
       ? (pairingEventsByWorker.get(exception.worker_id || "") ?? []).filter(event =>
           // Keep the full prior/current date evidence. Only next-date events
           // beyond the last entry's maximum shift duration are irrelevant.
           getFactoryLocalDateKey(event.timestamp) !== nextDate || shiftClock.isPlausibleShift(lastEvent, event))
-      : dayEvents.filter(event => event.eventType === "clock_in");
-    const reviewFingerprint = buildExceptionSourceFingerprint({
+      // Lateness is judged from the first clock-in only, so a return from lunch
+      // or any later clock-in must not reopen a reviewed late arrival.
+      : exception.type === "late_arrival" ? dayClockIns.slice(0, 1) : dayClockIns;
+    const fingerprintFor = (attendanceEvents: any[]) => buildExceptionSourceFingerprint({
       date: exception.date, type: exception.type, workerId: exception.worker_id,
-      attendanceEvents: reviewEvents,
+      attendanceEvents,
       schedule: schedulesByWorker.get(exception.worker_id || "") ?? null,
     });
-    const reviewed = withReview({ ...exception, source_fingerprint }, reviewsByKey.get(exception.key), reviewFingerprint);
+    const reviewFingerprint = fingerprintFor(reviewEvents);
+    // Late-arrival reviews saved before first-clock-in binding hold every clock-in
+    // present when reviewed. Later clock-ins append to that set, so the review
+    // still proves the unchanged first clock-in while it matches a chronological
+    // prefix of the date's clock-ins. Hashed only for an unmatched stored review.
+    const legacyReviewMatches = exception.type === "late_arrival" && dayClockIns.length > 1
+      ? (fingerprint: string) => dayClockIns.some((_, index) => index > 0 && fingerprintFor(dayClockIns.slice(0, index + 1)) === fingerprint)
+      : undefined;
+    const reviewed = withReview({ ...exception, source_fingerprint }, reviewsByKey.get(exception.key), reviewFingerprint, legacyReviewMatches);
     reviewFingerprints.set(reviewed, reviewFingerprint);
+    if (legacyReviewMatches) legacyReviewMatchers.set(reviewed, legacyReviewMatches);
     return reviewed;
   });
   const timestampKey = createRecognitionTimestampSortKey();
@@ -967,7 +983,8 @@ export const review = mutation({
       // An omitted note keeps the note currently shown (for recognition reviews, a newer
       // Recognition Lab note wins over an older exceptions note); an empty or whitespace-only note clears it.
       note: args.note === undefined
-        ? await currentReviewNote(ctx, args, existing?.sourceFingerprint === reviewFingerprint || existing?.sourceFingerprint === source.source_fingerprint ? existing : null)
+        ? await currentReviewNote(ctx, args, existing?.sourceFingerprint === reviewFingerprint || existing?.sourceFingerprint === source.source_fingerprint ||
+          (typeof existing?.sourceFingerprint === "string" && legacyReviewMatchers.get(source)?.(existing.sourceFingerprint)) ? existing : null)
         : normalizeText(args.note),
       reviewedAt: args.status === "open" ? undefined : now,
       updatedAt: now,
