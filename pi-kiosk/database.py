@@ -512,6 +512,8 @@ def init_db():
     _ensure_column(conn, "attendance_log", "synced", "synced INTEGER NOT NULL DEFAULT 0")
     _ensure_column(conn, "attendance_log", "note", "note TEXT")
     _ensure_column(conn, "attendance_log", "server_worker_id", "server_worker_id TEXT")
+    # Old queued events must retain their legacy upload keys: never backfill.
+    _ensure_column(conn, "attendance_log", "source_event_id", "source_event_id TEXT")
     _migrate_attendance_action(conn)
     _ensure_column(
         conn,
@@ -1292,8 +1294,8 @@ def log_attendance(
             """
             INSERT INTO attendance_log
                 (worker_id, worker_name, action, timestamp, liveness_confirmed, confidence, kiosk_id, synced, note,
-                 server_worker_id, timestamp_epoch)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                 server_worker_id, timestamp_epoch, source_event_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
             """,
             (
                 int(worker_id),
@@ -1306,6 +1308,7 @@ def log_attendance(
                 note,
                 server_worker_id,
                 _attendance_epoch(timestamp),
+                uuid.uuid4().hex,
             ),
         )
     log_id = int(cursor.lastrowid)
@@ -1497,7 +1500,7 @@ def get_unsynced_logs(limit: Optional[int] = None, after_id: int = 0, current_ki
     rows = conn.execute(
         f"""
         SELECT id, worker_id, worker_name, action, timestamp, liveness_confirmed, confidence, kiosk_id, note,
-               server_worker_id
+               server_worker_id, source_event_id
         FROM attendance_log
         WHERE synced = 0 AND id > ? {claim_filter} AND NOT EXISTS (
             SELECT 1 FROM attendance_rejections r
