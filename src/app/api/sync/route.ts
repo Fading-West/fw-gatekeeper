@@ -8,7 +8,9 @@ import { fetchWorkersForSync, updateKioskLastSync, issueRosterReceipt, issueLega
 function parseKioskHealth(params: URLSearchParams): KioskHealthReport | undefined {
   const bool = (key: string) => {
     const value = params.get(key);
-    return value === null ? undefined : value === '1' || value === 'true';
+    if (value === '1' || value === 'true') return true;
+    if (value === '0' || value === 'false') return false;
+    return undefined;
   };
   const count = (key: string) => {
     const value = params.get(key);
