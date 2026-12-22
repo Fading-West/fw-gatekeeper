@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { GuideRole } from '@/lib/app-guides';
 
@@ -40,47 +40,72 @@ type StoredChecklist = {
   dismissed: boolean;
 };
 
+type ChecklistUpdate = (current: StoredChecklist) => StoredChecklist;
+
 function storageKey(role: GuideRole) {
   return `fw-gatekeeper:guide-onboarding:v1:${role}`;
 }
 
+function readChecklist(role: GuideRole): StoredChecklist {
+  const saved = window.localStorage.getItem(storageKey(role));
+  try {
+    const parsed = saved ? JSON.parse(saved) as StoredChecklist : null;
+    const validTaskIds = new Set(tasksByRole[role].map(task => task.id));
+    return {
+      completed: parsed?.completed.filter(id => validTaskIds.has(id)) || [],
+      dismissed: Boolean(parsed?.dismissed),
+    };
+  } catch {
+    return { completed: [], dismissed: false };
+  }
+}
+
 export default function OnboardingChecklist({ role }: { role: GuideRole }) {
-  const tasks = useMemo(() => tasksByRole[role], [role]);
-  const [completed, setCompleted] = useState<string[]>([]);
-  const [dismissed, setDismissed] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+  const tasks = tasksByRole[role];
+  const [checklist, setChecklist] = useState<StoredChecklist | null>(null);
+  const unsavedUpdates = useRef<ChecklistUpdate[]>([]);
 
   useEffect(() => {
+    unsavedUpdates.current = [];
     try {
-      const saved = window.localStorage.getItem(storageKey(role));
-      const parsed = saved ? JSON.parse(saved) as StoredChecklist : null;
-      const validTaskIds = new Set(tasks.map((task) => task.id));
-      setCompleted(parsed?.completed.filter((id) => validTaskIds.has(id)) || []);
-      setDismissed(Boolean(parsed?.dismissed));
+      setChecklist(readChecklist(role));
     } catch {
-      setCompleted([]);
-      setDismissed(false);
+      setChecklist({ completed: [], dismissed: false });
     }
-    setLoaded(true);
-  }, [role, tasks]);
+  }, [role]);
 
-  function save(nextCompleted: string[], nextDismissed: boolean) {
-    setCompleted(nextCompleted);
-    setDismissed(nextDismissed);
-    try {
-      window.localStorage.setItem(storageKey(role), JSON.stringify({ completed: nextCompleted, dismissed: nextDismissed }));
-    } catch {
-      // The checklist remains usable for this session when storage is unavailable.
-    }
-  }
-
-  function toggleTask(id: string) {
-    const next = completed.includes(id) ? completed.filter((taskId) => taskId !== id) : [...completed, id];
-    save(next, false);
-  }
-
-  if (!loaded) {
+  if (!checklist) {
     return <section aria-label="Loading onboarding checklist" className="glass-card h-28 animate-pulse bg-navy-800/50" />;
+  }
+  const { completed, dismissed } = checklist;
+
+  function save(update: ChecklistUpdate) {
+    if (!checklist) return;
+    // Replay unsaved actions over the current storage snapshot so a retry
+    // preserves changes made in other tabs after an earlier write failed.
+    unsavedUpdates.current.push(update);
+    let current: StoredChecklist;
+    try {
+      current = readChecklist(role);
+    } catch {
+      setChecklist(update(checklist));
+      return;
+    }
+    const next = unsavedUpdates.current.reduce((state, apply) => apply(state), current);
+    setChecklist(next);
+    try {
+      window.localStorage.setItem(storageKey(role), JSON.stringify(next));
+      unsavedUpdates.current = [];
+    } catch { /* Keep local actions available for a later write. */ }
+  }
+
+  function toggleTask(id: string, checked: boolean) {
+    save(current => ({
+      completed: checked
+        ? current.completed.filter(taskId => taskId !== id)
+        : [...new Set([...current.completed, id])],
+      dismissed: false,
+    }));
   }
 
   if (dismissed) {
@@ -91,7 +116,7 @@ export default function OnboardingChecklist({ role }: { role: GuideRole }) {
             <p className="text-sm font-semibold text-slate-300">Getting-started checklist hidden</p>
             <p className="mt-1 text-xs text-slate-500">Your {completed.length} completed item{completed.length === 1 ? '' : 's'} are still saved.</p>
           </div>
-          <button type="button" onClick={() => save(completed, false)} className="btn-secondary shrink-0 text-xs">Show checklist</button>
+          <button type="button" onClick={() => save(current => ({ ...current, dismissed: false }))} className="btn-secondary shrink-0 text-xs">Show checklist</button>
         </div>
       </section>
     );
@@ -111,7 +136,7 @@ export default function OnboardingChecklist({ role }: { role: GuideRole }) {
             </h2>
             <p className="mt-2 text-sm leading-6 text-slate-400">Mark each item complete after you have tried it. Progress is saved on this device.</p>
           </div>
-          <button type="button" onClick={() => save(completed, true)} className="btn-ghost self-start text-xs">Hide checklist</button>
+          <button type="button" onClick={() => save(current => ({ ...current, dismissed: true }))} className="btn-ghost self-start text-xs">Hide checklist</button>
         </div>
         <div className="mt-4 flex items-center gap-3">
           <div className="h-2 flex-1 overflow-hidden rounded-full bg-navy-950" aria-hidden="true">
@@ -127,7 +152,7 @@ export default function OnboardingChecklist({ role }: { role: GuideRole }) {
             <li key={task.id} className="flex items-start gap-3 px-5 py-4">
               <button
                 type="button"
-                onClick={() => toggleTask(task.id)}
+                onClick={() => toggleTask(task.id, checked)}
                 aria-label={`${checked ? 'Mark incomplete' : 'Mark complete'}: ${task.label}`}
                 aria-pressed={checked}
                 className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition-colors ${checked ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-300' : 'border-navy-500 bg-navy-950/50 text-transparent hover:border-gold/40'}`}
@@ -147,7 +172,7 @@ export default function OnboardingChecklist({ role }: { role: GuideRole }) {
       </ul>
       {completed.length > 0 && (
         <div className="border-t border-navy-600/50 px-5 py-3 text-right">
-          <button type="button" onClick={() => save([], false)} className="btn-ghost text-xs">Reset progress</button>
+          <button type="button" onClick={() => save(() => ({ completed: [], dismissed: false }))} className="btn-ghost text-xs">Reset progress</button>
         </div>
       )}
     </section>
