@@ -45,6 +45,8 @@ export default function AttendanceTable({
         <tbody>
           {events.map((e) => {
             const targeted = targetAttendanceId === e.id;
+            const clockIn = e.event_type === 'clock_in';
+            const clockOut = e.event_type === 'clock_out';
             return (
               <tr
                 id={attendanceRowId(e.id)}
@@ -65,25 +67,16 @@ export default function AttendanceTable({
                 </td>
                 <td className="py-3 px-4">
                   <span className={`badge text-[11px] border ${
-                    e.event_type === 'clock_in'
-                      ? 'bg-emerald-400/10 text-emerald-400 border-emerald-400/20'
-                      : 'bg-amber-400/10 text-amber-400 border-amber-400/20'
+                    clockIn ? 'bg-emerald-400/10 text-emerald-400 border-emerald-400/20'
+                      : clockOut ? 'bg-amber-400/10 text-amber-400 border-amber-400/20'
+                      : 'bg-slate-400/10 text-slate-300 border-slate-400/20'
                   }`}>
-                    {e.event_type === 'clock_in' ? (
-                      <>
-                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 13.5L12 21m0 0l-7.5-7.5M12 21V3" />
-                        </svg>
-                        Clock In
-                      </>
-                    ) : (
-                      <>
-                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 10.5L12 3m0 0l7.5 7.5M12 3v18" />
-                        </svg>
-                        Clock Out
-                      </>
+                    {(clockIn || clockOut) && (
+                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" d={clockIn ? 'M19.5 13.5L12 21m0 0l-7.5-7.5M12 21V3' : 'M4.5 10.5L12 3m0 0l7.5 7.5M12 3v18'} />
+                      </svg>
                     )}
+                    {clockIn ? 'Clock In' : clockOut ? 'Clock Out' : 'Unknown event'}
                   </span>
                 </td>
                 <td className="py-3 px-4 text-xs font-mono text-slate-500">
