@@ -8,7 +8,7 @@ import { FactoryDatePage } from '@/components/FactoryDatePage';
 import { FactoryDayNotice } from '@/components/FactoryDayNotice';
 import { useToast } from '@/components/Toast';
 import { correctionRequestId, acknowledgeCorrectionRequest } from '@/lib/correction-request';
-import { createLocalIsoTimestamp, formatFactoryLocalDateTime } from '@/lib/date';
+import { createLocalIsoTimestamp, formatFactoryLocalDateTime, isValidLocalDateString } from '@/lib/date';
 import { futureCorrectionError } from '@/lib/direct-correction';
 import { csvField } from '@/lib/csv';
 import { usePortalRole } from '@/hooks/usePortalRole';
@@ -212,6 +212,9 @@ function ExceptionsPageContent() {
   }, [queryDepartment, querySeverity, queryStatus, queryType]);
 
   const loadExceptions = useCallback(async (signal: AbortSignal): Promise<ShiftExceptionsResponse> => {
+    // A cleared or partial date field sends ?date=, which the API resolves to
+    // factory today; that response can never match the blank selection.
+    if (!isValidLocalDateString(date)) throw new Error('Choose a date to view shift exceptions.');
     const res = await fetch(`/api/shift-exceptions?date=${date}`, { cache: 'no-store', signal });
     const body = await res.json();
     if (!res.ok) throw new Error(body?.error || 'Failed to load exceptions');
