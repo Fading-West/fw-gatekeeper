@@ -3,6 +3,7 @@
 # spec/constants.json and the lock file. No git, tests, venvs or data on the device.
 set -euo pipefail
 version=${1:?usage: build-release.sh VERSION [OUT_DIR]}
+[[ $version =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] || { echo "Invalid version" >&2; exit 1; }
 out=$(readlink -f "${2:-.}")
 v2=$(cd "$(dirname "$0")/../.." && pwd)
 name="fwg-kiosk-$version"
