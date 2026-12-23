@@ -133,7 +133,7 @@ function KioskCard({ k }: { k: KioskRow }) {
             {h ? (
               <>
                 <dt className="text-muted">Camera</dt>
-                <dd>{h.cameraOk ? "OK" : "Not working"}</dd>
+                <dd>{h.cameraOk ? "OK" : "No picture"}</dd>
                 <dt className="text-muted">Face model</dt>
                 <dd>{!h.modelOk ? "Not working" : h.modelVersion !== settings.modelVersion ? "Doesn't match the server" : "OK"}</dd>
                 <dt className="text-muted">Face templates loaded</dt>

@@ -56,6 +56,9 @@ CHOICE_IDLE_S = 30
 # The display's face box: drawn while scanning only from a detection this recent (seconds); a result screen keeps
 # the box of the face it is about.
 FACE_BOX_FRESH_S = 1.0
+# A covered lens or closed shutter still delivers frames, but with no detail in them. A lit scene is far above this.
+BLANK_STD = 3.0
+BLANK_S = 60.0
 
 ENROLL_PENDING = ("Face saved. It waits for approval: another supervisor or an admin must approve it "
                   "in the dashboard before it works at the door.")
@@ -103,6 +106,7 @@ class Kiosk:
         self.choice: dict | None = None
         self.latest = None  # last camera Frame (memory only)
         self.face_box: tuple[list[float], float] | None = None  # (x1,y1,x2,y2 as fractions of the frame, clock())
+        self.blank_since: float | None = None  # clock() of the first of an unbroken run of frames with no detail
         self.last_scan_ms: int | None = None
         self._ntp = (0.0, False)
         self.stopping = threading.Event()
@@ -141,9 +145,21 @@ class Kiosk:
         return self._ntp[1]
 
     # ------------------------------------------------------------------ health
+    def watch_picture(self, frame) -> None:
+        """Every 8th pixel of the green channel: cheap on the Pi, and enough to tell a scene from nothing."""
+        if frame is None or frame.bgr[::8, ::8, 1].std() >= BLANK_STD:
+            self.blank_since = None
+        elif self.blank_since is None:
+            self.blank_since = self.clock()
+
+    def camera_ok(self) -> bool:
+        """The camera works and shows something. Reported as the camera fault every server version already knows."""
+        blank = self.blank_since is not None and self.clock() - self.blank_since >= BLANK_S
+        return bool(self.camera.ok) and not blank
+
     def degraded(self) -> list[str]:
         r = []
-        if not self.camera.ok:
+        if not self.camera_ok():
             r.append("camera_error")
         if not self.kit:
             r.append("model_error")
@@ -160,7 +176,7 @@ class Kiosk:
         return r
 
     def health(self) -> dict:
-        return {"cameraOk": bool(self.camera.ok), "modelOk": self.kit is not None,
+        return {"cameraOk": self.camera_ok(), "modelOk": self.kit is not None,
                 "livenessAvailable": bool(self.kit and self.kit.liveness.available),
                 "rosterSize": len(self.templates), **self.store.counts(), "rejectedPunches": self.store.rejected_groups(),
                 "lastScanAt": self.last_scan_ms,
@@ -168,6 +184,7 @@ class Kiosk:
                 "modelVersion": self.kit.pipeline.model_version if self.kit else constants()["face"]["modelVersion"]}
 
     def healthz(self) -> dict:
+        # The device only, not the picture: the updater rolls back on this, and a covered lens is not a bad release.
         return {"ok": bool(self.camera.ok and self.kit), "version": __version__, "state": self.state.mode}
 
     # ------------------------------------------------------------------ state machine
@@ -222,6 +239,7 @@ class Kiosk:
         """Read one frame, analyse it if the kiosk is scanning, advance the state machine."""
         self.expire_choice()
         frame = self.camera.read()
+        self.watch_picture(frame)
         blocking = set(constants()["kioskHealth"]["scanBlockingReasons"])
         self.dispatch(S.Health(self.clock(), tuple(r for r in self.degraded() if r in blocking)))
         if frame is not None:

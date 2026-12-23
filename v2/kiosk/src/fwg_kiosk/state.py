@@ -135,7 +135,7 @@ def _idle(s: State, title: str = "", detail: str = "") -> State:
 
 def _degraded_detail(reasons: tuple[str, ...]) -> str:
     if "camera_error" in reasons:
-        return "The camera is not working. Supervisors can still record punches."
+        return "No camera picture. Check that the camera isn't covered or unplugged."
     return "Supervisors can still record punches."
 
 

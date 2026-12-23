@@ -19,8 +19,8 @@ import pytest
 from conftest import Clock, unit
 from fake_server import TOKEN, supervisor, worker
 from fwg_kiosk import state as S
-from fwg_kiosk.app import ENROLL_PENDING, Kiosk
-from fwg_kiosk.camera import FileCamera
+from fwg_kiosk.app import BLANK_S, ENROLL_PENDING, Kiosk
+from fwg_kiosk.camera import FileCamera, Frame
 from fwg_kiosk.config import Config, load_config
 from fwg_kiosk.fake_face import embedding_for
 from fwg_kiosk.ui import serve
@@ -182,6 +182,39 @@ def test_cli_entry_point_uploads_exactly_one_punch(tmp_path, fake, face_png):
         proc.terminate()
         out = proc.communicate(timeout=10)[0].decode()
     assert "Traceback" not in out, out
+
+
+def test_covered_camera_is_reported_after_a_minute_and_clears_at_once(tmp_path, fake, face_png):
+    seed(fake, face_png)
+    clock, picture = Clock(), cv2.imread(str(face_png))
+    noise = np.random.default_rng(1).normal(6, 1.5, picture.shape).clip(0, 255).astype(np.uint8)  # sensor noise in the dark
+
+    class Cam:
+        ok, generation, img = True, 1, picture
+
+        def read(self):
+            clock.t += 1
+            return Frame(self.img, clock(), int(clock() * 1000), 1)
+
+    k = Kiosk(make_cfg(tmp_path, fake, face_png), clock=clock, camera=Cam())
+    k.load_kit()
+    assert k.sync.cycle()
+    for covered in (np.zeros_like(picture), noise):
+        k.camera.img = covered
+        for _ in range(int(BLANK_S)):
+            k.step_once()
+        assert k.health()["cameraOk"] is True  # a hand over the lens is not a fault
+        k.step_once()
+        h = k.health()
+        assert h["cameraOk"] is False and "camera_error" in h["degraded"]
+        for _ in range(6):  # the fake kit "sees" a face in any frame: let its "Not recognized" screen end
+            k.step_once()
+        assert k.state.mode == S.DEGRADED
+        assert k.display()["detail"] == "No camera picture. Check that the camera isn't covered or unplugged."
+        assert k.healthz()["ok"] is True  # an update must not roll back over a covered lens
+        k.camera.img = picture
+        k.step_once()
+        assert k.health()["cameraOk"] is True and k.state.mode != S.DEGRADED
 
 
 def test_degraded_reasons_block_scanning_but_not_manual(tmp_path, fake, face_png):

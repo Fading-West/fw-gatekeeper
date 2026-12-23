@@ -852,7 +852,7 @@ No Flask, no requests, no dlib, no photos on disk.
 | Tracking | 3 consecutive rejected frames | Rejected: write attempt, "Not recognized — see a supervisor" for 5 s |
 | Tracking | approved, liveness required and failed | Rejected (`rejected_liveness`), no punch |
 | any | result older than 5 s, or camera generation changed | drop result, Idle |
-| any | camera/model failure, or no roster, or model mismatch | Degraded: "Scanner unavailable — see a supervisor" (manual punch still works) |
+| any | camera/model failure (a picture with no detail for 60 s, as with a covered lens, counts as a camera failure), or no roster, or model mismatch | Degraded: "Scanner unavailable — see a supervisor" (manual punch still works) |
 | Idle/Degraded | PIN pad: valid supervisor PIN | Supervisor: manual punch / enroll / local admin (auto-exit 60 s idle) |
 
 Write-time re-check (v1 `pi-kiosk/database.py:1366`): inside the SQLite `BEGIN IMMEDIATE` that inserts

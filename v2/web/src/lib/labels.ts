@@ -69,7 +69,7 @@ export const KIOSK_WARNING_TEXT: Record<KioskWarning, string> = {
 };
 
 export const DEGRADED_TEXT: Record<DegradedReason, string> = {
-  camera_error: "Camera not working",
+  camera_error: "No camera picture. Check that the camera isn't covered or unplugged",
   model_error: "Face model failed to load",
   no_roster: "No workers loaded yet",
   model_version_mismatch: "Face model doesn't match the server",
