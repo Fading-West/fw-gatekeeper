@@ -88,6 +88,13 @@ const SHOTS = [
     await p.getByText("Everyone in Finish has a face").waitFor();
   }],
   ["worker", "/people/w2"],
+  ["worker-missed-time", "/people/w7", async (p) => {
+    await p.getByRole("button", { name: "Add a missed time" }).click();
+    await p.getByText("Already recorded: in 6:50 AM").waitFor();
+    await p.getByLabel("Clock-out time").fill("09:30");
+    await p.getByRole("button", { name: "Save time" }).click();
+    await p.getByText("Added clock-out at 9:30 AM").waitFor();
+  }],
   ["enroll-consent", "/people/w9?enroll=1"],
   ["enroll-hint", "/people/w9?enroll=1&face=small", async (p) => (await consent(p), p.waitForTimeout(1500))],
   ["enroll-done", "/people/w9?enroll=1", async (p) => (await consent(p), p.getByText("Face saved").waitFor({ timeout: 15000 }))],

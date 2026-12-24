@@ -392,6 +392,22 @@ describe("recompute rules (R-SCHED-04, R-EXC-02)", () => {
     expect(open).toEqual(["missing_clock_out"]);
   });
 
+  test("a day with no schedule, no scan and no review item can still be filled in, and undone", async () => {
+    const t = setup();
+    const w = await world(t, "2026-12-09T23:00:00Z"); // 17:00
+    const workerId = await addWorker(t, { name: "Not Enrolled", joinedAt: at("2026-12-01T14:00:00Z") });
+    await t.mutation(internal.engine.recomputeBatch, { dates: [D], cursor: null });
+    expect(await listFor(t, w.sup.as)).toEqual([]); // nothing to open in Review
+    const add = { workerId, date: D, reason: "The kiosk didn't record it." };
+    await w.sup.as.mutation(api.corrections.create, { ...add, action: "add_in", occurredAt: at("2026-12-09T13:00:00Z") });
+    const { correctionId } = await w.sup.as.mutation(api.corrections.create, { ...add, action: "add_out", occurredAt: at("2026-12-09T21:30:00Z") });
+    const hours = async () => (await w.sup.as.query(api.records.hours, { from: D, to: D })).rows;
+    expect(await hours()).toEqual([expect.objectContaining({ workerId, hoursMs: 8.5 * 3_600_000, withheld: [] })]);
+    expect((await listFor(t, w.sup.as)).filter((e) => e.status === "open").map((e) => e.type)).toEqual(["unassigned_schedule"]);
+    await w.sup.as.mutation(api.corrections.reverse, { correctionId, reason: "Typo" });
+    expect(await hours()).toEqual([expect.objectContaining({ workerId, hoursMs: null, withheld: ["unclosed_in"] })]);
+  });
+
   test("a schedule added the day after a worker joins does not rewrite their unpunched join day (R-SCHED-04)", async () => {
     const t = setup();
     await world(t, "2026-12-08T15:00:00Z");

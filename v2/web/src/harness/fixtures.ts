@@ -423,7 +423,7 @@ const queries: Fx = {
     get: ({ exceptionId }) => detail(exceptionId),
     counts: ({ date }) => ({ date, open: 6, critical: 2, oldestUnclosedDate: "2026-12-08" }),
   },
-  corrections: { list: ({ date }) => CORRECTIONS.filter((c) => c.factoryDate === date) },
+  corrections: { list: ({ date, workerId }) => CORRECTIONS.filter((c) => c.factoryDate === date && (!workerId || c.workerId === workerId)) },
   closeouts: {
     get: ({ date }) => closeout(date),
     list: ({ from, to }) => {

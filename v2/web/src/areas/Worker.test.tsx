@@ -1,3 +1,4 @@
+import { getFunctionName } from "convex/server";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { expect, it, vi } from "vitest";
 import Worker from "./Worker";
@@ -6,12 +7,13 @@ const server = vi.hoisted(() => ({ id: "0007", sequence: 1 }));
 const update = vi.hoisted(() => vi.fn().mockResolvedValue(null));
 vi.mock("convex/react", () => ({
   useMutation: () => update,
-  useQuery: (_ref: unknown, args: { workerId?: string; date?: string }) => args.date
+  useQuery: (ref: Parameters<typeof getFunctionName>[0], args: { workerId?: string }) => getFunctionName(ref) === "workers:get"
     ? { workerId: args.workerId, rosterSequence: server.sequence, name: "Sample Person", department: "Test", active: true,
         employeeId: args.workerId === "first" ? null : server.id, assignmentToday: "none" }
     : [],
 }));
-vi.mock("../lib/session", () => ({ useSession: () => ({ isAdmin: true, canEdit: true }), useToday: () => "2026-12-15" }));
+const access = vi.hoisted(() => ({ isAdmin: true, canEdit: true, tz: "America/Denver" }));
+vi.mock("../lib/session", () => ({ useSession: () => access, useToday: () => "2026-12-15" }));
 vi.mock("../lib/router", () => ({
   useLocation: () => ({ query: new URLSearchParams() }),
   Link: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
@@ -75,6 +77,25 @@ it("releases a reverted ID and blocks a real draft when its revision changes", a
   } finally {
     server.sequence = 1;
     server.id = "0007";
+    await act(async () => tree.unmount());
+  }
+});
+
+it("offers a missed time only to people who can edit, and closes it when the worker changes", async () => {
+  let tree!: ReactTestRenderer;
+  const button = () => tree.root.findAllByType("button").find(b => b.children.includes("Add a missed time"));
+  const form = () => tree.root.findAllByProps({ "aria-label": "Add a missed time" });
+  await act(async () => { tree = create(<Worker workerId="first" />); });
+  try {
+    await act(async () => button()!.props.onClick());
+    expect(form()).toHaveLength(1);
+    await act(async () => tree.update(<Worker workerId="second" />)); // a half-typed time must not follow to someone else
+    expect(form()).toHaveLength(0);
+    Object.assign(access, { isAdmin: false, canEdit: false });
+    await act(async () => tree.update(<Worker workerId="first" />));
+    expect(button()).toBeUndefined();
+  } finally {
+    Object.assign(access, { isAdmin: true, canEdit: true });
     await act(async () => tree.unmount());
   }
 });

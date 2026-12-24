@@ -7,7 +7,8 @@
 # (default 3297/3298) and Vite on E2E_DASHBOARD_PORT (default 5297), sets up sign-in keys and the dev admin
 # (admin@example.com / Change-me-1) when missing, then runs the script with DASHBOARD_URL set. Stops everything it
 # starts. Uses the backend's existing data: run it on a fresh v2/.convex/ (or one only these scripts have used).
-# Browser scripts: scripts/e2e-roster-import.mjs (via scripts/e2e-roster-import.sh), scripts/e2e-add-account.mjs.
+# Browser scripts: scripts/e2e-roster-import.mjs (via scripts/e2e-roster-import.sh), scripts/e2e-add-account.mjs,
+# scripts/e2e-missed-time.mjs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SCRIPT="${1:?usage: e2e-dashboard.sh scripts/<browser script>.mjs}"

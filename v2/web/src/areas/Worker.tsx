@@ -9,6 +9,7 @@ import { Link, navigate, setQuery, useLocation, withQuery } from "../lib/router"
 import { useSession, useToday } from "../lib/session";
 import { addDays, formatDate, formatDateTime, formatDuration, formatTime, formatWallTime } from "../lib/time";
 import { Boundary, Button, Confirm, Empty, Loading, Notice, Pill, Section, TextInput, useRun } from "../ui";
+import { MissedTime } from "./MissedTime";
 import { DepartmentInput, faceStatus } from "./People";
 
 const Enroll = import.meta.env.FWG_FACE_MODELS === "ready" ? lazy(() => import("./Enroll")) : null;
@@ -67,7 +68,7 @@ function WorkerPage({ w }: { w: WorkerDetail }) {
           </div>
           <div>
             <Boundary>
-              <RecentDays workerId={w.workerId} />
+              <RecentDays key={w.workerId} workerId={w.workerId} />
             </Boundary>
             {isAdmin && <DetailsForm key={w.workerId} w={w} />}
             {isAdmin && <AdminSection w={w} />}
@@ -132,11 +133,13 @@ function FaceSection({ w }: { w: WorkerDetail }) {
 
 function RecentDays({ workerId }: { workerId: Id<"workers"> }) {
   const today = useToday();
-  const { tz } = useSession();
+  const { tz, canEdit } = useSession();
+  const [adding, setAdding] = useState(false);
   const rows = useQuery(api.workers.shifts, { workerId, from: addDays(today, -(RECENT_DAYS - 1)), to: today });
   const sorted = rows ? [...rows].sort((a, b) => b.factoryDate.localeCompare(a.factoryDate)) : undefined;
   return (
-    <Section title={`Last ${RECENT_DAYS} days`}>
+    <Section title={`Last ${RECENT_DAYS} days`} aside={canEdit && !adding && <Button onClick={() => setAdding(true)}>Add a missed time</Button>}>
+      {adding && <MissedTime workerId={workerId} onClose={() => setAdding(false)} />}
       {sorted === undefined ? (
         <Loading rows={4} />
       ) : sorted.length === 0 ? (
