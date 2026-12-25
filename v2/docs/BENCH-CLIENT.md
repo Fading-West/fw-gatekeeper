@@ -189,10 +189,12 @@ env -i PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" HOME=/nonexistent \
 ```
 
 For just the integrated client tests use `client` as the only suite name.
+The default launcher run and `test` both include the guarded client and
+require both synthetic inputs. Plain `npm test` checks both configuration
+pins and reports the skipped integration tests. It does not run the worker.
 The launcher checks socket denial for IPv4, IPv6 and Unix sockets and
 passes an allowlisted environment to descendants. IPC socketpairs remain
-available for local pipes. The worker adds an audit hook. The explicit
-client suite is required for this assembly.
+available for local pipes. The worker adds an audit hook.
 Check for `benchClient.test.ts` in the results. Node may warn about its
 experimental SQLite binding.
 

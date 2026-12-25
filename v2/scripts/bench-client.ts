@@ -27,7 +27,7 @@ const fixed = {
   manifestSha: "4be8ea596ce2255c9ffa3c8629a2975cbf4133bb78f39a452663295bab125776",
 };
 const rowsSha = "3b772588fc93bc496571580ee8e7bc97d50872e2540b044d3196b46135b601c2";
-const specSha = "863d4da93f1bb78629675dca98a71e99bdc883e2fe5113e6105d7aeb2b6783f2";
+const specSha = "d29741ec5b67d3797edd2a572a911dbcb055d81756d7eaad0dfc2f693bfa9826";
 const sequence = ["open", "snapshot", "confirm_cache", "rejection", "finish"];
 const sha = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
 const hex = (s: unknown): s is string => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);

@@ -1,4 +1,5 @@
-// Run exclusively through the socket-denied integration launcher.
+// Only the static pin check can run outside the socket-denied integration launcher.
+import { createHash } from "node:crypto";
 import { mkdirSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -75,7 +76,20 @@ async function rig(age = 0, scenario?: Parameters<typeof offlineMonitor>[0]) {
   return { ...r, instant, grant, run, sample, before, read, calls, hooks, status, path };
 }
 
-describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Convex HTTP routes", () => {
+const guarded = process.env.FWG_OFFLINE_TEST === "seccomp-v2";
+test("both independent bench pins match the exact configuration bytes", () => {
+  if (!guarded) {
+    console.warn("Guarded client integration SKIPPED. See docs/BENCH-CLIENT.md for the socket-denied test command and synthetic inputs.");
+    expect(process.env.FWG_OFFLINE_TEST).toBeUndefined();
+  }
+  const digest = createHash("sha256").update(readFileSync(new URL("../spec/constants.json", import.meta.url))).digest("hex");
+  const client = readFileSync(new URL("../scripts/bench-client.ts", import.meta.url), "utf8");
+  const worker = readFileSync(new URL("../kiosk/bench/isolation.py", import.meta.url), "utf8");
+  expect(client.match(/^const specSha = "([a-f0-9]{64})";$/m)?.[1]).toBe(digest);
+  expect(worker.match(/^SPEC_SHA = "([a-f0-9]{64})"$/m)?.[1]).toBe(digest);
+});
+
+describe.skipIf(!guarded)("isolated client and actual Convex HTTP routes", () => {
   afterEach(async () => {
     await Promise.all(monitors.splice(0).map(m => m.close()));
     vi.restoreAllMocks();
@@ -969,14 +983,19 @@ describe.skipIf(!process.env.FWG_OFFLINE_TEST)("isolated client and actual Conve
     expect(await runLocal(r.run)).toBe("hold-unresolved");
     const cold = { ...r.run, root: backup, operator };
     const sign = r.device.sign;
+    const signedPaths: string[] = [];
+    const replacement: LocalRun["ntp"] = challenge => clock(challenge);
     cold.signer = { ...r.device, async sign(path, body, origin) {
       const headers = await sign(path, body, origin);
-      cold.ntp = challenge => clock(challenge);
+      signedPaths.push(path);
+      cold.ntp = replacement;
       return headers;
     } };
     r.calls.length = 0;
     r.hooks.before = async () => {};
     expect(await recover(cold)).toBe("hold-lost-reply");
+    expect(signedPaths).toEqual(["/kiosk/v1/bench/status"]);
+    expect(cold.ntp).toBe(replacement);
     expect(r.calls).toEqual([]);
     expect(await r.status()).toMatchObject({ commits: [], stop: { reason: "operator" } });
   });

@@ -261,8 +261,9 @@ and service state again after exit. A server finish alone is insufficient.
 
 From a clean local `v2` directory with existing dependencies and no live
 dotenv files, `python3 -I -B scripts/bench-offline.py` runs TypeScript,
-lint, domain digest tests and the backend suite. Include `worker test` with
-the [synthetic client inputs](BENCH-CLIENT.md) to exercise client integration. The Linux launcher
+lint, domain digest tests and the backend suite including the guarded client.
+Both the default command and `test` require the [synthetic client inputs](BENCH-CLIENT.md).
+Use `worker test` to include the separate Python worker checks. The Linux launcher
 fails closed without libseccomp. It denies socket creation and network
 operations for itself and descendants, leaving local IPC socketpairs for
 the test runner. The child environment is allowlisted. No package manager

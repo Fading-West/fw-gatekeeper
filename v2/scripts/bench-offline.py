@@ -37,7 +37,8 @@ for family in (socket.AF_INET, socket.AF_INET6, socket.AF_UNIX):
         continue
     sys.exit("Socket guard failed")
 print("Socket creation denied (IPv4, IPv6, Unix). Local IPC socketpairs allowed.", flush=True)
-if "client" in sys.argv or "worker" in sys.argv:
+suites = sys.argv[1:] or ["types", "lint", "domain", "test"]
+if any(suite in ("client", "worker", "test") for suite in suites):
     env["FWG_OFFLINE_TEST"] = "seccomp-v2"
     for k in ("KIOSK_DEV_PYTHON", "FWG_NEGATIVE_PNG"):
         value = os.environ.get(k, "")
@@ -54,7 +55,7 @@ commands = {
     "domain": [["vitest/vitest.mjs", "run", "--pool=threads", "--maxWorkers=1", "domain/domain.test.ts"]],
     "bench": [["vitest/vitest.mjs", "run", "--pool=threads", "--maxWorkers=1", "convex/bench.test.ts", "convex/bench.hold.test.ts"]],
 }
-for suite in sys.argv[1:] or ["types", "lint", "domain", "test"]:
+for suite in suites:
     if suite == "worker":
         subprocess.run([env["KIOSK_DEV_PYTHON"], "-I", "-B", "kiosk/bench/check_parent_loss.py"], env=env, check=True)
         subprocess.run([env["KIOSK_DEV_PYTHON"], "-I", "-B", "kiosk/bench/check_offline.py"], env=env, check=True)
