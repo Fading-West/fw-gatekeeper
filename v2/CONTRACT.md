@@ -863,12 +863,12 @@ No Flask, no requests, no dlib, no photos on disk.
 
 **Idle scanning.** With nobody in front of the camera the kiosk analyses one frame every **0.5** s instead of
 every frame (`IDLE_SCAN_S`). Any detected face, including a too-small one or one of several, brings back every-frame
-analysis until no face has been seen for **3** s (`IDLE_AFTER_S`). A scan starts at most 0.5 s later if the first look
-finds the face, and up to 0.5 s later again for each look that misses it before that; from the first look that finds
-it, the scan runs as before. Someone who only glances at the camera can be gone before the third look, so they are
-missed more often than with every-frame analysis. Every frame is still read, for the preview, the covered-camera check
-and freshness. ONNX Runtime's worker threads sleep between runs (`session.intra_op.allow_spinning = 0`); spinning, its
-default, keeps every core busy.
+analysis until no face has been seen for **3** s (`IDLE_AFTER_S`). A scan starts at most about 0.5 s later if the first
+look finds the face, and about 0.5 s later again for each look that misses it before that (each wait can run over by
+one camera frame); from the first look that finds it, the scan runs as before. Someone who only glances at the camera
+can be gone before the third look, so they are missed more often than with every-frame analysis. Every frame is still
+read, for the preview, the covered-camera check and freshness. ONNX Runtime's worker threads sleep between runs
+(`session.intra_op.allow_spinning = 0`); spinning, its default, keeps every core busy.
 
 Write-time re-check (v1 `pi-kiosk/database.py:1366`): inside the SQLite `BEGIN IMMEDIATE` that inserts
 a face punch, confirm the worker is still active with the same template bytes; otherwise discard.

@@ -62,8 +62,9 @@ BLANK_S = 60.0
 # Nobody in front of the camera: look for a face this often (seconds between the starts of two analyses) instead of
 # in every frame. Any face, even one too small or one of several, brings back every-frame scanning until none has
 # been seen for IDLE_AFTER_S, so once a face has been seen, missing it for a moment (a turned head, a blurred frame)
-# does not slow the scan down. Someone who walks up waits at most IDLE_SCAN_S longer than they would with every-frame
-# scanning if the first look finds their face, and up to IDLE_SCAN_S more for each look that misses it before that.
+# does not slow the scan down. Someone who walks up waits at most about IDLE_SCAN_S longer than they would with
+# every-frame scanning if the first look finds their face, and about IDLE_SCAN_S more for each look that misses it
+# before that; each wait can run over by one camera frame.
 IDLE_SCAN_S = 0.5
 IDLE_AFTER_S = 3.0
 

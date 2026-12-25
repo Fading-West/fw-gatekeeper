@@ -53,8 +53,10 @@ test("status all fills what the open rows leave with the most severe settled row
   const sup = await addMember(t, "supervisor");
   await insert(t, [
     { n: 2, status: "open", severity: "warning", tag: "o", at: MORNING },
-    // Reviewed is read first, so enough reviewed warnings to fill the page would hide the other two criticals.
+    // Enough warnings to fill the page in both the first and the last status read: filling by status, in either
+    // direction, would hide criticals of the other statuses.
     { n: C.records.maxDayRows, status: "reviewed", severity: "warning", tag: "x", at: MORNING },
+    { n: C.records.maxDayRows, status: "cleared", severity: "warning", tag: "y", at: MORNING },
     { n: 1, status: "reviewed", severity: "critical", tag: "r", at: MORNING + 1 * 3_600_000 },
     { n: 1, status: "ignored", severity: "critical", tag: "g", at: MORNING + 2 * 3_600_000 },
     { n: 1, status: "cleared", severity: "critical", tag: "c", at: MORNING + 3 * 3_600_000 },
