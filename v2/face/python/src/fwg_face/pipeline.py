@@ -38,6 +38,9 @@ class FacePipeline:
         self._border = int(C["face"]["alignment"]["borderValue"])
         opts = ort.SessionOptions()
         opts.log_severity_level = 3
+        # Idle worker threads sleep instead of busy-waiting for the next run. Spinning is ONNX Runtime's default; it
+        # keeps every core busy between runs and has no effect on the results.
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
         det_path = ensure_model(self._det_cfg, Path(model_dir), download=download)
         rec_path = ensure_model(self._rec_cfg, Path(model_dir), download=download)
         self._det = ort.InferenceSession(str(det_path), opts, providers=list(providers))

@@ -10,6 +10,7 @@ import type { BlockerId, CloseoutSnapshot, SignedEvidence } from "../domain/type
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { evaluatedAt } from "./engine";
+import { dayExceptions } from "./exceptions";
 import { recomputeRunning } from "./jobs";
 import { ALL, AS, audit, fail, getSettings, memberActor, memberName, requireDate, requireMember } from "./lib";
 
@@ -148,7 +149,7 @@ export const list = query({
     const out: CloseoutListRow[] = [];
     for (let d = from; d <= to; d = addDays(d, 1)) {
       const row = await ctx.db.query("closeouts").withIndex("by_date", (q) => q.eq("factoryDate", d)).unique();
-      const open = await ctx.db.query("exceptions").withIndex("by_date_status", (q) => q.eq("factoryDate", d).eq("status", "open")).take(C.records.maxDayRows);
+      const open = await dayExceptions(ctx, d, ["open"], C.records.maxDayRows);
       out.push({ date: d, status: row?.status ?? "none", openExceptions: open.length, criticalExceptions: open.filter((e) => e.severity === "critical").length, completedAt: row?.completedAt ?? null });
     }
     return out;

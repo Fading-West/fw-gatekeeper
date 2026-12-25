@@ -549,6 +549,7 @@ export default defineSchema({
   })
     .index("by_key", ["key"])
     .index("by_date_status", ["factoryDate", "status"])
+    .index("by_date_status_severity", ["factoryDate", "status", "severity"])
     .index("by_status_date", ["status", "factoryDate"])
     .index("by_worker_date", ["workerId", "factoryDate"]),
 

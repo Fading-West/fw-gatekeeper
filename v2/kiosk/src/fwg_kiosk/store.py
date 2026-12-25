@@ -38,6 +38,9 @@ CREATE TABLE IF NOT EXISTS outbox_punches(key TEXT PRIMARY KEY, worker_id TEXT N
 CREATE INDEX IF NOT EXISTS punches_by_worker ON outbox_punches(worker_id, occurred_at);
 CREATE TABLE IF NOT EXISTS outbox_attempts(key TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL,
   code TEXT, created_at INTEGER NOT NULL, synced_at INTEGER);
+-- counts() runs for every camera frame: without these it reads a month of history each time.
+CREATE INDEX IF NOT EXISTS punches_by_status ON outbox_punches(status);
+CREATE INDEX IF NOT EXISTS attempts_by_status ON outbox_attempts(status);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 OUTBOXES = ("outbox_punches", "outbox_attempts")
@@ -250,10 +253,14 @@ class Store:
             w = db.execute("SELECT name, active, embedding FROM roster WHERE worker_id=?", (worker_id,)).fetchone()
             if not w or not w["active"] or w["embedding"] is None or bytes(w["embedding"]) != template:
                 return Outcome("discarded")
+            # Search the debounce window itself: a far-future punch must not
+            # hide recent punches after a backward clock correction. Exclusive
+            # bounds retain the existing absolute-age and exact-boundary rules.
             last = db.execute("SELECT occurred_at FROM outbox_punches WHERE worker_id=?"
+                              " AND occurred_at > ? AND occurred_at < ?"
                               " AND status != 'quarantined' ORDER BY occurred_at DESC LIMIT 1",
-                              (worker_id,)).fetchone()
-            if last and abs(occurred_at - last["occurred_at"]) < debounce_ms:
+                              (worker_id, occurred_at - debounce_ms, occurred_at + debounce_ms)).fetchone()
+            if last:
                 return Outcome("debounced", None, last["occurred_at"], w["name"])  # no write at all
             row = {"key": str(uuid.uuid4()), "workerId": worker_id,
                    "type": self._direction(db, worker_id, direction, occurred_at),

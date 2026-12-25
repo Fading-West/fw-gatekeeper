@@ -59,6 +59,12 @@ FACE_BOX_FRESH_S = 1.0
 # A covered lens or closed shutter still delivers frames, but with no detail in them. A lit scene is far above this.
 BLANK_STD = 3.0
 BLANK_S = 60.0
+# Nobody in front of the camera: look for a face this often (seconds between the starts of two analyses) instead of
+# in every frame. Any face, even one too small or one of several, brings back every-frame scanning until none has
+# been seen for IDLE_AFTER_S, so a face missed for a moment (a turned head, a blurred frame) never slows a scan down.
+# Someone who walks up waits at most IDLE_SCAN_S longer than they would with every-frame scanning.
+IDLE_SCAN_S = 0.5
+IDLE_AFTER_S = 3.0
 
 ENROLL_PENDING = ("Face saved. It waits for approval: another supervisor or an admin must approve it "
                   "in the dashboard before it works at the door.")
@@ -107,6 +113,7 @@ class Kiosk:
         self.latest = None  # last camera Frame (memory only)
         self.face_box: tuple[list[float], float] | None = None  # (x1,y1,x2,y2 as fractions of the frame, clock())
         self.blank_since: float | None = None  # clock() of the first of an unbroken run of frames with no detail
+        self.analysed_at = self.face_at = float("-inf")  # clock() when the last analysis started / last saw a face
         self.last_scan_ms: int | None = None
         self._ntp = (0.0, False)
         self.stopping = threading.Event()
@@ -236,7 +243,11 @@ class Kiosk:
         return f"{t.hour % 12 or 12}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}"
 
     def step_once(self) -> None:
-        """Read one frame, analyse it if the kiosk is scanning, advance the state machine."""
+        """Read one frame, analyse it if the kiosk is scanning and due to look, advance the state machine.
+
+        Every frame is read even when it is not analysed: the preview, the covered-camera check and the freshness
+        limit need the newest picture, and an unread camera queues old ones.
+        """
         self.expire_choice()
         frame = self.camera.read()
         self.watch_picture(frame)
@@ -244,20 +255,26 @@ class Kiosk:
         self.dispatch(S.Health(self.clock(), tuple(r for r in self.degraded() if r in blocking)))
         if frame is not None:
             self.latest = frame
-            if self.state.mode in S.SCANNING and self.kit and self.matcher is not None:
+            if self.state.mode in S.SCANNING and self.kit and self.matcher is not None and self.scan_due():
                 self.dispatch(self._analyse(frame))
         self.dispatch(S.Tick(self.clock()))
         if frame is None:
             self.latest = None
             time.sleep(0.2)
 
+    def scan_due(self) -> bool:
+        """Every frame while someone is there; once per IDLE_SCAN_S while nobody is."""
+        now = self.clock()
+        return now - self.face_at < IDLE_AFTER_S or now - self.analysed_at >= IDLE_SCAN_S
+
     def _analyse(self, frame):
+        self.analysed_at = self.clock()
         a = self.kit.pipeline.analyze(frame.bgr)
         self.face_box = _face_box(getattr(a, "detection", None), frame.bgr.shape, self.clock())
         issue = issue_code(a.issue)
         if issue == "no_face":
             return S.NoFace(self.clock(), frame.ts_mono, frame.generation)
-        self.last_scan_ms = frame.wall_ms
+        self.face_at, self.last_scan_ms = self.clock(), frame.wall_ms
         if issue:
             return S.Hint(self.clock(), frame.ts_mono, frame.generation, issue)
         with self.lock:

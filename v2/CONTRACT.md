@@ -132,7 +132,9 @@ Every handler's return type is annotated with the `domain/api.ts` type shown. Ro
 member with `mustChangePassword` (`PASSWORD_CHANGE_REQUIRED`). Arg types are TS shorthand for Convex
 validators; `?` = optional. Lists are bounded by the date argument; a per-day list of rows that grow
 with traffic (scan log, recognition attempts, exceptions) returns at most `records.maxDayRows`
-(**2000**), newest/open first. The hours export is paged (§5.5).
+(**2000**): scans and attempts newest first; exceptions open ones first, then settled ones, each group
+most severe first (R-EXC-05), so within a group the cap drops a warning before a critical. Per-day
+exception counts read the same capped open rows. The hours export is paged (§5.5).
 
 ### 5.1 Auth, members, settings
 
@@ -854,6 +856,12 @@ No Flask, no requests, no dlib, no photos on disk.
 | any | result older than 5 s, or camera generation changed | drop result, Idle |
 | any | camera/model failure (a picture with no detail for 60 s, as with a covered lens, counts as a camera failure), or no roster, or model mismatch | Degraded: "Scanner unavailable — see a supervisor" (manual punch still works) |
 | Idle/Degraded | PIN pad: valid supervisor PIN | Supervisor: manual punch / enroll / local admin (auto-exit 60 s idle) |
+
+**Idle scanning.** With nobody in front of the camera the kiosk analyses one frame every **0.5** s instead of
+every frame (`IDLE_SCAN_S`). Any detected face, including a too-small one or one of several, brings back every-frame
+analysis until no face has been seen for **3** s (`IDLE_AFTER_S`), so a scan starts at most 0.5 s later and then runs
+as before. Every frame is still read, for the preview, the covered-camera check and freshness. ONNX Runtime's worker
+threads sleep between runs (`session.intra_op.allow_spinning = 0`); spinning, its default, keeps every core busy.
 
 Write-time re-check (v1 `pi-kiosk/database.py:1366`): inside the SQLite `BEGIN IMMEDIATE` that inserts
 a face punch, confirm the worker is still active with the same template bytes; otherwise discard.
