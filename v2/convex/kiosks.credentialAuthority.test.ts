@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { sha256HexSync } from "../domain/digest";
 import { issueCredential } from "./kiosks";
 import { addKiosk, addMember, expectCode, setup } from "./test.helpers";
@@ -55,6 +55,24 @@ test.each(["disabled", "demoted", "revoked", "password_required"] as const)(
     expect(await t.run((c) => c.db.query("auditLog").collect())).toEqual([]);
   },
 );
+
+test("a credential is stored only for the admin who asked for it", async () => {
+  const t = setup();
+  const asked = await addMember(t, "admin");
+  const other = await addMember(t, "admin");
+  const { kioskId } = await addKiosk(t);
+  const before = await t.run((ctx) => ctx.db.get(kioskId));
+  await expectCode(
+    other.as.mutation(internal.kiosks.storeCredential, {
+      kioskId,
+      hash: "0".repeat(64),
+      actorId: asked.memberId,
+    }),
+    "FORBIDDEN",
+  );
+  expect(await t.run((c) => c.db.get(kioskId))).toEqual(before);
+  expect(await t.run((c) => c.db.query("auditLog").collect())).toEqual([]);
+});
 
 test("authorized credential issuance returns an authenticating token and audits its actor", async () => {
   const t = setup();

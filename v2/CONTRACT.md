@@ -802,6 +802,10 @@ CLI: `fwg-face embed IMAGE --json` → `{"modelVersion","issue","box","landmarks
 `fwg-face enroll IMG1 IMG2 IMG3 --json` → `{"ok","kept","disagreeing","template":[512]}`;
 `fwg-face parity --out spec/fixtures/face/parity.json IMAGES…` writes §7.9 references.
 
+ONNX Runtime's official Linux builds report usage to Microsoft by default, starting when the library loads. `fwg_face`
+sets `ORT_DISABLE_TELEMETRY=1` before it imports `onnxruntime`, so import `onnxruntime` only through `fwg_face`. The
+WebAssembly build the browser uses (§7.8) has no telemetry.
+
 ### 7.8 TS API (`face/web/index.ts`, B; consumer D)
 
 Frozen signatures already in the file: `loadFaceEngine(opts) → FaceEngine` with `detect`, `align`,
@@ -859,9 +863,12 @@ No Flask, no requests, no dlib, no photos on disk.
 
 **Idle scanning.** With nobody in front of the camera the kiosk analyses one frame every **0.5** s instead of
 every frame (`IDLE_SCAN_S`). Any detected face, including a too-small one or one of several, brings back every-frame
-analysis until no face has been seen for **3** s (`IDLE_AFTER_S`), so a scan starts at most 0.5 s later and then runs
-as before. Every frame is still read, for the preview, the covered-camera check and freshness. ONNX Runtime's worker
-threads sleep between runs (`session.intra_op.allow_spinning = 0`); spinning, its default, keeps every core busy.
+analysis until no face has been seen for **3** s (`IDLE_AFTER_S`). A scan starts at most 0.5 s later if the first look
+finds the face, and up to 0.5 s later again for each look that misses it before that; from the first look that finds
+it, the scan runs as before. Someone who only glances at the camera can be gone before the third look, so they are
+missed more often than with every-frame analysis. Every frame is still read, for the preview, the covered-camera check
+and freshness. ONNX Runtime's worker threads sleep between runs (`session.intra_op.allow_spinning = 0`); spinning, its
+default, keeps every core busy.
 
 Write-time re-check (v1 `pi-kiosk/database.py:1366`): inside the SQLite `BEGIN IMMEDIATE` that inserts
 a face punch, confirm the worker is still active with the same template bytes; otherwise discard.

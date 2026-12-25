@@ -1,12 +1,17 @@
 """FacePipeline: SCRFD detect -> quality gate -> 5-point align -> MobileFaceNet embed (CONTRACT.md 7)."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
 import numpy as np
-import onnxruntime as ort
+
+# ONNX Runtime's official builds report usage to Microsoft by default, starting as soon as the library loads, so this
+# has to come before the import. It is set here, not in the systemd unit: update.sh does not replace an installed unit.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+import onnxruntime as ort  # noqa: E402
 
 from . import align as _align
 from . import detect as _detect

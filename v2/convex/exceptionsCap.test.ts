@@ -53,13 +53,18 @@ test("status all fills what the open rows leave with the most severe settled row
   const sup = await addMember(t, "supervisor");
   await insert(t, [
     { n: 2, status: "open", severity: "warning", tag: "o", at: MORNING },
-    { n: C.records.maxDayRows, status: "cleared", severity: "warning", tag: "x", at: MORNING },
-    { n: 3, status: "reviewed", severity: "critical", tag: "r", at: MORNING + 3_600_000 },
+    // Reviewed is read first, so enough reviewed warnings to fill the page would hide the other two criticals.
+    { n: C.records.maxDayRows, status: "reviewed", severity: "warning", tag: "x", at: MORNING },
+    { n: 1, status: "reviewed", severity: "critical", tag: "r", at: MORNING + 1 * 3_600_000 },
+    { n: 1, status: "ignored", severity: "critical", tag: "g", at: MORNING + 2 * 3_600_000 },
+    { n: 1, status: "cleared", severity: "critical", tag: "c", at: MORNING + 3 * 3_600_000 },
   ]);
   const list = await sup.as.query(api.exceptions.list, { date: D, status: "all" });
   expect(list).toHaveLength(C.records.maxDayRows);
   expect(list.slice(0, 2).map((e) => e.status)).toEqual(["open", "open"]);
-  expect(list.slice(2, 5).map((e) => [e.status, e.severity])).toEqual(Array(3).fill(["reviewed", "critical"]));
+  expect(list.slice(2, 6).map((e) => `${e.status}/${e.severity}`)).toEqual([
+    "reviewed/critical", "ignored/critical", "cleared/critical", "reviewed/warning",
+  ]);
 });
 
 test("a quiet day still lists every row in R-EXC-05 order", async () => {

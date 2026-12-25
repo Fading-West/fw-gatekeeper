@@ -23,8 +23,8 @@ class Scene:
     """Camera and face pipeline on one simulated clock. `who(t)` says what the frame taken at t shows."""
     ok, generation = True, 1
 
-    def __init__(self, clock, who):
-        self.clock, self.who = clock, who
+    def __init__(self, clock, who, misses=0):
+        self.clock, self.who, self.misses = clock, who, misses  # misses: looks at Ana that find no face at first
         self.image, self.taken_at, self.reads, self.looks = SCENE, [], 0, []
         self.model_version = constants()["face"]["modelVersion"]
 
@@ -41,18 +41,20 @@ class Scene:
         self.looks.append((self.clock(), self.shown))
         self.clock.sleep(LOOK_S)
         box = (1.0, 1.0, 9.0, 9.0)
-        if self.shown == "nobody":
+        missed = self.shown == "ana" and self.misses > 0
+        self.misses -= missed
+        if self.shown == "nobody" or missed:
             return SimpleNamespace(issue="no_face", detection=None, embedding=None)
         if self.shown in ("face_too_small", "multiple_faces"):
             return SimpleNamespace(issue=self.shown, detection=box, embedding=None)
         return SimpleNamespace(issue=None, detection=box, embedding=ANA if self.shown == "ana" else unit(99))
 
 
-def make(tmp_path, fake, who):
+def make(tmp_path, fake, who, misses=0):
     (tmp_path / "credential").write_text(TOKEN)
     fake.workers = {"w1": worker("w1", "Ana Ruiz", ANA), "w2": worker("w2", "Bo Chen", unit(2))}
     clock = Clock()
-    scene = Scene(clock, who)
+    scene = Scene(clock, who, misses)
     k = Kiosk(Config(server_url=fake.url, credential_file=str(tmp_path / "credential"), data_dir=str(tmp_path / "data"),
                      face="fwg_kiosk.fake_face:kit", assume_ntp_synced=True), camera=scene, clock=clock)
     k.load_kit()
@@ -81,16 +83,17 @@ def test_an_empty_doorway_is_analysed_twice_a_second_and_every_frame_is_still_re
         k.step_once()
         assert k.latest.ts_mono == pytest.approx(clock(), abs=LOOK_S + 1e-6)  # the preview has the newest frame
     times = [t for t, _ in scene.looks]
-    assert len(times) == pytest.approx((clock() - start) / IDLE_SCAN_S, rel=0.1)
+    # Numbers from CONTRACT 8, not the constants: a changed interval has to fail here.
+    assert len(times) == pytest.approx((clock() - start) * 2, rel=0.1)
     assert scene.reads == 600 and len(times) < 100
-    assert max(np.diff(times)) <= IDLE_SCAN_S + FRAME_S + 1e-6
+    assert 0.5 - 1e-6 <= min(np.diff(times)) and max(np.diff(times)) <= 0.5 + FRAME_S + 1e-6
     assert k.state.mode == S.IDLE and k.display()["title"] == "Look at the camera"
 
 
-def arrive(tmp_path, fake, at, idle_s, monkeypatch):
+def arrive(tmp_path, fake, at, idle_s, monkeypatch, misses=0):
     """Seconds from Ana stepping in front of the camera to her punch, and what was recorded."""
     monkeypatch.setattr(app, "IDLE_SCAN_S", idle_s)
-    k, scene, clock = make(tmp_path, fake, lambda t: "ana" if t >= at else "nobody")
+    k, scene, clock = make(tmp_path, fake, lambda t: "ana" if t >= at else "nobody", misses)
     until(k, clock, lambda: k.state.mode == S.RECORDED, limit=20.0)
     seen = [t for t, who in scene.looks if who == "ana"]
     [attempt] = k.store.pending("outbox_attempts", 10)
@@ -101,7 +104,7 @@ def arrive(tmp_path, fake, at, idle_s, monkeypatch):
 
 
 @pytest.mark.parametrize("offset", [0.0, 0.05, 0.11, 0.2, 0.35, 0.45, 0.52])
-def test_someone_walking_up_waits_at_most_one_idle_interval_longer(tmp_path, fake, monkeypatch, offset):
+def test_someone_seen_at_the_first_look_waits_at_most_one_idle_interval_longer(tmp_path, fake, monkeypatch, offset):
     at = Clock()() + 10 + offset
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
@@ -112,6 +115,18 @@ def test_someone_walking_up_waits_at_most_one_idle_interval_longer(tmp_path, fak
     assert (new, decision) == (old, old_decision) and decision == "accepted" and new["workerId"] == "w1"
     assert len(seen) == constants()["recognition"]["consecutiveFrames"]
     assert max(np.diff(seen)) <= LOOK_S + FRAME_S + 1e-6
+
+
+@pytest.mark.parametrize("misses", [1, 2, 4])
+def test_each_look_that_misses_the_face_costs_up_to_one_more_idle_interval(tmp_path, fake, monkeypatch, misses):
+    at = Clock()() + 10.2
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    before, *_ = arrive(tmp_path / "a", fake, at, 0.0, monkeypatch, misses)
+    after, seen, _, decision = arrive(tmp_path / "b", fake, at, IDLE_SCAN_S, monkeypatch, misses)
+    assert after - before <= (1 + misses) * IDLE_SCAN_S + 1e-6
+    assert min(np.diff(seen[:misses + 1])) >= IDLE_SCAN_S - 1e-6  # still idle until the first look that finds the face
+    assert max(np.diff(seen[misses:])) <= LOOK_S + FRAME_S + 1e-6 and decision == "accepted"
 
 
 @pytest.mark.parametrize("who", ["face_too_small", "multiple_faces", "stranger"])
@@ -126,11 +141,11 @@ def test_any_face_brings_back_every_frame_scanning(tmp_path, fake, who):
 
 def test_a_face_lost_for_a_moment_does_not_slow_scanning_down(tmp_path, fake):
     k, scene, clock = make(tmp_path, fake, lambda t: "face_too_small" if t < 1005 else "nobody")
-    run(k, clock, 5 + IDLE_AFTER_S - 0.5)
+    run(k, clock, 5 + 3 - 0.5)  # 3 s: CONTRACT 8, not the constant, so a changed hold has to fail here
     late = [t for t, _ in scene.looks if t >= 1005]
     assert max(np.diff(late)) <= LOOK_S + FRAME_S + 1e-6
     run(k, clock, 5)
-    idle = [t for t, _ in scene.looks if t >= 1005 + IDLE_AFTER_S + LOOK_S]
+    idle = [t for t, _ in scene.looks if t >= 1005 + 3 + LOOK_S]
     assert min(np.diff(idle)) >= IDLE_SCAN_S - 1e-6
 
 
